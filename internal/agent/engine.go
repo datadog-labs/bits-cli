@@ -33,6 +33,10 @@ var (
 	ErrStale                  = errors.New("no running turn has this call pending")
 )
 
+type turnStopper interface {
+	Stop(ctx context.Context, conversationID string) error
+}
+
 // Backend is the minimal transport the engine drives. *assistant.Client
 // satisfies it; tests can substitute a fake.
 type Backend interface {
@@ -298,6 +302,12 @@ type Engine struct {
 	turn     *turn // the turn whose exchange is running, if any
 	lastRun  RunID // the most recently claimed run
 	turnRun  RunID // the claimed run if it is a turn, which sends the queue
+	sent     struct {
+		run          RunID
+		conversation string
+	}
+	stopping map[string]int // pending stops by conversation
+	wakeup   chan struct{}
 	// queue holds the conversation's prompts waiting for a turn to send
 	// them: the running turn once it completes, or else SendQueued.
 	queue       []QueuedPrompt
@@ -507,6 +517,7 @@ func (e *Engine) work(ctx context.Context, fn func(context.Context)) {
 
 // release ends the operation, after its terminal event.
 func (e *Engine) release() {
+	e.wake()
 	e.busy = false
 	e.turnRun = 0
 	e.transcript.run = 0
@@ -662,6 +673,86 @@ func (e *Engine) Decide(toolCallID string, decision ApprovalDecision) error {
 	})
 }
 
+// StopConversation stops the turn of run, which the caller cancels. It waits
+// for the run to end, so the stop never overtakes a prompt still being sent,
+// and skips a run that a later one followed, so it never stops a later turn.
+func (e *Engine) StopConversation(ctx context.Context, run RunID) error {
+	stopper, ok := e.backend.(turnStopper)
+	if !ok {
+		return nil
+	}
+	latest, pending := false, ""
+	e.do(func() {
+		if latest = run == e.lastRun; latest {
+			pending = e.opts.ConversationID
+			if e.sent.run == run {
+				pending = e.sent.conversation
+			}
+			if e.stopping == nil {
+				e.stopping = make(map[string]int)
+			}
+			e.stopping[pending]++
+		}
+	})
+	if !latest {
+		return nil
+	}
+	defer e.do(func() {
+		if e.stopping[pending]--; e.stopping[pending] == 0 {
+			delete(e.stopping, pending)
+		}
+		e.wake()
+	})
+	for {
+		var conversation string
+		var wait <-chan struct{}
+		e.do(func() {
+			switch {
+			case e.busy && e.lastRun == run:
+				wait = e.wakeupChan()
+			case e.sent.run == run:
+				conversation = e.sent.conversation
+			}
+		})
+		if wait == nil {
+			if conversation == "" {
+				return nil
+			}
+			return stopper.Stop(ctx, conversation)
+		}
+		select {
+		case <-wait:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+}
+
+func (e *Engine) wake() {
+	if e.wakeup != nil {
+		close(e.wakeup)
+		e.wakeup = nil
+	}
+}
+
+func (e *Engine) wakeupChan() <-chan struct{} {
+	if e.wakeup == nil {
+		e.wakeup = make(chan struct{})
+	}
+	return e.wakeup
+}
+
+// stopInFlight is nil unless a stop is pending for conversation, which could
+// also stop the next prompt there.
+func (e *Engine) stopInFlight(conversation string) <-chan struct{} {
+	return get(e, func() <-chan struct{} {
+		if e.stopping[conversation] == 0 {
+			return nil
+		}
+		return e.wakeupChan()
+	})
+}
+
 // StopTools cancels the active client-tool round and persists its cancellation
 // responses, as for every later call, then ends the turn without showing the
 // model's follow-up. Cancelling the turn context instead leaves unanswered
@@ -746,6 +837,13 @@ func (e *Engine) segment(ctx context.Context, t *turn, in TurnInput, resumed []T
 		request, err = e.prepare(ctx, TurnInput{}, opts, delivery, "")
 	default:
 		request, err = e.prepareResume(ctx, opts, delivery)
+	}
+	for wait := e.stopInFlight(opts.ConversationID); err == nil && wait != nil; wait = e.stopInFlight(opts.ConversationID) {
+		select {
+		case <-wait:
+		case <-ctx.Done():
+			err = ctx.Err()
+		}
 	}
 	e.do(func() {
 		if err == nil {
@@ -1200,6 +1298,12 @@ func (t *turn) apply(event exchangeEvent) error {
 		// ones, and an earlier denial no longer excuses a handler failure. A
 		// stop spans the rounds that drain it.
 		t.round = round
+		// A multi-agent stream ends its run its own way.
+		if _, rounds := t.ex.(*roundsExchange); rounds {
+			t.e.sent.run, t.e.sent.conversation = t.run, t.e.opts.ConversationID
+		} else {
+			t.e.sent.run = 0
+		}
 		t.calls = slices.DeleteFunc(t.calls, resolved)
 		maps.DeleteFunc(t.byID, func(_ string, c *clientCall) bool { return resolved(c) })
 		t.denied = false
