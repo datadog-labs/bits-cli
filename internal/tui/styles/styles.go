@@ -3,6 +3,7 @@ package styles
 
 import (
 	"image/color"
+	"sync"
 
 	"charm.land/bubbles/v2/textinput"
 	glamouransi "charm.land/glamour/v2/ansi"
@@ -273,10 +274,15 @@ type Selection struct {
 	Background color.Color
 }
 
+var (
+	defaultDark  = sync.OnceValue(func() Theme { return build(true, darkPalette()) })
+	defaultLight = sync.OnceValue(func() Theme { return build(false, lightPalette()) })
+)
+
 // Default returns the complete UI theme for a terminal background mode.
 func Default(isDark bool) Theme {
 	if isDark {
-		return build(true, darkPalette())
+		return defaultDark()
 	}
-	return build(false, lightPalette())
+	return defaultLight()
 }
