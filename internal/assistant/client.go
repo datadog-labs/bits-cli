@@ -516,19 +516,30 @@ type SubscribeOptions struct {
 	// TaskID restricts the stream to one background task's messages; the
 	// server then closes it once the task has ended.
 	TaskID string
+	// CloseAfterReplay asks the server to close the stream right after the
+	// replay marker, so the caller gets one snapshot and no live messages.
+	CloseAfterReplay bool
 }
 
 // Subscribe observes a conversation through GET .../subscribe: the server
 // replays the persisted messages, sends one ContentReplayComplete marker, then
-// live messages until it closes the stream (after 120s without one, or at the
-// end of the task with TaskID). Each attachment replays everything again: a
+// live messages until it closes the stream (after 120s without one, at the
+// end of the task with TaskID, or right after the marker with
+// CloseAfterReplay). Each attachment replays everything again: a
 // replay is a complete snapshot, never a continuation of a previous stream.
 // fn sees every message, the marker included; returning an error stops the
 // stream with that error.
 func (c *Client) Subscribe(ctx context.Context, conversationID string, opts SubscribeOptions, fn func(Message) error) error {
 	path := "/api/v2/assistant/conversation/" + url.PathEscape(conversationID) + "/subscribe"
+	query := url.Values{}
 	if opts.TaskID != "" {
-		path += "?" + url.Values{"subtask_id": {opts.TaskID}}.Encode()
+		query.Set("subtask_id", opts.TaskID)
+	}
+	if opts.CloseAfterReplay {
+		query.Set("close_after_replay", "true")
+	}
+	if len(query) > 0 {
+		path += "?" + query.Encode()
 	}
 	_, err := c.stream(ctx, http.MethodGet, path, nil, conversationID, func(ar AssistantResponse) error {
 		// A title update has no message to observe.
@@ -576,6 +587,9 @@ func (c *Client) responseError(
 	snippet, _ := io.ReadAll(io.LimitReader(resp.Body, 8192))
 	_ = resp.Body.Close()
 	apiErr := httpError(snippet, resp.StatusCode, req.Method, path)
+	if d, ok := retryAfterDelay(resp.Header); ok {
+		apiErr.RetryAfter = d
+	}
 	var rejectErr error
 	if resp.StatusCode == http.StatusUnauthorized {
 		rejectErr = c.rejectAccessToken(ctx, req)
@@ -621,6 +635,12 @@ func (c *Client) stream(ctx context.Context, method, path string, body any, conv
 	initial := min(64*1024, maxLine)
 	scanner := bufio.NewScanner(resp.Body)
 	scanner.Buffer(make([]byte, 0, initial), maxLine)
+	var unterminated bool
+	scanner.Split(func(data []byte, atEOF bool) (int, []byte, error) {
+		advance, line, err := bufio.ScanLines(data, atEOF)
+		unterminated = atEOF && advance > 0 && data[advance-1] != '\n'
+		return advance, line, err
+	})
 	for scanner.Scan() {
 		trimmed := bytes.TrimSpace(scanner.Bytes())
 		timer.Reset(idle)
@@ -629,6 +649,11 @@ func (c *Client) stream(ctx context.Context, method, path string, body any, conv
 		}
 		var ar AssistantResponse
 		if err := json.Unmarshal(trimmed, &ar); err != nil {
+			// ScanLines can emit a partial last line after a read error.
+			// Report the broken stream rather than treating it as a bad record.
+			if unterminated && scanner.Err() != nil {
+				break
+			}
 			return conversationID, fmt.Errorf("decode stream line: %w: %s", err, rawSnippet(trimmed))
 		}
 		// In-band errors arrive on a 200 as a JSON:API error document
@@ -653,13 +678,15 @@ func (c *Client) stream(ctx context.Context, method, path string, body any, conv
 		if errors.Is(err, bufio.ErrTooLong) {
 			return conversationID, fmt.Errorf("stream line exceeds max size (%d bytes): %w", maxLine, err)
 		}
+		// The response had started, so the server took the request: say so,
+		// letting the caller follow its work rather than repeat it.
 		if idledOut.Load() {
-			return conversationID, fmt.Errorf("%w: no data received for %s", ErrStreamIdleTimeout, idle)
+			return conversationID, fmt.Errorf("%w: %w: no data received for %s", ErrStreamBroken, ErrStreamIdleTimeout, idle)
 		}
 		if e := ctx.Err(); e != nil {
 			return conversationID, e
 		}
-		return conversationID, fmt.Errorf("read stream: %w", err)
+		return conversationID, fmt.Errorf("%w: read stream: %w", ErrStreamBroken, err)
 	}
 	return conversationID, nil
 }
