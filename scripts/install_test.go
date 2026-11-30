@@ -16,30 +16,68 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 )
 
+type cachedArchive struct {
+	once    sync.Once
+	name    string
+	content []byte
+	err     error
+}
+
+var (
+	releaseArchiveMu    sync.Mutex
+	releaseArchiveCache = make(map[string]*cachedArchive)
+)
+
 // releaseArchive builds bits from this checkout as release v and packs it
-// as the release archive for this platform.
+// as the release archive for this platform. Results are cached per (v, flags)
+// for the lifetime of the test binary.
 func releaseArchive(t *testing.T, v string, flags ...string) (name string, content []byte) {
 	t.Helper()
 	arch := installerArch(t)
+	key := v + "\x00" + arch + "\x00" + strings.Join(flags, "\x00")
+	releaseArchiveMu.Lock()
+	entry := releaseArchiveCache[key]
+	if entry == nil {
+		entry = &cachedArchive{}
+		releaseArchiveCache[key] = entry
+	}
+	releaseArchiveMu.Unlock()
+
+	entry.once.Do(func() {
+		entry.name, entry.content, entry.err = buildReleaseArchive(v, arch, flags...)
+	})
+	if entry.err != nil {
+		t.Fatal(entry.err)
+	}
+	return entry.name, entry.content
+}
+
+func buildReleaseArchive(v, arch string, flags ...string) (name string, content []byte, err error) {
 	executable := "bits"
 	if runtime.GOOS == "windows" {
 		executable += ".exe"
 	}
-	built := filepath.Join(t.TempDir(), executable)
+	tmpDir, err := os.MkdirTemp("", "bits-release-*")
+	if err != nil {
+		return "", nil, err
+	}
+	defer func() { _ = os.RemoveAll(tmpDir) }()
+	built := filepath.Join(tmpDir, executable)
 	build := exec.Command("go", "build", "-o", built,
-		"-ldflags", strings.Join(append(flags, "-X github.com/datadog-labs/bits-cli/internal/version.releaseVersion="+v), " "), ".")
+		"-ldflags", strings.Join(append(slices.Clone(flags), "-X github.com/datadog-labs/bits-cli/internal/version.releaseVersion="+v), " "), ".")
 	build.Env = append(os.Environ(), "GOARCH="+arch, "CGO_ENABLED=0")
 	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("go build: %v\n%s", err, out)
+		return "", nil, fmt.Errorf("go build: %v\n%s", err, out)
 	}
 	bits, err := os.ReadFile(built)
 	if err != nil {
-		t.Fatal(err)
+		return "", nil, err
 	}
 	var buf bytes.Buffer
 	name = fmt.Sprintf("bits_%s_%s_%s", v, runtime.GOOS, arch)
@@ -53,11 +91,14 @@ func releaseArchive(t *testing.T, v string, flags ...string) (name string, conte
 			err = w.Close()
 		}
 		if err != nil {
-			t.Fatal(err)
+			return "", nil, err
 		}
-		return name + ".zip", buf.Bytes()
+		return name + ".zip", buf.Bytes(), nil
 	}
-	gz := gzip.NewWriter(&buf)
+	gz, err := gzip.NewWriterLevel(&buf, gzip.BestSpeed)
+	if err != nil {
+		return "", nil, err
+	}
 	w := tar.NewWriter(gz)
 	err = w.WriteHeader(&tar.Header{Typeflag: tar.TypeDir, Name: "bin/", Mode: 0o755})
 	if err == nil {
@@ -73,16 +114,30 @@ func releaseArchive(t *testing.T, v string, flags ...string) (name string, conte
 		err = gz.Close()
 	}
 	if err != nil {
-		t.Fatal(err)
+		return "", nil, err
 	}
-	return name + ".tar.gz", buf.Bytes()
+	return name + ".tar.gz", buf.Bytes(), nil
+}
+
+func userPathEnv(keyPath string) []string {
+	if keyPath == "" {
+		return nil
+	}
+	return []string{"BITS_TEST_USER_ENVIRONMENT=" + keyPath}
 }
 
 // runInstaller runs this platform's install script as a user would, with
 // its home and data in dir, against the releases at url.
 func runInstaller(t *testing.T, dir, url, v string, args ...string) (string, error) {
 	t.Helper()
-	out, err := installerCommand(t, dir, url, v, args...).CombinedOutput()
+	return runInstallerEnv(t, dir, url, v, nil, args...)
+}
+
+func runInstallerEnv(t *testing.T, dir, url, v string, extraEnv []string, args ...string) (string, error) {
+	t.Helper()
+	cmd := installerCommand(t, dir, url, v, args...)
+	cmd.Env = append(cmd.Env, extraEnv...)
+	out, err := cmd.CombinedOutput()
 	return string(out), err
 }
 
@@ -112,6 +167,7 @@ func installerCommand(t *testing.T, dir, url, v string, args ...string) *exec.Cm
 }
 
 func TestInstallScript(t *testing.T) {
+	t.Parallel()
 	archive, content := releaseArchive(t, "0.1.0")
 	sum := fmt.Sprintf("%x", sha256.Sum256(content))
 	tests := []struct {
@@ -141,7 +197,8 @@ func TestInstallScript(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			isolateUserPath(t)
+			t.Parallel()
+			extraEnv := userPathEnv(isolateUserPath(t))
 			content := content
 			if tc.binaryVersion != "" {
 				_, content = releaseArchive(t, tc.binaryVersion)
@@ -224,7 +281,7 @@ func TestInstallScript(t *testing.T) {
 
 			// Installing again finds the version in place.
 			for range 2 {
-				out, err := runInstaller(t, dir, server.URL, tc.version)
+				out, err := runInstallerEnv(t, dir, server.URL, tc.version, extraEnv)
 				if tc.failure != "" {
 					if err == nil || !strings.Contains(out, tc.failure) {
 						t.Fatalf("install = %v, want a failure with %q:\n%s", err, tc.failure, out)
@@ -273,37 +330,67 @@ func TestInstallScriptsAreASCII(t *testing.T) {
 }
 
 func TestInstallScriptLifecycle(t *testing.T) {
-	var latest atomic.Value
-	var downloadsBlocked atomic.Bool
-	latest.Store("v0.1.2")
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /scripts/", func(w http.ResponseWriter, r *http.Request) {
-		http.ServeFile(w, r, "scripts/"+strings.TrimPrefix(r.URL.Path, "/scripts/"))
-	})
-	mux.HandleFunc("GET /install.ps1", func(w http.ResponseWriter, r *http.Request) {
-		http.ServeFile(w, r, "scripts/install.ps1")
-	})
-	mux.HandleFunc("GET /releases/latest", func(w http.ResponseWriter, r *http.Request) {
-		http.Redirect(w, r, "/releases/tag/"+latest.Load().(string), http.StatusFound)
-	})
-	mux.HandleFunc("GET /releases/tag/", func(http.ResponseWriter, *http.Request) {})
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if downloadsBlocked.Load() && strings.HasPrefix(r.URL.Path, "/releases/download/") {
-			http.NotFound(w, r)
-			return
-		}
-		mux.ServeHTTP(w, r)
-	}))
-	defer server.Close()
-	for _, v := range []string{"0.1.0", "0.1.1", "0.1.2"} {
-		archive, data := releaseArchive(t, v,
-			"-X github.com/datadog-labs/bits-cli/internal/update.releasesURL="+server.URL+"/releases",
-			"-X github.com/datadog-labs/bits-cli/internal/update.installerBaseURL="+server.URL+"/scripts")
-		mux.HandleFunc("GET /releases/download/v"+v+"/"+archive, func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(data) })
-		mux.HandleFunc("GET /releases/download/v"+v+"/bits_"+v+"_checksums.txt", func(w http.ResponseWriter, _ *http.Request) {
-			_, _ = fmt.Fprintf(w, "%x  %s\n", sha256.Sum256(data), archive)
-		})
+	t.Parallel()
+	type builtRelease struct {
+		archive string
+		data    []byte
 	}
+	versionsList := []string{"0.1.0", "0.1.1", "0.1.2"}
+	releases := make(map[string]builtRelease, len(versionsList))
+	newLifecycleServer := func(t *testing.T, initialLatest string) (*httptest.Server, *atomic.Value, *atomic.Bool, *http.ServeMux) {
+		t.Helper()
+		var latest atomic.Value
+		var downloadsBlocked atomic.Bool
+		latest.Store(initialLatest)
+		mux := http.NewServeMux()
+		mux.HandleFunc("GET /scripts/", func(w http.ResponseWriter, r *http.Request) {
+			http.ServeFile(w, r, "scripts/"+strings.TrimPrefix(r.URL.Path, "/scripts/"))
+		})
+		mux.HandleFunc("GET /install.ps1", func(w http.ResponseWriter, r *http.Request) {
+			http.ServeFile(w, r, "scripts/install.ps1")
+		})
+		mux.HandleFunc("GET /releases/latest", func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, "/releases/tag/"+latest.Load().(string), http.StatusFound)
+		})
+		mux.HandleFunc("GET /releases/tag/", func(http.ResponseWriter, *http.Request) {})
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if downloadsBlocked.Load() && strings.HasPrefix(r.URL.Path, "/releases/download/") {
+				http.NotFound(w, r)
+				return
+			}
+			mux.ServeHTTP(w, r)
+		}))
+		t.Cleanup(srv.Close)
+		return srv, &latest, &downloadsBlocked, mux
+	}
+	registerReleases := func(mux *http.ServeMux) {
+		for _, v := range versionsList {
+			rel := releases[v]
+			mux.HandleFunc("GET /releases/download/v"+v+"/"+rel.archive, func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(rel.data) })
+			mux.HandleFunc("GET /releases/download/v"+v+"/bits_"+v+"_checksums.txt", func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = fmt.Fprintf(w, "%x  %s\n", sha256.Sum256(rel.data), rel.archive)
+			})
+		}
+	}
+
+	server, latest, downloadsBlocked, mux := newLifecycleServer(t, "v0.1.2")
+	var buildMu sync.Mutex
+	var buildWG sync.WaitGroup
+	for _, v := range versionsList {
+		buildWG.Add(1)
+		go func(v string) {
+			defer buildWG.Done()
+			archive, data := releaseArchive(t, v,
+				"-X github.com/datadog-labs/bits-cli/internal/update.releasesURL="+server.URL+"/releases",
+				"-X github.com/datadog-labs/bits-cli/internal/update.installerBaseURL="+server.URL+"/scripts")
+			buildMu.Lock()
+			releases[v] = builtRelease{archive: archive, data: data}
+			buildMu.Unlock()
+		}(v)
+	}
+	buildWG.Wait()
+	registerReleases(mux)
+
 	tests := []struct {
 		name      string
 		installed []string
@@ -326,12 +413,20 @@ func TestInstallScriptLifecycle(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			isolateUserPath(t)
-			downloadsBlocked.Store(false)
-			latest.Store("v0.1.2")
+			srv, srvLatest, srvBlocked := server, latest, downloadsBlocked
+			if !tc.update {
+				t.Parallel()
+				var subMux *http.ServeMux
+				srv, srvLatest, srvBlocked, subMux = newLifecycleServer(t, "v0.1.2")
+				registerReleases(subMux)
+			}
+			userPath := isolateUserPath(t)
+			extraEnv := userPathEnv(userPath)
+			srvBlocked.Store(false)
+			srvLatest.Store("v0.1.2")
 			requested := tc.version
 			if tc.latest != "" {
-				latest.Store(tc.latest)
+				srvLatest.Store(tc.latest)
 				requested = ""
 			}
 			home := t.TempDir()
@@ -342,15 +437,17 @@ func TestInstallScriptLifecycle(t *testing.T) {
 				executable += ".exe"
 			}
 			for _, v := range tc.installed {
-				if out, err := runInstaller(t, home, server.URL, v); err != nil {
+				if out, err := runInstallerEnv(t, home, srv.URL, v, extraEnv); err != nil {
 					t.Fatalf("install %s: %v\n%s", v, err, out)
 				}
 			}
 			var wantCommandSetup string
 			if tc.latest != "" {
-				wantCommandSetup = resetInstallCommand(t, home)
+				var resetEnv []string
+				wantCommandSetup, resetEnv = resetInstallCommand(t, home)
+				extraEnv = append(extraEnv, resetEnv...)
 			}
-			downloadsBlocked.Store(tc.latest != "" || tc.stale)
+			srvBlocked.Store(tc.latest != "" || tc.stale)
 			var wantStaging []string
 			if tc.staging {
 				dir := filepath.Join(root, ".staging-old")
@@ -375,13 +472,13 @@ func TestInstallScriptLifecycle(t *testing.T) {
 				cmd := exec.Command(invoked, "update")
 				cmd.Env = append(os.Environ(), "HOME="+home, "XDG_DATA_HOME="+filepath.Join(home, "wrong"), "LOCALAPPDATA="+filepath.Join(home, "wrong"), "BITS_VERSION=v0.0.1", "BITS_RELEASES_URL=https://wrong.invalid", "BITS_CONFIG_DIR="+filepath.Join(home, "config"))
 				if runtime.GOOS == "windows" {
-					cmd.Env = append(cmd.Env, "BITS_TEST_USER_ENVIRONMENT="+os.Getenv("BITS_TEST_USER_ENVIRONMENT")+"\\nonexistent")
+					cmd.Env = append(cmd.Env, "BITS_TEST_USER_ENVIRONMENT="+userPath+`\nonexistent`)
 				}
 				if out, err := cmd.CombinedOutput(); err != nil {
 					t.Fatalf("update: %v\n%s", err, out)
 				}
 			} else {
-				out, err := runInstaller(t, home, server.URL, requested)
+				out, err := runInstallerEnv(t, home, srv.URL, requested, extraEnv)
 				if err != nil || !strings.Contains(out, wantCommandSetup) {
 					t.Fatalf("install: %v, expected output to contain %q\n%s", err, wantCommandSetup, out)
 				}
@@ -410,13 +507,16 @@ func TestInstallScriptLifecycle(t *testing.T) {
 		})
 	}
 	t.Run("concurrent same-version installs", func(t *testing.T) {
-		downloadsBlocked.Store(false)
-		isolateUserPath(t)
+		t.Parallel()
+		srv, _, _, subMux := newLifecycleServer(t, "v0.1.2")
+		registerReleases(subMux)
+		extraEnv := userPathEnv(isolateUserPath(t))
 		home := t.TempDir()
 		var commands []*exec.Cmd
 		var outputs []*bytes.Buffer
 		for range 4 {
-			cmd := installerCommand(t, home, server.URL, "v0.1.2")
+			cmd := installerCommand(t, home, srv.URL, "v0.1.2")
+			cmd.Env = append(cmd.Env, extraEnv...)
 			out := new(bytes.Buffer)
 			cmd.Stdout = out
 			cmd.Stderr = out

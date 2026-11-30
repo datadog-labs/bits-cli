@@ -15,7 +15,7 @@ import (
 
 // isolateUserPath gives the installer a scratch HKCU key to add its PATH entry
 // to, so the test never changes the real user PATH.
-func isolateUserPath(t *testing.T) {
+func isolateUserPath(t *testing.T) string {
 	t.Helper()
 	path := `Software\bits-cli-test-` + rand.Text()
 	t.Cleanup(func() {
@@ -23,7 +23,7 @@ func isolateUserPath(t *testing.T) {
 			t.Errorf("delete %s: %v", path, err)
 		}
 	})
-	t.Setenv("BITS_TEST_USER_ENVIRONMENT", path)
+	return path
 }
 
 func installerArch(t *testing.T) string {
@@ -42,10 +42,9 @@ func installerArch(t *testing.T) string {
 	return strings.ToLower(arch)
 }
 
-func resetInstallCommand(t *testing.T, _ string) string {
+func resetInstallCommand(t *testing.T, _ string) (string, []string) {
 	t.Helper()
-	isolateUserPath(t)
-	return "Added "
+	return "Added ", userPathEnv(isolateUserPath(t))
 }
 
 func TestInstallScriptUserPath(t *testing.T) {
@@ -66,7 +65,8 @@ func TestInstallScriptUserPath(t *testing.T) {
 		{name: "existing variable", value: `C:\Tools;%BITS_TEST_ROOT%\current\bin\`, kind: registry.EXPAND_SZ, wantExisting: true, alias: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			isolateUserPath(t)
+			keyPath := isolateUserPath(t)
+			t.Setenv("BITS_TEST_USER_ENVIRONMENT", keyPath)
 			home := filepath.Join(t.TempDir(), "a&b (c) %PATH% [d]")
 			if tc.separator {
 				home += ";separator"
@@ -87,7 +87,6 @@ func TestInstallScriptUserPath(t *testing.T) {
 
 			root := filepath.Join(physical, "bits")
 			t.Setenv("BITS_TEST_ROOT", filepath.Join(home, "bits"))
-			keyPath := os.Getenv("BITS_TEST_USER_ENVIRONMENT")
 			if tc.kind != 0 {
 				key, _, err := registry.CreateKey(registry.CURRENT_USER, keyPath, registry.ALL_ACCESS)
 				if err != nil {
@@ -187,7 +186,8 @@ func TestInstallScriptFirstActivation(t *testing.T) {
 	url := installerServer(t)
 	for _, content := range []bool{false, true} {
 		t.Run(fmt.Sprint(content), func(t *testing.T) {
-			isolateUserPath(t)
+			t.Parallel()
+			extraEnv := userPathEnv(isolateUserPath(t))
 			home := t.TempDir()
 			current := filepath.Join(home, "bits", "current")
 			if err := os.MkdirAll(current, 0o755); err != nil {
@@ -198,7 +198,7 @@ func TestInstallScriptFirstActivation(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			out, err := runInstaller(t, home, url, "v0.1.0")
+			out, err := runInstallerEnv(t, home, url, "v0.1.0", extraEnv)
 			if (err != nil) != content {
 				t.Fatalf("install = %v\n%s", err, out)
 			}
