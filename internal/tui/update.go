@@ -17,6 +17,7 @@ import (
 	"github.com/datadog-labs/bits-cli/internal/assistant"
 	"github.com/datadog-labs/bits-cli/internal/browser"
 	"github.com/datadog-labs/bits-cli/internal/site"
+	"github.com/datadog-labs/bits-cli/internal/tui/cards"
 	"github.com/datadog-labs/bits-cli/internal/tui/chat"
 	conversationview "github.com/datadog-labs/bits-cli/internal/tui/conversations"
 	loginui "github.com/datadog-labs/bits-cli/internal/tui/login"
@@ -547,7 +548,16 @@ type pendingLinkClick struct {
 // clickableLink reports whether a transcript link reacts to clicks: a live
 // widget action or a Datadog page.
 func (m *Model) clickableLink(hit chat.LinkHit) bool {
-	return hit.Action != chat.WidgetNone || datadogLink(hit.URL, m.engine.WebOrigin())
+	return hit.Action != chat.WidgetNone || datadogLink(m.linkPage(hit), m.engine.WebOrigin())
+}
+
+// linkPage returns the page a click on hit opens: an entity tag's page,
+// which its hyperlink leaves out, or the link's own.
+func (m *Model) linkPage(hit chat.LinkHit) string {
+	if hit.Ref != (cards.Ref{}) {
+		return m.links().Resolve(hit.Ref.Page())
+	}
+	return hit.URL
 }
 
 // datadogLink accepts destinations opened by Bits on a plain click: https pages
@@ -612,7 +622,7 @@ func (m *Model) finishLinkClick(msg tea.MouseReleaseMsg) tea.Cmd {
 		}
 		return tea.Batch(cmd, action)
 	}
-	return tea.Batch(cmd, m.openBrowser(hit.URL, "Opened link in your browser"))
+	return tea.Batch(cmd, m.openBrowser(m.linkPage(hit), "Opened link in your browser"))
 }
 
 func (m *Model) armSelectionScroll() tea.Cmd {

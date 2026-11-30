@@ -13,6 +13,7 @@ import (
 	"github.com/datadog-labs/bits-cli/internal/browser"
 	"github.com/datadog-labs/bits-cli/internal/filediff"
 	"github.com/datadog-labs/bits-cli/internal/tools/spec"
+	"github.com/datadog-labs/bits-cli/internal/tui/cards"
 	"github.com/datadog-labs/bits-cli/internal/tui/components"
 	"github.com/datadog-labs/bits-cli/internal/tui/graphics"
 	"github.com/datadog-labs/bits-cli/internal/tui/styles"
@@ -1619,4 +1620,55 @@ func TestListLinkAt(t *testing.T) {
 			t.Fatalf("after rev bump: got (%+v, %v), want updated url and new rev (was %d)", hit, ok, firstRev)
 		}
 	})
+}
+
+// A click on any cell of a tag, wrapped or not, reports its entity.
+func TestListLinkAtReportsEntityTags(t *testing.T) {
+	const origin = "https://acme.datadoghq.com"
+	for _, tc := range []struct {
+		name, content string
+		width, rows   int
+		want          []LinkHit
+	}{
+		{"service", "See `service:checkout-api`.", 60, 1, []LinkHit{{Ref: cards.Ref{Kind: cards.Service, Key: "checkout-api"}}}},
+		{"team", "Ask `team:payments`.", 60, 1, []LinkHit{{Ref: cards.Ref{Kind: cards.Team, Key: "payments"}}}},
+		{"escaped value", "On `host:a:b%c`.", 60, 1, []LinkHit{{Ref: cards.Ref{Kind: cards.Host, Key: "a:b%c"}}}},
+		{"wrapped", "Long `service:checkout-api-production-east`.", 24, 2, []LinkHit{
+			{Ref: cards.Ref{Kind: cards.Service, Key: "checkout-api-production-east"}},
+		}},
+		{"plain code", "In `env:prod`.", 60, 0, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l := NewList()
+			l.SetWidth(tc.width)
+			l.SetHeight(10)
+			l.SetLinks(browser.Links{Origin: origin})
+			id := agent.BlockID{Scope: agent.ScopeMessage, Key: "a", Kind: assistant.KindText}
+			l.SetTranscript([]agent.Block{{
+				ID: id, Role: assistant.RoleAssistant, Kind: assistant.KindText, Complete: true,
+				Markdown: &assistant.MarkdownPayload{Content: tc.content},
+			}}, nil, nil)
+			var got []LinkHit
+			rows := map[int]bool{}
+			for y := range 10 {
+				for x := range tc.width {
+					hit, ok := l.LinkAt(x, y)
+					if !ok {
+						continue
+					}
+					rows[y] = true
+					hit.BlockID, hit.Rev, hit.Row = agent.BlockID{}, 0, 0
+					if !slices.Contains(got, hit) {
+						got = append(got, hit)
+					}
+				}
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("hits = %+v, want %+v in:\n%s", got, tc.want, ansi.Strip(l.Document()))
+			}
+			if len(rows) != tc.rows {
+				t.Fatalf("tag spans %d rows, want %d:\n%s", len(rows), tc.rows, ansi.Strip(l.Document()))
+			}
+		})
+	}
 }

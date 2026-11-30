@@ -7,6 +7,7 @@ import (
 	"unicode"
 
 	glamouransi "charm.land/glamour/v2/ansi"
+	"charm.land/lipgloss/v2"
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/yuin/goldmark"
@@ -18,11 +19,22 @@ import (
 	"github.com/datadog-labs/bits-cli/internal/browser"
 	"github.com/datadog-labs/bits-cli/internal/textsafe"
 	"github.com/datadog-labs/bits-cli/internal/tui/escape"
+	"github.com/datadog-labs/bits-cli/internal/tui/styles"
 )
+
+// noTag leaves entity tags in the text style.
+var noTag styles.EntityTag
+
+// renderMarkdown renders src with entity tags in the text style.
+func renderMarkdown(src string, width int, style glamouransi.StyleConfig) string {
+	var r markdownRenderer
+	return r.Render(src, width, style, noTag)
+}
 
 var streamedMarkdownCorpus = []string{
 	"Refs &amp; &copy; &#x1b;[31m red\n\n`&#27;` ~~&#x9d;~~ <b>&#7;</b>\n\n" +
 		"```\n&#x1b;[0m literal\n```\n\n| &#x1b; |\n|---|\n| &lrm; |\n\nend\n",
+	"Slow `service:checkout-api` and `team:payments`, not `env:prod`.\n\n- On `host:i-0a4f`\n",
 	"# Title\n\nIntro with **bold**, `code`, and a [link](https://example.com).\n\n" +
 		"## Section\n\nSetext heading\n===\n\nAnother\n---\n\n" +
 		"- one\n- two\n  - nested\n\n- loose after a blank line\n\n" +
@@ -84,12 +96,12 @@ func generatedMarkdown(sections int) string {
 func assertStreamingMatchesFull(tb testing.TB, doc string, step, width int, style glamouransi.StyleConfig) bool {
 	tb.Helper()
 	var streamed markdownRenderer
-	full := markdownRenderer{term: newMarkdownTerm(width, style), width: width, style: style, ready: true}
+	full := markdownRenderer{term: newMarkdownTerm(width, style, noTag), width: width, style: style, ready: true}
 	settled := false
 	for n := step; ; n += step {
 		n = min(n, len(doc))
 		src := doc[:n]
-		got := streamed.Render(src, width, style)
+		got := streamed.Render(src, width, style, noTag)
 		// Before any prefix settles, streamed.Render runs the same full renderDocument path.
 		if streamed.prefix.src != "" {
 			raw, err := full.renderDocument(escape.MarkdownSource(src))
@@ -303,17 +315,17 @@ func TestMarkdownRendererResetsPrefixForUnrelatedSource(t *testing.T) {
 	style := markdownStyleConfig(true)
 	doc := generatedMarkdown(3)
 	var r markdownRenderer
-	r.Render(doc, 60, style)
+	r.Render(doc, 60, style, noTag)
 	if r.prefix.src == "" {
 		t.Fatal("rendering a multi-block document settled nothing")
 	}
 	other := "# Other\n\nunrelated\n"
-	if got, want := r.Render(other, 60, style), renderMarkdown(other, 60, style); got != want {
+	if got, want := r.Render(other, 60, style, noTag), renderMarkdown(other, 60, style); got != want {
 		t.Fatalf("unrelated source reused a stale prefix\n got=%q\nwant=%q", got, want)
 	}
 
 	withRef := doc + "\n[docs]: https://example.com\n"
-	if got, want := r.Render(withRef, 60, style), renderMarkdown(withRef, 60, style); got != want {
+	if got, want := r.Render(withRef, 60, style, noTag), renderMarkdown(withRef, 60, style); got != want {
 		t.Fatalf("reference definition rendered from parts\n got=%q\nwant=%q", got, want)
 	}
 	if r.prefix.src != "" {
@@ -337,27 +349,27 @@ func TestMarkdownRendererReusesSetupForWidthAndTheme(t *testing.T) {
 	dark := markdownStyleConfig(true)
 	light := markdownStyleConfig(false)
 	var r markdownRenderer
-	r.Render("one", 80, dark)
+	r.Render("one", 80, dark, noTag)
 	first := r.term
-	r.Render("two", 80, dark)
+	r.Render("two", 80, dark, noTag)
 	if first == nil || r.term != first {
 		t.Fatal("unchanged width/theme rebuilt the Markdown renderer")
 	}
 
-	r.Render("wide", 100, dark)
+	r.Render("wide", 100, dark, noTag)
 	wide := r.term
 	if wide == first {
 		t.Fatal("width change reused a renderer with stale wrapping")
 	}
-	r.Render("light", 100, light)
+	r.Render("light", 100, light, noTag)
 	if r.term == wide {
 		t.Fatal("theme change reused a renderer with stale styles")
 	}
 
-	r.Render("| A | B |\n|---|---|\n| one | two |", 100, light)
+	r.Render("| A | B |\n|---|---|\n| one | two |", 100, light, noTag)
 	var fresh markdownRenderer
 	const plain = "plain text after a structured block"
-	if got, want := r.Render(plain, 100, light), fresh.Render(plain, 100, light); got != want {
+	if got, want := r.Render(plain, 100, light, noTag), fresh.Render(plain, 100, light, noTag); got != want {
 		t.Fatalf("reused renderer output = %q, want fresh output %q", got, want)
 	}
 }
@@ -569,7 +581,7 @@ func TestMarkdownImageLabelWithLinkPreservesEntities(t *testing.T) {
 func TestMarkdownLinksResolveRootRelative(t *testing.T) {
 	const origin = "https://acme.ap1.datadoghq.com"
 	r := markdownRenderer{links: browser.Links{Origin: origin, Workspace: "/ws"}}
-	out := r.Render("[tile](/dashboard/abc?tile_focus=w1#g), [main](/ws/a\\(b\\).go#L3) and [monitors][r].\n\n[r]: /monitors/", 80, markdownStyleConfig(true))
+	out := r.Render("[tile](/dashboard/abc?tile_focus=w1#g), [main](/ws/a\\(b\\).go#L3) and [monitors][r].\n\n[r]: /monitors/", 80, markdownStyleConfig(true), noTag)
 	for _, url := range []string{origin + "/dashboard/abc?tile_focus=w1#g", "file:///ws/a%28b%29.go", origin + "/monitors/"} {
 		if !strings.Contains(out, ";"+url+"\a") {
 			t.Errorf("no hyperlink to %q: %q", url, out)
@@ -577,5 +589,87 @@ func TestMarkdownLinksResolveRootRelative(t *testing.T) {
 	}
 	if plain := strings.TrimSpace(ansi.Strip(out)); plain != "tile, main and monitors." {
 		t.Errorf("titles = %q", plain)
+	}
+}
+
+// Entity tags render as their text, out of code, with a hyperlink that
+// carries the entity without a URL, even where the origin is known; other
+// code, and tags in tables, stays code.
+func TestMarkdownRendersEntityTags(t *testing.T) {
+	const origin = "https://acme.datadoghq.com"
+	for _, tc := range []struct {
+		name, src, plain, link string
+	}{
+		{"service", "Slow `service:checkout-api` now.", "Slow service:checkout-api now.", "\x1b]8;bits-entity=service%3Acheckout-api;\a"},
+		{"host", "On `host:i-0a4f`.", "On host:i-0a4f.", "\x1b]8;bits-entity=host%3Ai-0a4f;\a"},
+		{"team", "Ask `team:payments`.", "Ask team:payments.", "\x1b]8;bits-entity=team%3Apayments;\a"},
+		{"bold", "**Ask `team:payments` now**", "Ask team:payments now", "bits-entity=team%3Apayments"},
+		{"other key", "In `env:prod`.", "env:prod", ""},
+		{"empty value", "A `service:` tag.", "service:", ""},
+		{"spaces", "A `service:a b` phrase.", "service:a b", ""},
+		{"table cell", "| s |\n|---|\n| `service:checkout-api` |", "service:checkout-api", ""},
+		{"unclosed", "Slow `service:checkout-api", "Slow `service:checkout-api", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := markdownRenderer{links: browser.Links{Origin: origin}}
+			out := r.Render(tc.src, 80, markdownStyleConfig(true), noTag)
+			if plain := strings.TrimSpace(ansi.Strip(out)); !strings.Contains(plain, tc.plain) {
+				t.Errorf("text = %q, want %q", plain, tc.plain)
+			}
+			if tc.link == "" && strings.Contains(out, refParamKey) {
+				t.Errorf("rendered a tag: %q", out)
+			}
+			if tc.link != "" && !strings.Contains(out, tc.link) {
+				t.Errorf("no tag hyperlink %q: %q", tc.link, out)
+			}
+		})
+	}
+}
+
+// A tag in a heading keeps the heading's background, as a link title does.
+func TestMarkdownEntityTagPreservesHeadingBackground(t *testing.T) {
+	sty := DefaultStyles(true)
+	var r markdownRenderer
+	out := r.Render("# Slow `service:checkout-api` here", 80, sty.Markdown, sty.EntityTag)
+	buf := uv.NewScreenBuffer(80, 1)
+	uv.NewStyledString(strings.Split(out, "\n")[0]).Draw(buf, buf.Bounds())
+	var heading, key, value uv.Style
+	for x := range 80 {
+		switch c := buf.CellAt(x, 0); c.Content {
+		case "S":
+			heading = c.Style
+		case "v":
+			key = c.Style
+		case "k":
+			value = c.Style
+		}
+	}
+	if heading.Bg == nil || key.Bg != heading.Bg || value.Bg != heading.Bg {
+		t.Fatalf("tag backgrounds = %v, %v, want the heading's %v: %q", key.Bg, value.Bg, heading.Bg, out)
+	}
+}
+
+// A tag draws its key and value in the theme's tag styles, not the link
+// style: the terminal must not read it as a link.
+func TestMarkdownEntityTagStyle(t *testing.T) {
+	sty := DefaultStyles(true)
+	var r markdownRenderer
+	out := r.Render("Slow `service:checkout-api`.", 80, sty.Markdown, sty.EntityTag)
+	buf := uv.NewScreenBuffer(80, 1)
+	line := strings.Split(out, "\n")[0]
+	uv.NewStyledString(line).Draw(buf, buf.Bounds())
+	tag := strings.Index(ansi.Strip(line), "service:")
+	for _, tc := range []struct {
+		x     int
+		color *string
+		bold  bool
+	}{
+		{tag, sty.EntityTag.Key.Color, false},
+		{tag + len("service:"), sty.EntityTag.Value.Color, true},
+	} {
+		c := buf.CellAt(tc.x, 0)
+		if c.Style.Fg != lipgloss.Color(*tc.color) || (c.Style.Attrs&uv.AttrBold != 0) != tc.bold || c.Style.Underline != uv.UnderlineNone {
+			t.Errorf("cell %d %q style = %+v, want fg %v, bold %v, no underline", tc.x, c.Content, c.Style, *tc.color, tc.bold)
+		}
 	}
 }

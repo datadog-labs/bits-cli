@@ -13,6 +13,7 @@ import (
 	"github.com/datadog-labs/bits-cli/internal/agent"
 	"github.com/datadog-labs/bits-cli/internal/assistant"
 	"github.com/datadog-labs/bits-cli/internal/browser"
+	"github.com/datadog-labs/bits-cli/internal/tui/cards"
 	"github.com/datadog-labs/bits-cli/internal/tui/components"
 	"github.com/datadog-labs/bits-cli/internal/tui/escape"
 	"github.com/datadog-labs/bits-cli/internal/tui/textwrap"
@@ -86,9 +87,10 @@ type Surface struct {
 
 // LinkHit identifies a hyperlink a block's rendered markdown shows.
 type LinkHit struct {
-	// Exactly one of URL and Action is set: Action on a widget, URL on a
-	// markdown link.
+	// Action is set on a widget, URL on a markdown link, Ref on an entity
+	// tag.
 	URL     string
+	Ref     cards.Ref
 	Action  WidgetAction
 	BlockID agent.BlockID
 	Rev     uint64
@@ -148,6 +150,7 @@ var headerBlockID = agent.BlockID{Scope: agent.ScopeLocal, Key: "\x00header"}
 type linkSpan struct {
 	start, end int
 	url        string
+	ref        cards.Ref
 }
 
 type listLineEntry struct {
@@ -597,7 +600,7 @@ func (l *List) LinkAt(x, y int) (LinkHit, bool) {
 	}
 	for _, span := range spans {
 		if x >= span.start && x < span.end {
-			hit.URL = span.url
+			hit.URL, hit.Ref = span.url, span.ref
 			return hit, true
 		}
 	}
@@ -623,11 +626,12 @@ func (l *List) parseRowLinks(text string) []linkSpan {
 			col++
 			continue
 		}
-		if url := line[col].Link.URL; url != "" {
-			if n := len(spans); n > 0 && spans[n-1].url == url && spans[n-1].end == col {
+		link := line[col].Link
+		if url, ref := link.URL, refFromParams(link.Params); url != "" || ref != (cards.Ref{}) {
+			if n := len(spans); n > 0 && spans[n-1].url == url && spans[n-1].ref == ref && spans[n-1].end == col {
 				spans[n-1].end = col + w
 			} else {
-				spans = append(spans, linkSpan{start: col, end: col + w, url: url})
+				spans = append(spans, linkSpan{start: col, end: col + w, url: url, ref: ref})
 			}
 		}
 		col += w

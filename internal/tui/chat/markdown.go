@@ -19,6 +19,7 @@ import (
 	xansi "github.com/charmbracelet/x/ansi"
 
 	"github.com/datadog-labs/bits-cli/internal/browser"
+	"github.com/datadog-labs/bits-cli/internal/tui/cards"
 	"github.com/datadog-labs/bits-cli/internal/tui/escape"
 	"github.com/datadog-labs/bits-cli/internal/tui/styles"
 	"github.com/datadog-labs/bits-cli/internal/tui/textwrap"
@@ -175,19 +176,12 @@ func blockStart(n ast.Node) int {
 // exported entry point for dev tooling (the style catalog) that needs the same
 // markdown rendering the transcript uses.
 func RenderMarkdown(src string, width int, isDark bool) string {
-	return renderMarkdown(src, width, markdownStyleConfig(isDark))
+	var r markdownRenderer
+	return r.Render(src, width, markdownStyleConfig(isDark), styles.Default(isDark).Chat.EntityTag)
 }
 
 func markdownStyleConfig(isDark bool) ansi.StyleConfig {
 	return styles.Default(isDark).Chat.Markdown
-}
-
-// renderMarkdown renders markdown source to ANSI using the Datadog-accented
-// glamour style for the given palette, wrapped to width, with glamour's
-// surrounding blank lines trimmed so blocks join cleanly.
-func renderMarkdown(src string, width int, style ansi.StyleConfig) string {
-	var r markdownRenderer
-	return r.Render(src, width, style)
 }
 
 type markdownRenderer struct {
@@ -195,6 +189,7 @@ type markdownRenderer struct {
 	term   *markdownTerm
 	width  int
 	style  ansi.StyleConfig
+	tag    styles.EntityTag
 	ready  bool
 	prefix markdownPrefix
 }
@@ -210,15 +205,17 @@ func (r *markdownRenderer) SetLinks(links browser.Links) bool {
 	return true
 }
 
-func (r *markdownRenderer) Render(src string, width int, style ansi.StyleConfig) string {
+// Render renders src at width, drawing entity tags with tag.
+func (r *markdownRenderer) Render(src string, width int, style ansi.StyleConfig, tag styles.EntityTag) string {
 	src = escape.MarkdownSource(src)
 	if width < 1 {
 		width = 1
 	}
-	if !r.ready || width != r.width || style != r.style {
-		r.term = newMarkdownTerm(width, style)
+	if !r.ready || width != r.width || style != r.style || tag != r.tag {
+		r.term = newMarkdownTerm(width, style, tag)
 		r.width = width
 		r.style = style
+		r.tag = tag
 		r.ready = true
 		r.prefix = markdownPrefix{}
 	}
@@ -235,14 +232,16 @@ func (r *markdownRenderer) Render(src string, width int, style ansi.StyleConfig)
 	return strings.Trim(out, "\n")
 }
 
-// Glamour has no option to hide link URLs; replace links before rendering.
+// Glamour has no option to hide link URLs or render entity tags; replace both
+// before rendering.
 type markdownTerm struct {
 	md      goldmark.Markdown
 	ansi    *ansi.ANSIRenderer
 	options ansi.Options
+	tag     styles.EntityTag
 }
 
-func newMarkdownTerm(width int, style ansi.StyleConfig) *markdownTerm {
+func newMarkdownTerm(width int, style ansi.StyleConfig, tag styles.EntityTag) *markdownTerm {
 	md := goldmark.New(
 		goldmark.WithExtensions(extension.GFM, extension.DefinitionList),
 		goldmark.WithParserOptions(parser.WithAutoHeadingID()),
@@ -251,14 +250,14 @@ func newMarkdownTerm(width int, style ansi.StyleConfig) *markdownTerm {
 	options := ansi.Options{WordWrap: width, Styles: style, InlineTableLinks: true}
 	ar := ansi.NewRenderer(options)
 	md.SetRenderer(renderer.NewRenderer(renderer.WithNodeRenderers(util.Prioritized(ar, 1000))))
-	return &markdownTerm{md: md, ansi: ar, options: options}
+	return &markdownTerm{md: md, ansi: ar, options: options, tag: tag}
 }
 
 func (t *markdownTerm) Render(src string, links browser.Links) (string, error) {
 	source := []byte(src)
 	doc := t.md.Parser().Parse(text.NewReader(source))
 	source = prepareText(doc, source)
-	source, err := t.replaceLinks(doc, source, links)
+	source, err := t.replaceInlines(doc, source, links)
 	if err != nil {
 		return "", err
 	}
@@ -319,31 +318,124 @@ func prepareText(doc ast.Node, source []byte) []byte {
 	return source
 }
 
-// Append rendered titles to source so existing node offsets stay valid.
-func (t *markdownTerm) replaceLinks(doc ast.Node, source []byte, links browser.Links) ([]byte, error) {
+// Append rendered titles and tags to source so existing node offsets stay
+// valid.
+func (t *markdownTerm) replaceInlines(doc ast.Node, source []byte, links browser.Links) ([]byte, error) {
 	var nodes []*ast.Link
+	var tags []entityTag
 	_ = ast.Walk(doc, func(n ast.Node, entering bool) (ast.WalkStatus, error) {
+		if !entering {
+			return ast.WalkContinue, nil
+		}
 		// Glamour reads these nodes as plain text, bypassing child rendering.
-		if entering && (n.Kind() == ast.KindImage || n.Kind() == astext.KindStrikethrough) {
+		if n.Kind() == ast.KindImage || n.Kind() == astext.KindStrikethrough {
 			return ast.WalkSkipChildren, nil
 		}
-		if l, ok := n.(*ast.Link); ok && entering {
-			nodes = append(nodes, l)
+		switch n := n.(type) {
+		case *ast.Link:
+			nodes = append(nodes, n)
+			return ast.WalkSkipChildren, nil
+		case *ast.CodeSpan:
+			if ref, ok := cards.ParseTag(codeSpanText(n, source)); ok && !inTable(n) {
+				tags = append(tags, entityTag{node: n, ref: ref})
+			}
 			return ast.WalkSkipChildren, nil
 		}
 		return ast.WalkContinue, nil
 	})
-	for _, l := range nodes {
+	replace := func(n ast.Node, rendered string) {
 		start := len(source)
+		source = append(source, rendered...)
+		n.Parent().ReplaceChild(n.Parent(), n, ast.NewTextSegment(text.NewSegment(start, len(source))))
+	}
+	for _, l := range nodes {
 		title, err := t.title(l, source, links)
 		if err != nil {
 			return nil, err
 		}
-		source = append(source, title...)
-		repl := ast.NewTextSegment(text.NewSegment(start, len(source)))
-		l.Parent().ReplaceChild(l.Parent(), l, repl)
+		replace(l, title)
+	}
+	for _, tag := range tags {
+		rendered, err := t.renderTag(tag.node, tag.ref, source)
+		if err != nil {
+			return nil, err
+		}
+		replace(tag.node, rendered)
 	}
 	return source, nil
+}
+
+// entityTag is an inline code tag naming an entity, such as
+// `service:checkout-api`.
+type entityTag struct {
+	node *ast.CodeSpan
+	ref  cards.Ref
+}
+
+func codeSpanText(n *ast.CodeSpan, source []byte) string {
+	var b strings.Builder
+	for c := n.FirstChild(); c != nil; c = c.NextSibling() {
+		if s, ok := c.(*ast.Text); ok {
+			b.Write(s.Value(source))
+		}
+	}
+	return b.String()
+}
+
+// inTable reports whether n sits in a table, whose cells keep tags as code:
+// a column of tags reads as filters to copy, not entities to open.
+func inTable(n ast.Node) bool {
+	for p := n.Parent(); p != nil; p = p.Parent() {
+		if p.Kind() == astext.KindTable {
+			return true
+		}
+	}
+	return false
+}
+
+// renderTag draws an entity tag as plain styled text, so a selection copies
+// the tag. Its hyperlink carries the entity for clicks but no URL, so the
+// terminal neither styles nor opens it as a link.
+func (t *markdownTerm) renderTag(n ast.Node, r cards.Ref, source []byte) (string, error) {
+	ctx, err := t.blockContext(n, source)
+	if err != nil {
+		return "", err
+	}
+	var b bytes.Buffer
+	for _, part := range [...]*ansi.BaseElement{
+		{Token: r.Kind.Key() + ":", Style: t.tag.Key},
+		{Token: r.Key, Style: t.tag.Value},
+	} {
+		if err := part.Render(&b, ctx); err != nil {
+			return "", err
+		}
+	}
+	return glamourText(xansi.SetHyperlink("", refParam(r)) + b.String() + xansi.ResetHyperlink()), nil
+}
+
+// blockContext recreates the styles of the blocks around n, so the resets
+// that end each styled run inside replacement text restore the block's
+// style, such as a heading's background, rather than none.
+func (t *markdownTerm) blockContext(n ast.Node, source []byte) (ansi.RenderContext, error) {
+	ctx := ansi.NewRenderContext(t.options)
+	var ancestors []ast.Node
+	for p := n.Parent(); p != nil; p = p.Parent() {
+		if p.Type() != ast.TypeInline {
+			ancestors = append(ancestors, p)
+		}
+	}
+	for i := len(ancestors) - 1; i >= 0; i-- {
+		if r := t.ansi.NewElement(ancestors[i], source).Renderer; r != nil {
+			switch r.(type) {
+			case *ansi.TableElement, *ansi.TableCellElement:
+				continue
+			}
+			if err := r.Render(io.Discard, ctx); err != nil {
+				return ansi.RenderContext{}, err
+			}
+		}
+	}
+	return ctx, nil
 }
 
 func (t *markdownTerm) title(l *ast.Link, source []byte, links browser.Links) (string, error) {
@@ -370,24 +462,9 @@ func (t *markdownTerm) title(l *ast.Link, source []byte, links browser.Links) (s
 	// both open it without the web app's origin.
 	// Goldmark keeps a destination's backslash escapes; the target has none.
 	link.URL = links.Resolve(string(util.UnescapePunctuations([]byte(link.URL))))
-	ctx := ansi.NewRenderContext(t.options)
-	// Recreate block styles so resets inside the title retain heading backgrounds.
-	var ancestors []ast.Node
-	for n := l.Parent(); n != nil; n = n.Parent() {
-		if n.Type() != ast.TypeInline {
-			ancestors = append(ancestors, n)
-		}
-	}
-	for i := len(ancestors) - 1; i >= 0; i-- {
-		if r := t.ansi.NewElement(ancestors[i], source).Renderer; r != nil {
-			switch r.(type) {
-			case *ansi.TableElement, *ansi.TableCellElement:
-				continue
-			}
-			if err := r.Render(io.Discard, ctx); err != nil {
-				return "", err
-			}
-		}
+	ctx, err := t.blockContext(l, source)
+	if err != nil {
+		return "", err
 	}
 	var b bytes.Buffer
 	if err := link.Render(&b, ctx); err != nil {
@@ -400,6 +477,9 @@ func (t *markdownTerm) title(l *ast.Link, source []byte, links browser.Links) (s
 			return "", err
 		}
 	}
-	// The replacement text passes through Glamour's entity and escape decoding again.
-	return strings.NewReplacer(`&`, `&amp;`, `\`, `\\`).Replace(b.String()), nil
+	return glamourText(b.String()), nil
 }
+
+// glamourText protects rendered replacement text, which passes through
+// Glamour's entity and escape decoding again.
+var glamourText = strings.NewReplacer(`&`, `&amp;`, `\`, `\\`).Replace

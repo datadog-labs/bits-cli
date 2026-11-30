@@ -65,12 +65,21 @@ func (s Input) ContentOffset() int {
 	return s.Block.GetPaddingLeft() + s.PromptWidth()
 }
 
+// EntityTag draws a tag's key and value apart, so the value, the name the
+// reader looks for, stands out.
+type EntityTag struct {
+	Key, Value glamouransi.StylePrimitive
+}
+
 // Chat contains chat-specific styles derived from a Theme.
 type Chat struct {
 	Markdown glamouransi.StyleConfig
 	// MarkdownNested is Markdown without the document margin, for text set
 	// under a marker that already indents it.
-	MarkdownNested  glamouransi.StyleConfig
+	MarkdownNested glamouransi.StyleConfig
+	// EntityTag draws an entity the assistant tagged, such as
+	// service:checkout-api. It is not styled as a link: Bits handles its clicks.
+	EntityTag       EntityTag
 	MarkdownHeading color.Color
 	MarkdownLink    color.Color
 	MarkdownCodeFg  color.Color

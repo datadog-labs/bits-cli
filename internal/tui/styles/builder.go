@@ -203,8 +203,12 @@ func build(isDark bool, p palette) Theme {
 				Padding(0, 1),
 		},
 		Chat: Chat{
-			Markdown:        markdown(isDark, p),
-			MarkdownNested:  nestedMarkdown(markdown(isDark, p)),
+			Markdown:       markdown(isDark, p),
+			MarkdownNested: nestedMarkdown(markdown(isDark, p)),
+			EntityTag: EntityTag{
+				Key:   glamouransi.StylePrimitive{Color: new(p.textSecondary)},
+				Value: glamouransi.StylePrimitive{Color: new(p.interactive), Bold: new(true)},
+			},
 			MarkdownHeading: lipgloss.Color(p.secondary),
 			MarkdownLink:    lipgloss.Color(p.link),
 			MarkdownCodeFg:  lipgloss.Color(p.codeText),
