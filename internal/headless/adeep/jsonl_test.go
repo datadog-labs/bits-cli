@@ -257,15 +257,18 @@ func TestDeliveryResponseOnlyIncludesThisRun(t *testing.T) {
 	prior.Run = 0
 	user := textBlock("user", assistant.RoleUser, "new question")
 	current := textBlock("current", assistant.RoleAssistant, "current answer")
+	failed := textBlock("failed", assistant.RoleAssistant, "Token rate limit exceeded.")
+	failed.Error = true
 	for name, events := range map[string][]agent.Event{
 		"unobserved blocks": {transcript(1, current)},
 		"restored history":  {transcript(0, prior, user), transcript(1, prior, user, current)},
+		"a turn's error":    {transcript(1, current, failed)},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var out bytes.Buffer
 			delivery := startedDelivery(t, &out)
 			consume(t, delivery, events...)
-			if err := delivery.Finish(headless.Finish{Outcome: headless.OutcomeCompleted, Blocks: []agent.Block{prior, user, current}}); err != nil {
+			if err := delivery.Finish(headless.Finish{Outcome: headless.OutcomeCompleted, Blocks: []agent.Block{prior, user, current, failed}}); err != nil {
 				t.Fatal(err)
 			}
 			records := parseDelivery(t, out.String())

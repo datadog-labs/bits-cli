@@ -671,6 +671,13 @@ func TestLatestCopyableAssistantResponse(t *testing.T) {
 			Complete: true,
 			Markdown: &assistant.MarkdownPayload{Content: "\x1b[31mlatest\x1b[0m response"},
 		},
+		{
+			Role:     assistant.RoleAssistant,
+			Kind:     assistant.KindText,
+			Complete: true,
+			Error:    true,
+			Markdown: &assistant.MarkdownPayload{Content: "Token rate limit exceeded."},
+		},
 	}
 
 	got, ok := latestCopyableAssistantResponse(blocks)
