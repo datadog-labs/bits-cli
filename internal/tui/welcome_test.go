@@ -897,3 +897,31 @@ func TestSplashPanelBorderMatchesTheComposer(t *testing.T) {
 		})
 	}
 }
+
+func TestSplashPanelCacheInvalidatesOnInputs(t *testing.T) {
+	m := welcomeModel(100, 30)
+	first := m.splashPanelView()
+
+	m.currentUser.Name = "Updated User"
+	if got := m.splashPanelView(); got == first || !strings.Contains(ansi.Strip(got), "Updated User") {
+		t.Fatal("splash cache did not invalidate on currentUser change")
+	}
+
+	beforeResize := m.splashPanelView()
+	m.resize(130, 30)
+	if got := m.splashPanelView(); got == beforeResize {
+		t.Fatal("splash cache did not invalidate on width change")
+	}
+
+	beforeTheme := m.splashPanelView()
+	m.applyStyles(styles.Default(false))
+	if got := m.splashPanelView(); got == beforeTheme {
+		t.Fatal("splash cache did not invalidate on style change")
+	}
+
+	beforeWorkspace := m.splashPanelView()
+	m.workspaceDisplayPath = "~/other/repo"
+	if got := m.splashPanelView(); got == beforeWorkspace || !strings.Contains(ansi.Strip(got), "~/other/repo") {
+		t.Fatal("splash cache did not invalidate on workspace change")
+	}
+}
