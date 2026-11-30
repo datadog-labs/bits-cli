@@ -38,10 +38,11 @@ func Multiline(value string) string {
 
 // MarkdownSource makes untrusted Markdown safe to pass to a parser. Unlike
 // Multiline, it preserves tabs so the parser can apply Markdown's
-// column-sensitive rules. The styled result must pass through StyledMultiline
-// before it reaches the terminal.
+// column-sensitive rules. Invalid UTF-8 becomes U+FFFD: the renderer would
+// otherwise widen stray bytes after wrapping. The styled result must pass
+// through StyledMultiline before it reaches the terminal.
 func MarkdownSource(value string) string {
-	return replaceControls(normalizeLineEndings(value), true, true)
+	return replaceControls(normalizeLineEndings(strings.ToValidUTF8(value, "\uFFFD")), true, true)
 }
 
 // CharacterReferences escapes the ampersand of every HTML character reference

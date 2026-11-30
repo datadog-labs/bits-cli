@@ -22,6 +22,9 @@ func TestMarkdownEscapingStages(t *testing.T) {
 	if got := MarkdownSource(input); got != want {
 		t.Errorf("MarkdownSource() = %q, want %q", got, want)
 	}
+	if got, want := MarkdownSource("stray\x8bbyte"), "stray\uFFFDbyte"; got != want {
+		t.Errorf("MarkdownSource() = %q, want %q", got, want)
+	}
 
 	if got, want := RenderTabs("a\tb\t"), "a    b    "; got != want {
 		t.Errorf("RenderTabs() = %q, want %q", got, want)
