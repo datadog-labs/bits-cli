@@ -3,7 +3,6 @@ package fake
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -187,12 +186,13 @@ func taskHistoryLocked(c *conversation, now time.Time) []assistant.Message {
 
 // Subscribe follows one task as the server does: it replays the updates
 // posted so far, marks the replay complete, sends the rest as they come due,
-// and ends with the end marker. An unknown task is not found.
+// and ends with the end marker. An unknown task is not found. Without a task,
+// it follows the conversation (see subscribeConversation).
 func (f *Fake) Subscribe(ctx context.Context, conversationID string, opts assistant.SubscribeOptions,
 	fn func(assistant.Message) error,
 ) error {
 	if opts.TaskID == "" {
-		return errors.New("fake: subscribe follows one task")
+		return f.subscribeConversation(ctx, conversationID, opts, fn)
 	}
 	t := f.findTask(conversationID, opts.TaskID)
 	if t == nil {

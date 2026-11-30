@@ -40,6 +40,12 @@ type conversation struct {
 	turns       int         // user turns started, which index the next turn
 	turn        *scriptTurn // the latest turn; nil before the first
 	tasks       []*fakeTask // background tasks its turns started
+	live        *liveRound  // the round running now; nil between rounds
+	subs        map[*subscriber]struct{}
+	// outageUntil and refuse are the last drop()'s faults: subscribing fails
+	// as if offline until outageUntil, then with status refuse when set.
+	outageUntil time.Time
+	refuse      int
 	stops       int
 	failStop    bool
 }
@@ -155,10 +161,14 @@ func (f *Fake) rememberID(c *conversation, id string) {
 	}
 }
 
-// record appends a delivered message to the conversation history.
-func (f *Fake) record(c *conversation, msg assistant.Message) {
+// record appends a delivered message to the conversation history unless the
+// round was already canceled.
+func (f *Fake) record(ctx context.Context, c *conversation, msg assistant.Message) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if ctx.Err() != nil {
+		return
+	}
 	f.appendLocked(c, msg)
 }
 
@@ -171,6 +181,7 @@ func (f *Fake) appendLocked(c *conversation, msg assistant.Message) {
 	}
 	msg.AgentID = cmp.Or(msg.AgentID, mainAgentID)
 	c.messages = append(c.messages, msg)
+	c.broadcastLocked(msg)
 }
 
 // toolResponseMessage is the persisted form of a client tool response, which
@@ -329,7 +340,8 @@ func builtinSharedBy(thread *starlark.Thread, b *starlark.Builtin, args starlark
 	return starlark.None, nil
 }
 
-// Stop only records the request: a script's turn already ends with its request.
+// Stop records the request and cancels any running round, including one
+// drop() detached from its request.
 func (f *Fake) Stop(ctx context.Context, conversationID string) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -340,6 +352,9 @@ func (f *Fake) Stop(ctx context.Context, conversationID string) error {
 	c.stops++
 	if c.failStop {
 		return &assistant.APIError{StatusCode: http.StatusServiceUnavailable, Title: "Service Unavailable"}
+	}
+	if c.live != nil && c.live.cancel != nil {
+		c.live.cancel()
 	}
 	return nil
 }
