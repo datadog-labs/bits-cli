@@ -294,11 +294,3 @@ func classifyOAuthError(err error) error {
 		return err
 	}
 }
-
-func openCurrentWorkspace() (*workspace.Workspace, error) {
-	root, err := os.Getwd()
-	if err != nil {
-		return nil, fmt.Errorf("determine workspace: %w", err)
-	}
-	return workspace.Open(root)
-}

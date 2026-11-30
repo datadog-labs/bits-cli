@@ -34,7 +34,7 @@ func TestCommandHelp(t *testing.T) {
 		}
 	}
 	out, _, _ := executeForTest(t, []string{"--help"})
-	for _, want := range []string{"login", "logout", "run", "update", "--auth", "--permissions"} {
+	for _, want := range []string{"login", "logout", "run", "update", "--auth", "--permissions", "--local-access"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("root help missing %q", want)
 		}
@@ -63,6 +63,8 @@ func TestCommandUsageErrors(t *testing.T) {
 		{[]string{"--auth", "api-key"}, "--auth api-key requires --site"},
 		{[]string{"--site", "app.datadoghq.eu"}, "--site requires --auth api-key"},
 		{[]string{"--permissions", "allow-all"}, "invalid permissions mode"},
+		{[]string{"--local-access", "none"}, "invalid local access"},
+		{[]string{"--local-access", "off", "--skill", "./skills"}, "--skill requires --local-access on"},
 		{[]string{"run", "--delivery", "adeep"}, `required flag "--prompt" was not set`},
 		{[]string{"run", "--prompt", " ", "--delivery", "adeep"}, "--prompt must not be empty"},
 		{[]string{"run", "--prompt", "x"}, `required flag "--delivery" was not set`},
@@ -71,6 +73,7 @@ func TestCommandUsageErrors(t *testing.T) {
 		{[]string{"run", "--prompt", "x", "--delivery", "adeep", "--reasoning", "normal"}, "invalid inference mode"},
 		{[]string{"run", "--prompt", "x", "--delivery", "adeep", "--turbo", "--reasoning", "deep"}, "[reasoning turbo] were all set"},
 		{[]string{"run", "--prompt", "x", "--delivery", "adeep", "--image", "/nonexistent/shot.png"}, `could not attach "/nonexistent/shot.png"`},
+		{[]string{"run", "--prompt", "x", "--delivery", "adeep", "--local-access", "off", "--skill", "./skills"}, "--skill requires --local-access on"},
 	}
 	for _, tc := range cases {
 		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
