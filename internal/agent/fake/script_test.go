@@ -288,9 +288,12 @@ def run():
 }
 
 func TestWidgetFixtures(t *testing.T) {
+	t.Parallel()
 	for _, call := range []string{"gallery()", "timing(1700000000000, 1700003600000)", "burst()", `revision(delay="0s")`, "failures()"} {
 		t.Run(call, func(t *testing.T) {
+			t.Parallel()
 			f := New()
+			f.Delay = 0
 			f.ScriptRoot = t.TempDir()
 			_, err := send(t, f, `load("widgets.star", "gallery", "timing", "burst", "revision", "failures"); `+call, assistant.SendOptions{})
 			if err != nil {
@@ -445,6 +448,7 @@ func TestRandomDefaultSeed(t *testing.T) {
 // TestBreakpoints pins where each breakpoint stops, that a continue file
 // continues it once, that Esc still cancels, and that replay never stops.
 func TestBreakpoints(t *testing.T) {
+	t.Parallel()
 	stream := assistant.SendOptions{ClientTools: []assistant.ClientTool{{Name: "write_file", StreamInput: true}}}
 	input := strings.Repeat("0123456789abcdef", 2) + "tail" // 36 characters, three chunks
 	streamedWrite := func(streamed string) []string {
@@ -492,6 +496,7 @@ func TestBreakpoints(t *testing.T) {
 		},
 	} {
 		t.Run(test.name+"/continue", func(t *testing.T) {
+			t.Parallel()
 			f := &Fake{ContinueDir: t.TempDir()}
 			run := startSend(context.Background(), f, test.script, test.opts)
 			run.waitFor(t, test.stopped)
@@ -508,6 +513,7 @@ func TestBreakpoints(t *testing.T) {
 			}
 		})
 		t.Run(test.name+"/cancel", func(t *testing.T) {
+			t.Parallel()
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			run := startSend(ctx, &Fake{ContinueDir: t.TempDir()}, test.script, test.opts)

@@ -20,6 +20,7 @@ import (
 // gateBackend holds its first request until open is called, then fails it
 // with err, if set. Later requests return at once.
 type gateBackend struct {
+	started chan struct{}
 	release chan struct{}
 	open    func()
 	err     error
@@ -36,6 +37,9 @@ func (b *gateBackend) Send(ctx context.Context, _ any, _ assistant.SendOptions, 
 	if !first {
 		return "c", nil
 	}
+	if b.started != nil {
+		close(b.started)
+	}
 	select {
 	case <-b.release:
 		return "c", b.err
@@ -47,7 +51,7 @@ func (b *gateBackend) Send(ctx context.Context, _ any, _ assistant.SendOptions, 
 // newModelInTurn returns a model whose turn for "first" holds in the backend.
 func newModelInTurn(t *testing.T, err error) (*Model, *gateBackend) {
 	t.Helper()
-	backend := &gateBackend{release: make(chan struct{}), err: err}
+	backend := &gateBackend{started: make(chan struct{}), release: make(chan struct{}), err: err}
 	backend.open = sync.OnceFunc(func() { close(backend.release) })
 	engine := agent.New(backend, agent.Config{})
 	t.Cleanup(func() { backend.open(); engine.Close() })
@@ -58,6 +62,7 @@ func newModelInTurn(t *testing.T, err error) (*Model, *gateBackend) {
 	if m.op.run == 0 {
 		t.Fatal("first prompt did not start a turn")
 	}
+	waitSignal(t, backend.started)
 	return m, backend
 }
 

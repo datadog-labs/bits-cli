@@ -9,6 +9,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/datadog-labs/bits-cli/internal/browser"
+	"github.com/datadog-labs/bits-cli/internal/tui/escape"
 )
 
 var streamedMarkdownCorpus = []string{
@@ -77,18 +78,32 @@ func TestMarkdownRendererStreamingMatchesFullRender(t *testing.T) {
 				if step == 1 && (!dark || len(doc) > 2000) {
 					continue
 				}
+				// Block settling is theme-independent; light theme only needs coarse steps.
+				if !dark && step < 131 {
+					continue
+				}
 				t.Run(fmt.Sprintf("dark=%v/doc%d/step%d", dark, i, step), func(t *testing.T) {
 					t.Parallel()
 					var streamed markdownRenderer
+					full := markdownRenderer{term: newMarkdownTerm(width, style), width: width, style: style, ready: true}
 					settled := false
 					for n := step; ; n += step {
 						n = min(n, len(doc))
 						src := doc[:n]
 						got := streamed.Render(src, width, style)
-						want := renderMarkdown(src, width, style)
-						if g, w := markdownCells(got, width), markdownCells(want, width); g != w {
-							t.Fatalf("streamed rendering of %d bytes differs from a full render\nsource tail: %q\n got:\n%s\nwant:\n%s",
-								n, src[max(0, n-80):], g, w)
+						// Before any prefix settles, streamed.Render runs the same full renderDocument path.
+						if streamed.prefix.src != "" {
+							raw, err := full.renderDocument(escape.MarkdownSource(src))
+							if err != nil {
+								t.Fatalf("full render of %d bytes: %v", n, err)
+							}
+							want := strings.Trim(raw, "\n")
+							if got != want {
+								if g, w := markdownCells(got, width), markdownCells(want, width); g != w {
+									t.Fatalf("streamed rendering of %d bytes differs from a full render\nsource tail: %q\n got:\n%s\nwant:\n%s",
+										n, src[max(0, n-80):], g, w)
+								}
+							}
 						}
 						settled = settled || streamed.prefix.src != ""
 						if n == len(doc) {

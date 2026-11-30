@@ -425,6 +425,7 @@ esac
 }
 
 func TestReleaseCheck(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS == "windows" {
 		t.Skip("fixture uses a Unix file URL and shell paths")
 	}
@@ -479,23 +480,31 @@ func TestReleaseCheck(t *testing.T) {
 
 // Each release script validates its tag before having any side effect.
 func TestScriptsRejectInvalidTags(t *testing.T) {
+	t.Parallel()
 	for _, args := range [][]string{{"bash", "scripts/dist.sh"}, {"bash", "scripts/dist.sh", "--sbom"}, {"bash", "scripts/package.sh"}, {"bash", "scripts/package.sh", "--sbom"}, {"bash", "scripts/publish.sh"}, {"bash", "scripts/release.sh"}, {"bash", "scripts/release.sh", "--check"}, {"ruby", "scripts/homebrew.rb"}, {"ruby", "scripts/homebrew.rb", "--dry-run"}} {
 		if _, err := exec.LookPath(args[0]); err != nil {
 			t.Logf("skipping %s: %v", args[0], err)
 			continue
 		}
-		for _, tag := range []string{"", "main", "v1.2", "1.2.3", "v01.2.3", "v1.2.3-rc1", "refs/tags/v1.2.3"} {
-			script := strings.Join(args, " ")
-			out, err := command(t, "", args[0], append(args[1:], tag)...).CombinedOutput()
-			if err == nil || !strings.Contains(string(out), "usage:") {
-				t.Errorf("%s %q: want usage error, got %v: %s", script, tag, err, out)
+		script := strings.Join(args, " ")
+		t.Run(script, func(t *testing.T) {
+			t.Parallel()
+			for _, tag := range []string{"", "main", "v1.2", "1.2.3", "v01.2.3", "v1.2.3-rc1", "refs/tags/v1.2.3"} {
+				t.Run(tag, func(t *testing.T) {
+					t.Parallel()
+					out, err := command(t, "", args[0], append(args[1:], tag)...).CombinedOutput()
+					if err == nil || !strings.Contains(string(out), "usage:") {
+						t.Errorf("%s %q: want usage error, got %v: %s", script, tag, err, out)
+					}
+				})
 			}
-		}
+		})
 	}
 }
 
 // Render the formula for every released platform and reject missing values.
 func TestHomebrewTemplate(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("ruby"); err != nil {
 		t.Skip("ruby is required to render Homebrew templates")
 	}
@@ -535,6 +544,7 @@ func TestHomebrewTemplate(t *testing.T) {
 }
 
 func TestHomebrewChecksums(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("ruby"); err != nil {
 		t.Skip("ruby is required to verify Homebrew checksums")
 	}
@@ -554,6 +564,7 @@ func TestHomebrewChecksums(t *testing.T) {
 		{"mismatch", strings.Repeat("0", 64) + "  archive.tar.gz\n", "checksum mismatch"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			out, err := command(t, "", "ruby", "-r", "./scripts/homebrew.rb", "-e",
 				`puts verified_checksum(ARGV[0], ARGV[1])`, "--", archive, tc.manifest).CombinedOutput()
 			if (err == nil) != (tc.name == "valid") || !strings.Contains(string(out), tc.want) {
@@ -566,12 +577,13 @@ func TestHomebrewChecksums(t *testing.T) {
 // TestDistArchives runs dist.sh, and so package.sh, against a stub build.sh
 // and checks the published install prefix layout, with and without SBOMs, including checksums for every asset.
 func TestDistArchives(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS == "windows" {
 		t.Skip("fixture uses Unix shell paths and executable stubs")
 	}
-	t.Run("archives", func(t *testing.T) { testDistArchives(t, false, "") })
-	t.Run("sbom", func(t *testing.T) { testDistArchives(t, true, "") })
-	t.Run("relative DIST_DIR", func(t *testing.T) { testDistArchives(t, false, "out") })
+	t.Run("archives", func(t *testing.T) { t.Parallel(); testDistArchives(t, false, "") })
+	t.Run("sbom", func(t *testing.T) { t.Parallel(); testDistArchives(t, true, "") })
+	t.Run("relative DIST_DIR", func(t *testing.T) { t.Parallel(); testDistArchives(t, false, "out") })
 }
 
 // releaseFixture copies the release scripts into a git repository, with
@@ -660,6 +672,7 @@ printf '%s\n' "$1" >"${3#spdx-json=}"
 }
 
 func TestPackageRejectsBuilds(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS == "windows" {
 		t.Skip("package.sh runs on Unix")
 	}
@@ -674,6 +687,7 @@ func TestPackageRejectsBuilds(t *testing.T) {
 		{"other platform", "linux-amd64", "linux/arm64 1.2.3 HEAD false", "not a clean linux/amd64 build"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			build, dist := t.TempDir(), t.TempDir()
 			cmd := run(append([]string{"scripts/build.sh"}, releasePlatforms(t)...)...)
 			cmd.Env = append(cmd.Env, "BUILD_DIR="+build, "VERSION=1.2.3")

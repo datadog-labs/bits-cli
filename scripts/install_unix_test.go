@@ -18,7 +18,7 @@ import (
 )
 
 // isolateUserPath has nothing to do: install.sh only prints PATH advice.
-func isolateUserPath(*testing.T) {}
+func isolateUserPath(*testing.T) string { return "" }
 
 func installerArch(t *testing.T) string {
 	t.Helper()
@@ -32,17 +32,17 @@ func installerArch(t *testing.T) string {
 	return runtime.GOARCH
 }
 
-func resetInstallCommand(t *testing.T, home string) string {
+func resetInstallCommand(t *testing.T, home string) (string, []string) {
 	t.Helper()
 	bin := filepath.Join(home, ".local", "bin")
 	if err := os.Remove(filepath.Join(bin, "bits")); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	return "Run bits to get started."
+	return "Run bits to get started.", []string{"PATH=" + bin + string(os.PathListSeparator) + os.Getenv("PATH")}
 }
 
 func TestInstallScriptPath(t *testing.T) {
+	t.Parallel()
 	url := installerServer(t)
 	tools := t.TempDir()
 	// CI images can ship an unrelated bits in /usr/bin.
@@ -86,6 +86,7 @@ func TestInstallScriptPath(t *testing.T) {
 		{name: "bin directory is a file", existing: "parent file", want: "mkdir", failure: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			home := t.TempDir()
 			bin := filepath.Join(home, ".local", "bin")
 			link := filepath.Join(bin, "bits")
@@ -119,10 +120,9 @@ func TestInstallScriptPath(t *testing.T) {
 				}
 				path = other + ":" + path
 			}
-			t.Setenv("PATH", path)
-			t.Setenv("SHELL", tc.shell)
+			extraEnv := []string{"PATH=" + path, "SHELL=" + tc.shell}
 			for run := range 2 {
-				out, err := runInstaller(t, home, url, "v0.1.0")
+				out, err := runInstallerEnv(t, home, url, "v0.1.0", extraEnv)
 				if (err != nil) != tc.failure {
 					t.Fatalf("install: %v\n%s", err, out)
 				}
@@ -156,6 +156,7 @@ func TestInstallScriptPath(t *testing.T) {
 }
 
 func TestInstallScriptUpdatePreservesCommand(t *testing.T) {
+	t.Parallel()
 	url := installerServer(t)
 	dir := t.TempDir()
 	home, oldRoot, selectedRoot := filepath.Join(dir, "home"), filepath.Join(dir, "old", "bits"), filepath.Join(dir, "selected", "bits")

@@ -205,6 +205,7 @@ func TestDirectExecLauncherUsesLoginCommandFlags(t *testing.T) {
 }
 
 func TestExecServiceUnixReportsOutputIncompleteAfterForcedPipeClosure(t *testing.T) {
+	t.Parallel()
 	service := newUnixTestExecService(4096)
 	outcome := service.run(context.Background(), ExecRequest{
 		// The direct shell exits successfully while its background child keeps
@@ -225,6 +226,7 @@ func TestExecServiceUnixReportsOutputIncompleteAfterForcedPipeClosure(t *testing
 }
 
 func TestExecServiceUnixTimeoutTerminatesProcessGroup(t *testing.T) {
+	t.Parallel()
 	service := newUnixTestExecService(4096)
 	outcome := service.run(context.Background(), ExecRequest{
 		Command: "trap '' TERM; sleep 2",
@@ -247,6 +249,7 @@ func TestExecServiceUnixTimeoutTerminatesProcessGroup(t *testing.T) {
 }
 
 func TestExecServiceUnixCallerCancellation(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	service := newUnixTestExecService(4096)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -282,6 +285,7 @@ func TestExecServiceUnixCallerCancellation(t *testing.T) {
 // A descendant left in the command's group stops with the command, whether
 // the caller cancels it or the shell exits on its own.
 func TestExecServiceUnixStopsSurvivingGroupDescendant(t *testing.T) {
+	t.Parallel()
 	// The background child ignores TERM and keeps none of the captured pipes,
 	// so direct-child Wait does not wait on it. It holds the watch from the
 	// fork on; the shell writes its pid and lets go.
@@ -427,6 +431,7 @@ func TestBoundedExecOutputNormalizesInvalidUTF8(t *testing.T) {
 }
 
 func TestExecServiceUnixCommandRunsInNewSession(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	service := newUnixTestExecService(4096)
 	ctx, cancel := context.WithCancel(context.Background())

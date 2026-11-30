@@ -276,7 +276,7 @@ func exitCardKey(text string, code rune) tea.KeyPressMsg {
 }
 
 func quitsIn(cmd tea.Cmd) bool {
-	if cmd == nil {
+	if cmd == nil || isTickCmd(cmd) {
 		return false
 	}
 	switch msg := cmd().(type) {

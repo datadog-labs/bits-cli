@@ -17,7 +17,7 @@ func newSizedChatModel(t *testing.T) *Model {
 }
 
 func isQuitCmd(cmd tea.Cmd) bool {
-	if cmd == nil {
+	if cmd == nil || isTickCmd(cmd) {
 		return false
 	}
 	_, ok := cmd().(tea.QuitMsg)
