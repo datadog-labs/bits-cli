@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/datadog-labs/bits-cli/internal/textsafe"
@@ -33,6 +34,12 @@ var (
 // than Client.StreamIdleTimeout. It is raised locally, not by the server.
 var ErrStreamIdleTimeout = errors.New("assistant response stream went idle")
 
+// ErrStreamBroken reports that a streamed response failed after the server
+// accepted the request and began answering. The request's work, such as a
+// turn, may still be running on the server: unlike a refused request, the
+// caller can follow it instead of starting it again. It is raised locally.
+var ErrStreamBroken = errors.New("assistant response stream broke")
+
 // APIError is a structured error from the assistant API. It is decoded from the
 // JSON:API error envelope ({"errors":[{status,title,detail,code}]}) that the
 // server uses for both regular HTTP error responses (non-streaming routes) and
@@ -50,6 +57,9 @@ type APIError struct {
 	Path   string
 	// Input is the request input that produced the error
 	Input any
+	// RetryAfter is the pause the server asked for before trying again, from
+	// a Retry-After header on a refused stream; zero when it named none.
+	RetryAfter time.Duration
 }
 
 func withInput(err error, input any) error {
