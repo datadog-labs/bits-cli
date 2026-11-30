@@ -86,9 +86,11 @@ func TestMarkdownRendererStreamingMatchesFullRender(t *testing.T) {
 						src := doc[:n]
 						got := streamed.Render(src, width, style)
 						want := renderMarkdown(src, width, style)
-						if g, w := markdownCells(got, width), markdownCells(want, width); g != w {
-							t.Fatalf("streamed rendering of %d bytes differs from a full render\nsource tail: %q\n got:\n%s\nwant:\n%s",
-								n, src[max(0, n-80):], g, w)
+						if got != want {
+							if g, w := markdownCells(got, width), markdownCells(want, width); g != w {
+								t.Fatalf("streamed rendering of %d bytes differs from a full render\nsource tail: %q\n got:\n%s\nwant:\n%s",
+									n, src[max(0, n-80):], g, w)
+							}
 						}
 						settled = settled || streamed.prefix.src != ""
 						if n == len(doc) {
