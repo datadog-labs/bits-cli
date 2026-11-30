@@ -21,6 +21,28 @@ func TestLoginRegions(t *testing.T) {
 	}
 }
 
+func TestDatadogHost(t *testing.T) {
+	// Plain clicks open catalog pages, so every region must be in a known domain.
+	for _, region := range regions {
+		if !DatadogHost(region.WebHost) {
+			t.Errorf("DatadogHost(%q) = false for a catalog region", region.WebHost)
+		}
+	}
+	for host, want := range map[string]bool{
+		"docs.datadoghq.com": true,
+		"Acme.DatadogHQ.eu":  true,
+		"datadoghq.com":      true,
+		"evildatadoghq.com":  false,
+		"datadoghq.com.evil": false,
+		"dd.datad0g.com":     false,
+		"":                   false,
+	} {
+		if got := DatadogHost(host); got != want {
+			t.Errorf("DatadogHost(%q) = %v, want %v", host, got, want)
+		}
+	}
+}
+
 func TestWebHostForAssistantHost(t *testing.T) {
 	for _, name := range []string{EnvStagingSite, EnvStagingDomain, EnvStagingClientID} {
 		t.Setenv(name, "")
