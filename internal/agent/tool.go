@@ -76,7 +76,8 @@ type Tool struct {
 	// Only handlers safe to restart without repeating side effects should opt in.
 	Resumable bool
 	// ContextOnResume sends local environment and skills context with the
-	// first response to a restored call. Use for cross-surface handoffs.
+	// first response to a restored call. Use when the session answering it
+	// may not be the one that made it, as with cross-surface handoffs.
 	ContextOnResume bool
 	Definition      assistant.ClientTool
 	Handler         ToolHandler
