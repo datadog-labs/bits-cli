@@ -58,8 +58,9 @@ type List struct {
 	// widgets overrides how widget blocks render; see WidgetView.
 	widgets map[agent.BlockID]WidgetView
 
-	cache    map[agent.BlockID]listLineEntry
+	cache    map[agent.BlockID]*listLineEntry
 	renderer blockRenderer
+	linkBuf  uv.ScreenBuffer
 
 	// gutterWidth is the accordion control's width, fixed per style set; 0
 	// (before the first SetStyles) disables the gutter.
@@ -144,6 +145,11 @@ var headerBlockID = agent.BlockID{Scope: agent.ScopeLocal, Key: "\x00header"}
 // including the accordion gutter and disclosure mode. An animated entry is valid only
 // for the frame that produced it; a settled entry remains valid as the global
 // animation frame advances.
+type linkSpan struct {
+	start, end int
+	url        string
+}
+
 type listLineEntry struct {
 	rev        uint64
 	width      int
@@ -153,11 +159,12 @@ type listLineEntry struct {
 	disclosure disclosure
 	live       bool
 	lines      []string
+	rowLinks   map[int][]linkSpan
 }
 
 // NewList returns an empty list with a one-row gap between blocks.
 func NewList() *List {
-	return &List{gap: 1, follow: true, cache: map[agent.BlockID]listLineEntry{}, toggled: map[agent.BlockID]bool{}, pointerX: -1, pointerY: -1}
+	return &List{gap: 1, follow: true, cache: map[agent.BlockID]*listLineEntry{}, toggled: map[agent.BlockID]bool{}, pointerX: -1, pointerY: -1}
 }
 
 // Following reports whether the view is pinned to the tail.
@@ -577,25 +584,55 @@ func (l *List) LinkAt(x, y int) (LinkHit, bool) {
 	}
 	// Only the markdown renderer emits hyperlinks: every other renderer
 	// escapes what it shows, so a cell's link is one a block's markdown had.
+	// Glamour closes and reopens OSC 8 on every wrapped line, so each row is
+	// self-contained.
+	e := l.entry(idx)
+	spans, ok := e.rowLinks[row]
+	if !ok {
+		spans = l.parseRowLinks(e.lines[row])
+		if e.rowLinks == nil {
+			e.rowLinks = make(map[int][]linkSpan)
+		}
+		e.rowLinks[row] = spans
+	}
+	for _, span := range spans {
+		if x >= span.start && x < span.end {
+			hit.URL = span.url
+			return hit, true
+		}
+	}
+	return LinkHit{}, false
+}
 
-	buf := uv.NewScreenBuffer(l.width, l.height)
-	buf.Method = ansi.GraphemeWidth
-	uv.NewStyledString(l.renderSurface(false).Content).Draw(&buf, buf.Bounds())
-	line := buf.Line(y)
-	if x >= len(line) {
-		return LinkHit{}, false
+func (l *List) parseRowLinks(text string) []linkSpan {
+	if !strings.Contains(text, "\x1b]8;") {
+		return nil
 	}
-	// A wide grapheme's continuation column has zero width. Resolve it to
-	// the leading cell, which carries the hyperlink.
-	start := x
-	for start > 0 && line[start].Width == 0 {
-		start--
+	if l.linkBuf.RenderBuffer == nil || l.linkBuf.Width() != l.width {
+		l.linkBuf = uv.NewScreenBuffer(l.width, 1)
+		l.linkBuf.Method = ansi.GraphemeWidth
+	} else {
+		l.linkBuf.Clear()
 	}
-	if line[start].Width <= 0 || x >= start+line[start].Width || line[start].Link.URL == "" {
-		return LinkHit{}, false
+	uv.NewStyledString(text).Draw(&l.linkBuf, l.linkBuf.Bounds())
+	line := l.linkBuf.Line(0)
+	var spans []linkSpan
+	for col := 0; col < len(line); {
+		w := line[col].Width
+		if w <= 0 {
+			col++
+			continue
+		}
+		if url := line[col].Link.URL; url != "" {
+			if n := len(spans); n > 0 && spans[n-1].url == url && spans[n-1].end == col {
+				spans[n-1].end = col + w
+			} else {
+				spans = append(spans, linkSpan{start: col, end: col + w, url: url})
+			}
+		}
+		col += w
 	}
-	hit.URL = line[start].Link.URL
-	return hit, true
+	return spans
 }
 
 func (l *List) renderItem(idx int) []string { return l.entry(idx).lines }
@@ -604,7 +641,7 @@ func (l *List) renderItem(idx int) []string { return l.entry(idx).lines }
 // disclosure state. Animated entries additionally key on frame, so unrelated
 // model updates at the same frame do not render them again; settled entries
 // remain cached as the global animation frame advances.
-func (l *List) entry(idx int) listLineEntry {
+func (l *List) entry(idx int) *listLineEntry {
 	it := l.view[idx]
 	gutter := l.gutter(it)
 	indent := l.itemIndent(it)
@@ -620,7 +657,7 @@ func (l *List) entry(idx int) listLineEntry {
 		return e
 	}
 	content := l.renderPresentationItem(it, renderContext{width: width, sty: l.sty, frame: l.frame, disclosure: d, live: it.live})
-	e := listLineEntry{
+	e := &listLineEntry{
 		rev:        it.rev,
 		width:      width,
 		indent:     indent,

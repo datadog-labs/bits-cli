@@ -44,8 +44,59 @@ func (m *Model) showSplashPanel() bool {
 	return m.welcomeContentWidth() >= welcomeLogoWidth
 }
 
+type splashCacheKey struct {
+	width     int
+	isDark    bool
+	graphics  graphics.Support
+	version   string
+	workspace string
+	user      assistant.CurrentUser
+	site      string
+	model     string
+	authMode  string
+}
+
+type splashCache struct {
+	key    splashCacheKey
+	panel  string
+	height int
+}
+
+func (m *Model) splashPanel() (string, int) {
+	var runtime agent.RuntimeStatus
+	if m.engine != nil {
+		runtime = m.engine.Status()
+	}
+	key := splashCacheKey{
+		width:     m.width,
+		isDark:    m.styles.IsDark,
+		graphics:  m.graphics.Support,
+		version:   m.version,
+		workspace: m.workspaceDisplayPath,
+		user:      m.currentUser,
+		site:      runtime.Backend.Site,
+		model:     runtime.Model,
+		authMode:  runtime.Backend.AuthenticationMode,
+	}
+	if m.splash.panel != "" && m.splash.key == key {
+		return m.splash.panel, m.splash.height
+	}
+	body := m.splashPanelBody()
+	height := lipgloss.Height(body) + m.styles.Panel.Frame.GetVerticalFrameSize()
+	// The splash box edges the composer, not the panels: the two frame the same
+	// column, so the border is read off Input.Block rather than copied.
+	panel := m.styles.Panel.Frame.
+		Width(m.welcomePanelWidth()).
+		MarginLeft(max(0, m.styles.Panel.HorizontalMargin)).
+		BorderForeground(m.styles.Input.Block.GetBorderTopForeground()).
+		Render(body)
+	m.splash = splashCache{key: key, panel: panel, height: height}
+	return panel, height
+}
+
 func (m *Model) splashPanelHeight() int {
-	return lipgloss.Height(m.splashPanelBody()) + m.styles.Panel.Frame.GetVerticalFrameSize()
+	_, height := m.splashPanel()
+	return height
 }
 
 // welcomePanelWidth spans the terminal less the panel margin. Panel.MaxWidth is
@@ -68,13 +119,8 @@ func (m *Model) welcomeLogo() string {
 }
 
 func (m *Model) splashPanelView() string {
-	// The splash box edges the composer, not the panels: the two frame the same
-	// column, so the border is read off Input.Block rather than copied.
-	return m.styles.Panel.Frame.
-		Width(m.welcomePanelWidth()).
-		MarginLeft(max(0, m.styles.Panel.HorizontalMargin)).
-		BorderForeground(m.styles.Input.Block.GetBorderTopForeground()).
-		Render(m.splashPanelBody())
+	panel, _ := m.splashPanel()
+	return panel
 }
 
 func (m *Model) splashPanelBody() string {

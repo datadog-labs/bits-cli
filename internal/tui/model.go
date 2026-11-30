@@ -215,6 +215,7 @@ type Model struct {
 	// graphics is whether the terminal paints Kitty images, from its answer to
 	// the probe and any image it rejected.
 	graphics graphics.Detection
+	splash   splashCache
 
 	// resume is the startup conversation offer shown under the splash panel.
 	resume resume
@@ -372,6 +373,7 @@ func (m *Model) StartupError() error {
 // style values. Keep this as the single fan-out point for theme changes.
 func (m *Model) applyStyles(theme styles.Theme) {
 	m.styles = theme
+	m.splash = splashCache{}
 	m.chatStyles = chat.StylesFor(theme)
 	m.list.SetStyles(m.chatStyles)
 	m.editor.SetInputStyles(theme.Input)
