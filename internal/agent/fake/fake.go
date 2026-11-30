@@ -159,6 +159,37 @@ func (*Fake) BackendStatus() assistant.BackendStatus {
 	}
 }
 
+// LookupService knows the services the demo catalog suggests, so entity
+// markers in scripted answers open a full card offline.
+func (*Fake) LookupService(ctx context.Context, name string) (assistant.Service, error) {
+	if err := ctx.Err(); err != nil {
+		return assistant.Service{}, err
+	}
+	if name != "checkout-api" {
+		return assistant.Service{}, fmt.Errorf("look up service %q: %w", name, assistant.ErrNotFound)
+	}
+	return assistant.Service{
+		Name: "checkout-api", DisplayName: "Checkout API", Description: "Takes orders and charges cards.",
+		Owner: "checkout", Lifecycle: "production", Tier: "1", Type: "web", Languages: []string{"go"},
+		Links:    []assistant.Link{{Name: "Runbook", Type: "runbook", URL: "https://example.com/runbooks/checkout"}},
+		Contacts: []assistant.Contact{{Name: "On-call", Type: "slack", Contact: "#checkout-oncall"}},
+	}, nil
+}
+
+// LookupTeam knows the team owning the demo service.
+func (*Fake) LookupTeam(ctx context.Context, handle string) (assistant.Team, error) {
+	if err := ctx.Err(); err != nil {
+		return assistant.Team{}, err
+	}
+	if handle != "checkout" {
+		return assistant.Team{}, fmt.Errorf("look up team %q: %w", handle, assistant.ErrNotFound)
+	}
+	return assistant.Team{
+		ID: "team-1", Name: "Checkout", Handle: "checkout", Summary: "Checkout, carts, and payments.", UserCount: 12,
+		Links: []assistant.Link{{Name: "Slack", URL: "https://example.com/slack/checkout"}},
+	}, nil
+}
+
 // SearchEntities keeps demo mode useful without credentials or network access.
 // The fixed mixed catalog exercises the same labels and attachment path as the
 // real suggestions endpoint.

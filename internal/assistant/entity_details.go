@@ -1,0 +1,194 @@
+package assistant
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"slices"
+)
+
+// Entity details are what a client shows about one Datadog entity the
+// assistant tagged in its answer, such as service:checkout-api. Each lookup
+// takes the tag's value and reports a missing entity as ErrNotFound.
+
+// Link is a labeled URL an entity points to, such as a runbook or a repo.
+type Link struct {
+	Name string `json:"name"`
+	Type string `json:"type"` // the catalog's link type (repo, doc, runbook…); "" for team links
+	URL  string `json:"url"`
+}
+
+// Contact is a way to reach a service's owners.
+type Contact struct {
+	Name    string `json:"name"`
+	Type    string `json:"type"` // email, slack, microsoft-teams…
+	Contact string `json:"contact"`
+}
+
+// Service is a service from the Software Catalog. Services APM discovered
+// without a definition carry only their name.
+type Service struct {
+	Name        string
+	DisplayName string
+	Description string
+	Owner       string // usually a team handle, but the catalog accepts any text
+	Tags        []string
+	Lifecycle   string
+	Tier        string
+	Type        string
+	Languages   []string
+	Links       []Link
+	Contacts    []Contact
+}
+
+// LookupService fetches the catalog entry of the service named name.
+func (c *Client) LookupService(ctx context.Context, name string) (Service, error) {
+	// The catalog reads each include from its own parameter: a comma list
+	// silently includes nothing. includeDiscovered returns services APM sees
+	// but no definition declares.
+	query := url.Values{
+		"filter[ref]":       {"service:" + name},
+		"include":           {"schema"},
+		"includeDiscovered": {"true"},
+	}
+	var document struct {
+		Data []struct {
+			Attributes struct {
+				Name        string   `json:"name"`
+				DisplayName string   `json:"displayName"`
+				Description string   `json:"description"`
+				Owner       string   `json:"owner"`
+				Tags        []string `json:"tags"`
+			} `json:"attributes"`
+		} `json:"data"`
+		Included []struct {
+			Type       string `json:"type"`
+			Attributes struct {
+				Schema struct {
+					Metadata struct {
+						Links    []Link    `json:"links"`
+						Contacts []Contact `json:"contacts"`
+					} `json:"metadata"`
+					Spec struct {
+						Lifecycle string   `json:"lifecycle"`
+						Tier      string   `json:"tier"`
+						Type      string   `json:"type"`
+						Languages []string `json:"languages"`
+					} `json:"spec"`
+				} `json:"schema"`
+			} `json:"attributes"`
+		} `json:"included"`
+	}
+	if err := c.getJSON(ctx, "/api/v2/catalog/entity", query, &document); err != nil {
+		return Service{}, fmt.Errorf("look up service %q: %w", name, err)
+	}
+	if len(document.Data) == 0 {
+		return Service{}, fmt.Errorf("look up service %q: %w", name, ErrNotFound)
+	}
+	entity := document.Data[0].Attributes
+	out := Service{
+		Name: entity.Name, DisplayName: entity.DisplayName, Description: entity.Description,
+		Owner: entity.Owner, Tags: entity.Tags,
+	}
+	for _, included := range document.Included {
+		if included.Type != "schema" {
+			continue
+		}
+		schema := included.Attributes.Schema
+		out.Lifecycle, out.Tier, out.Type = schema.Spec.Lifecycle, schema.Spec.Tier, schema.Spec.Type
+		out.Languages = schema.Spec.Languages
+		out.Links, out.Contacts = schema.Metadata.Links, schema.Metadata.Contacts
+		break
+	}
+	return out, nil
+}
+
+// Team is a Datadog team.
+type Team struct {
+	ID          string
+	Name        string
+	Handle      string
+	Summary     string
+	Description string
+	UserCount   int
+	Links       []Link // in the team's order
+}
+
+// LookupTeam fetches the team whose handle is handle.
+func (c *Client) LookupTeam(ctx context.Context, handle string) (Team, error) {
+	// The keyword matches fuzzily and does not rank the exact handle first, so
+	// take the largest page the API allows: a short handle such as sre
+	// matches more teams than the default page holds.
+	// NOTE: a handle whose team falls past the first 100 matches reads as not
+	// found; no filter matches handles exactly, and walking pages costs more
+	// than the rare miss.
+	query := url.Values{
+		"filter[keyword]": {handle},
+		"include":         {"team_links"},
+		"page[size]":      {"100"},
+	}
+	type teamLink struct {
+		TeamID   string `json:"team_id"`
+		Label    string `json:"label"`
+		URL      string `json:"url"`
+		Position int    `json:"position"`
+	}
+	var document struct {
+		Data []struct {
+			ID         string `json:"id"`
+			Attributes struct {
+				Name        string `json:"name"`
+				Handle      string `json:"handle"`
+				Summary     string `json:"summary"`
+				Description string `json:"description"`
+				UserCount   int    `json:"user_count"`
+			} `json:"attributes"`
+		} `json:"data"`
+		Included []struct {
+			Type       string   `json:"type"`
+			Attributes teamLink `json:"attributes"`
+		} `json:"included"`
+	}
+	if err := c.getJSON(ctx, "/api/v2/team", query, &document); err != nil {
+		return Team{}, fmt.Errorf("look up team %q: %w", handle, err)
+	}
+	for _, team := range document.Data {
+		if team.Attributes.Handle != handle {
+			continue
+		}
+		out := Team{
+			ID: team.ID, Name: team.Attributes.Name, Handle: team.Attributes.Handle,
+			Summary: team.Attributes.Summary, Description: team.Attributes.Description,
+			UserCount: team.Attributes.UserCount,
+		}
+		// Links come for every matched team.
+		var links []teamLink
+		for _, included := range document.Included {
+			if included.Type == "team_links" && included.Attributes.TeamID == team.ID {
+				links = append(links, included.Attributes)
+			}
+		}
+		slices.SortStableFunc(links, func(a, b teamLink) int { return cmp.Compare(a.Position, b.Position) })
+		for _, l := range links {
+			out.Links = append(out.Links, Link{Name: l.Label, URL: l.URL})
+		}
+		return out, nil
+	}
+	return Team{}, fmt.Errorf("look up team %q: %w", handle, ErrNotFound)
+}
+
+// getJSON GETs path with query and decodes the JSON response into dst.
+func (c *Client) getJSON(ctx context.Context, path string, query url.Values, dst any) (err error) {
+	if len(query) > 0 {
+		path += "?" + query.Encode()
+	}
+	resp, err := c.do(ctx, http.MethodGet, path, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, resp.Body.Close()) }()
+	return decodeJSONBody(dst, resp.Body, maxResponseBodyBytes)
+}
