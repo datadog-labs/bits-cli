@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/datadog-labs/bits-cli/internal/assistant"
@@ -772,6 +773,345 @@ func TestTurnCancellationSettlesUnfinishedTools(t *testing.T) {
 	if status["prior"] == ToolCancelled || status["preview"] != ToolCancelled || status["server"] != ToolCancelled {
 		t.Fatalf("tool statuses = %v, want only this turn's tools cancelled", status)
 	}
+}
+
+type stopBackend struct {
+	scriptBackend
+	stopHold chan struct{}
+	mu       sync.Mutex
+	stops    []string
+	sends    int
+	sending  int
+	// overtook is set when a stop went out while a prompt was being sent.
+	overtook bool
+}
+
+func (b *stopBackend) Send(ctx context.Context, message any, opts assistant.SendOptions, emit func(assistant.AssistantResponse) error) (string, error) {
+	b.mu.Lock()
+	b.sends++
+	b.sending++
+	b.mu.Unlock()
+	defer func() {
+		b.mu.Lock()
+		b.sending--
+		b.mu.Unlock()
+	}()
+	return b.scriptBackend.Send(ctx, message, opts, emit)
+}
+
+func (b *stopBackend) Stop(_ context.Context, conversationID string) error {
+	if b.stopHold != nil {
+		<-b.stopHold
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.stops = append(b.stops, conversationID)
+	b.overtook = b.overtook || b.sending > 0
+	return nil
+}
+
+func (b *stopBackend) sent() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.sends
+}
+
+func (b *stopBackend) stopped() []string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return slices.Clone(b.stops)
+}
+
+type duplexStopBackend struct{ *stopBackend }
+
+func (b duplexStopBackend) Stream(ctx context.Context, message string, opts assistant.SendOptions, fn func(assistant.AssistantResponse) error) error {
+	_, err := b.Send(ctx, message, opts, fn)
+	return err
+}
+
+func (duplexStopBackend) SubmitToolResults(context.Context, []assistant.ClientToolResponse) error {
+	return nil
+}
+
+// fallbackStopBackend sends every turn through the regular API.
+type fallbackStopBackend struct{ duplexStopBackend }
+
+func (fallbackStopBackend) CanStream(string, assistant.SendOptions) bool { return false }
+
+func TestStopConversationStopsOnlyASentTurn(t *testing.T) {
+	answer := [][]assistant.Message{{textMsg("answer", "partial")}}
+	for _, tc := range []struct {
+		name   string
+		rounds [][]assistant.Message
+		// wrap, if set, serves the turns through a multi-agent client.
+		wrap  func(*stopBackend) Backend
+		stop  func(e *Engine, run RunID) error
+		stops int
+	}{
+		{name: "after the first answer", rounds: answer, stop: (*Engine).stopNow, stops: 1},
+		{name: "before the first answer", stop: (*Engine).stopNow, stops: 1},
+		{name: "cancelled only", rounds: answer, stop: func(*Engine, RunID) error { return nil }},
+		{name: "an earlier run", rounds: answer, stop: func(e *Engine, run RunID) error { return e.stopNow(run - 1) }},
+		{name: "multi-agent stream", rounds: answer, wrap: func(b *stopBackend) Backend { return duplexStopBackend{b} }, stop: (*Engine).stopNow},
+		{
+			name: "regular turn on the multi-agent client", rounds: answer, stop: (*Engine).stopNow, stops: 1,
+			wrap: func(b *stopBackend) Backend { return fallbackStopBackend{duplexStopBackend{b}} },
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				backend := &stopBackend{}
+				backend.rounds = [][]assistant.Message{nil}
+				var b Backend = backend
+				if tc.wrap != nil {
+					b = tc.wrap(backend)
+				}
+				e := New(b, Config{ConversationID: "conversation"})
+				defer e.Close()
+				drain(t, e, TurnInput{Message: "earlier"})
+				backend.rounds = append(backend.rounds, tc.rounds...)
+				backend.started, backend.hold = make(chan struct{}), make(chan struct{})
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				events, unsubscribe := e.Subscribe()
+				defer unsubscribe()
+				run, err := e.StartTurn(ctx, TurnInput{Message: "long answer"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				<-backend.started
+				stopped := make(chan error, 1)
+				go func() { stopped <- tc.stop(e, run) }()
+				synctest.Wait()
+				cancel()
+				if err := <-stopped; err != nil {
+					t.Fatal(err)
+				}
+				for range Follow(events, run) {
+				}
+
+				var want []string
+				for range tc.stops {
+					want = append(want, e.State().ConversationID)
+				}
+				if got := backend.stopped(); !slices.Equal(got, want) || backend.overtook {
+					t.Fatalf("stops = %q, overtaking the prompt: %t, want %q after it", got, backend.overtook, want)
+				}
+			})
+		})
+	}
+}
+
+// mixedStopBackend streams every prompt but "first" as a multi-agent stream.
+type mixedStopBackend struct {
+	mu        sync.Mutex
+	stops     int
+	sendStart chan struct{}
+	release   chan struct{}
+	streaming chan struct{}
+}
+
+func (b *mixedStopBackend) Send(ctx context.Context, _ any, opts assistant.SendOptions, emit func(assistant.AssistantResponse) error) (string, error) {
+	var r assistant.AssistantResponse
+	r.Data.Attributes.StructuredMessage = textMsg("a1", "first answer")
+	if err := emit(r); err != nil {
+		return opts.ConversationID, err
+	}
+	close(b.sendStart)
+	select {
+	case <-b.release:
+	case <-ctx.Done():
+		return opts.ConversationID, ctx.Err()
+	}
+	return opts.ConversationID, nil
+}
+
+func (b *mixedStopBackend) Stream(ctx context.Context, _ string, _ assistant.SendOptions, _ func(assistant.AssistantResponse) error) error {
+	close(b.streaming)
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+func (*mixedStopBackend) SubmitToolResults(context.Context, []assistant.ClientToolResponse) error {
+	return nil
+}
+
+func (*mixedStopBackend) CanStream(message string, _ assistant.SendOptions) bool {
+	return message != "first"
+}
+
+func (b *mixedStopBackend) Stop(context.Context, string) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.stops++
+	return nil
+}
+
+func TestStopConversationSkipsAStreamAfterARegularTurnInTheRun(t *testing.T) {
+	b := &mixedStopBackend{sendStart: make(chan struct{}), release: make(chan struct{}), streaming: make(chan struct{})}
+	e := New(b, Config{ConversationID: "conversation"})
+	defer e.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	events, unsubscribe := e.Subscribe()
+	defer unsubscribe()
+	run, err := e.StartTurn(ctx, TurnInput{Message: "first"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-b.sendStart
+	if _, err := e.Queue(TurnInput{Message: "second"}); err != nil {
+		t.Fatal(err)
+	}
+	close(b.release)
+	<-b.streaming
+	stopped := make(chan error, 1)
+	go func() { stopped <- e.stopNow(run) }()
+	cancel()
+	if err := <-stopped; err != nil {
+		t.Fatal(err)
+	}
+	for range Follow(events, run) {
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.stops != 0 {
+		t.Fatalf("stops = %d during the run's multi-agent stream, want 0", b.stops)
+	}
+}
+
+// A stop's retry could also stop the next prompt in the conversation.
+func TestNextPromptWaitsForAStopInFlight(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		newConversation bool
+		sendsWhileStop  int
+	}{
+		{name: "same conversation", sendsWhileStop: 1},
+		{name: "another conversation", newConversation: true, sendsWhileStop: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				backend := &stopBackend{stopHold: make(chan struct{})}
+				backend.started, backend.hold = make(chan struct{}), make(chan struct{})
+				e := New(backend, Config{ConversationID: "conversation"})
+				defer e.Close()
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				first, err := e.StartTurn(ctx, TurnInput{Message: "stopped"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				<-backend.started
+				stopped := make(chan error, 1)
+				go func() { stopped <- e.stopNow(first) }()
+				cancel()
+				synctest.Wait()
+				if tc.newConversation {
+					if err := e.NewConversation(); err != nil {
+						t.Fatal(err)
+					}
+				}
+
+				next, cancelNext := context.WithCancel(context.Background())
+				defer cancelNext()
+				if _, err := e.StartTurn(next, TurnInput{Message: "next"}); err != nil {
+					t.Fatal(err)
+				}
+				synctest.Wait()
+				if got := backend.sent(); got != tc.sendsWhileStop {
+					t.Fatalf("sends while the stop is in flight = %d, want %d", got, tc.sendsWhileStop)
+				}
+				close(backend.stopHold)
+				if err := <-stopped; err != nil {
+					t.Fatal(err)
+				}
+				synctest.Wait()
+				if got := backend.sent(); got != 2 {
+					t.Fatalf("sends after the stop = %d, want 2", got)
+				}
+				if got := backend.stopped(); !slices.Equal(got, []string{"conversation"}) {
+					t.Fatalf("stops = %q, want only the first conversation's", got)
+				}
+				cancelNext()
+				if tc.newConversation {
+					synctest.Wait()
+					later, cancelLater := context.WithCancel(context.Background())
+					defer cancelLater()
+					if _, err := e.StartTurn(later, TurnInput{Message: "later"}); err != nil {
+						t.Fatal(err)
+					}
+					synctest.Wait()
+					if got := backend.sent(); got != 3 {
+						t.Fatalf("sends of a later prompt there = %d, want 3", got)
+					}
+					cancelLater()
+				}
+			})
+		})
+	}
+}
+
+func (e *Engine) stopNow(run RunID) error { return e.StopConversation(context.Background(), run) }
+
+// Esc while the prompt is prepared keeps it from going out at all, and a
+// stop for the earlier run must not stop it.
+func TestStopConversationWhilePreparingHoldsThePrompt(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		backend := &stopBackend{}
+		backend.rounds = [][]assistant.Message{nil}
+		preparing, prepared := make(chan struct{}), make(chan struct{})
+		release := sync.OnceFunc(func() { close(prepared) })
+		turns := 0
+		e := New(backend, Config{
+			ConversationID: "conversation",
+			UserContext: func(context.Context) string {
+				if turns++; turns == 2 {
+					close(preparing)
+					<-prepared
+				}
+				return ""
+			},
+		})
+		defer e.Close()
+		defer release()
+		drain(t, e, TurnInput{Message: "earlier"})
+		backend.started, backend.hold = make(chan struct{}), make(chan struct{})
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		events, unsubscribe := e.Subscribe()
+		defer unsubscribe()
+		run, err := e.StartTurn(ctx, TurnInput{Message: "long answer"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		<-preparing
+		if err := e.stopNow(run - 1); err != nil || len(backend.stopped()) != 0 {
+			t.Fatalf("stop of the earlier run = %v with stops %q, want none", err, backend.stopped())
+		}
+		expired, expire := context.WithCancel(context.Background())
+		expire()
+		if err := e.StopConversation(expired, run); !errors.Is(err, context.Canceled) || len(backend.stopped()) != 0 {
+			t.Fatalf("stop while the run runs = %v with stops %q, want it to wait", err, backend.stopped())
+		}
+		stopped := make(chan error, 1)
+		go func() { stopped <- e.stopNow(run) }()
+		synctest.Wait()
+		release()
+		synctest.Wait()
+		if got := backend.sent(); got != 1 {
+			t.Fatalf("sends = %d, want only the earlier prompt", got)
+		}
+		cancel()
+		if err := <-stopped; err != nil {
+			t.Fatal(err)
+		}
+		for range Follow(events, run) {
+		}
+		if got := backend.stopped(); backend.sent() != 1 || len(got) != 0 {
+			t.Fatalf("sends = %d, stops = %q, want neither for this prompt", backend.sent(), got)
+		}
+	})
 }
 
 // A turn cancelled while preparing its request never reaches the backend: its
