@@ -257,6 +257,7 @@ func newMarkdownTerm(width int, style ansi.StyleConfig) *markdownTerm {
 func (t *markdownTerm) Render(src string, links browser.Links) (string, error) {
 	source := []byte(src)
 	doc := t.md.Parser().Parse(text.NewReader(source))
+	source = prepareText(doc, source)
 	source, err := t.replaceLinks(doc, source, links)
 	if err != nil {
 		return "", err
@@ -266,6 +267,56 @@ func (t *markdownTerm) Render(src string, links browser.Links) (string, error) {
 		return "", fmt.Errorf("render markdown: %w", err)
 	}
 	return b.String(), nil
+}
+
+// Prepare text for Glamour once parsing no longer needs it raw. Glamour
+// HTML-unescapes source, so a reference such as &#x1b; would decode to a raw
+// escape that StyledMultiline trusts, and it wraps a tab as one cell that
+// StyledMultiline then widens. Every segment outside code blocks is
+// prepared, wherever Glamour reads it, and code blocks stay literal as
+// CommonMark requires. Goldmark keeps link destinations raw.
+func prepareText(doc ast.Node, source []byte) []byte {
+	escapeSegment := func(seg text.Segment) text.Segment {
+		value := seg.Value(source)
+		if !bytes.ContainsAny(value, "&\t") {
+			return seg
+		}
+		safe := escape.RenderTabs(escape.CharacterReferences(string(value)))
+		if safe == string(value) {
+			return seg
+		}
+		seg.Start, seg.Padding = len(source), 0
+		source = append(source, safe...)
+		seg.Stop = len(source)
+		return seg
+	}
+	escapeSegments := func(segs *text.Segments) {
+		for i := range segs.Len() {
+			segs.Set(i, escapeSegment(segs.At(i)))
+		}
+	}
+	_ = ast.Walk(doc, func(n ast.Node, entering bool) (ast.WalkStatus, error) {
+		if !entering {
+			return ast.WalkContinue, nil
+		}
+		switch n := n.(type) {
+		case *ast.CodeBlock, *ast.FencedCodeBlock:
+			return ast.WalkSkipChildren, nil
+		case *ast.Text:
+			n.Segment = escapeSegment(n.Segment)
+		case *ast.RawHTML:
+			escapeSegments(n.Segments)
+		case *ast.HTMLBlock:
+			if n.HasClosure() {
+				n.ClosureLine = escapeSegment(n.ClosureLine)
+			}
+		}
+		if n.Type() == ast.TypeBlock {
+			escapeSegments(n.Lines())
+		}
+		return ast.WalkContinue, nil
+	})
+	return source
 }
 
 // Append rendered titles to source so existing node offsets stay valid.

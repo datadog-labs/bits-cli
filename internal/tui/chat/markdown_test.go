@@ -4,16 +4,25 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"unicode"
 
 	glamouransi "charm.land/glamour/v2/ansi"
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/yuin/goldmark"
+	"github.com/yuin/goldmark/ast"
+	"github.com/yuin/goldmark/extension"
+	"github.com/yuin/goldmark/text"
+	"github.com/yuin/goldmark/util"
 
 	"github.com/datadog-labs/bits-cli/internal/browser"
+	"github.com/datadog-labs/bits-cli/internal/textsafe"
 	"github.com/datadog-labs/bits-cli/internal/tui/escape"
 )
 
 var streamedMarkdownCorpus = []string{
+	"Refs &amp; &copy; &#x1b;[31m red\n\n`&#27;` ~~&#x9d;~~ <b>&#7;</b>\n\n" +
+		"```\n&#x1b;[0m literal\n```\n\n| &#x1b; |\n|---|\n| &lrm; |\n\nend\n",
 	"# Title\n\nIntro with **bold**, `code`, and a [link](https://example.com).\n\n" +
 		"## Section\n\nSetext heading\n===\n\nAnother\n---\n\n" +
 		"- one\n- two\n  - nested\n\n- loose after a blank line\n\n" +
@@ -142,13 +151,106 @@ func FuzzMarkdownRendererStreaming(f *testing.F) {
 	f.Add("intro\n\n[ref][1]\n\npara\n\n[1]: https://example.com\n", uint8(1))
 	f.Add("> > nested\n>\n> ```\n> code\n> ```\n\nafter\n\nend\n", uint8(1))
 	f.Add("a\n\n<b>hi</b>\n\n<span></span>\n\nb\n", uint8(1))
+	f.Add("Forged "+forgedHyperlink+"\n\n`"+forgedHyperlink+"`\n\n<b>&#27[1m</b>\n", uint8(1))
 	style := markdownStyleConfig(true)
 	f.Fuzz(func(t *testing.T, doc string, step uint8) {
 		if len(doc) == 0 || len(doc) > 1024 {
 			return
 		}
 		assertStreamingMatchesFull(t, doc, int(step)%64+1, 60, style)
+		assertRendererOwnsEscapes(t, doc)
+		assertTerminalSafe(t, renderMarkdown(doc, 60, style), 60)
 	})
+}
+
+// assertRendererOwnsEscapes checks the trust StyledMultiline places in the
+// renderer. Without styles the renderer emits only hyperlinks to the
+// document's own links, so any other escape came from the input.
+func assertRendererOwnsEscapes(t *testing.T, doc string) {
+	t.Helper()
+	targets := markdownLinkTargets(escape.MarkdownSource(doc))
+	out := renderMarkdown(doc, 1<<16, glamouransi.StyleConfig{})
+	for rest := out; ; {
+		i := strings.IndexByte(rest, '\x1b')
+		if i < 0 {
+			return
+		}
+		rest = rest[i:]
+		// StyledMultiline keeps OSC 8 only when its body has no controls.
+		n := strings.IndexAny(rest[1:], "\x07\x1b") + 1
+		if !strings.HasPrefix(rest, "\x1b]8;") || n == 0 {
+			t.Fatalf("unstyled render emitted an escape the renderer does not own at %q in %q", rest, out)
+		}
+		params, url, _ := strings.Cut(rest[len("\x1b]8;"):n], ";")
+		if url != "" && !targets[url] {
+			t.Fatalf("unstyled render links to %q (params %q), which the document does not link: %q", url, params, out)
+		}
+		rest = rest[n+1:]
+	}
+}
+
+// assertTerminalSafe checks what the transcript needs from any render: lines
+// fit the width, visible text holds no controls, and no style or hyperlink
+// stays open past its line.
+func assertTerminalSafe(t *testing.T, out string, width int) {
+	t.Helper()
+	for y, line := range strings.Split(out, "\n") {
+		// Trailing padding may overflow: the transcript clips it unseen.
+		if w := ansi.StringWidth(strings.TrimRight(ansi.Strip(line), " ")); w > width {
+			t.Errorf("line %d is %d cells wide, over %d: %q", y, w, width, line)
+		}
+		for _, r := range ansi.Strip(line) {
+			if unicode.IsControl(r) || textsafe.IsBidiControl(r) {
+				t.Errorf("line %d shows control %U: %q", y, r, line)
+			}
+		}
+		styled, linked := false, false
+		for rest := line; ; {
+			i := strings.IndexByte(rest, '\x1b')
+			if i < 0 {
+				break
+			}
+			rest = rest[i:]
+			// StyledMultiline leaves only SGR and control-free OSC 8 sequences.
+			if body, ok := strings.CutPrefix(rest, "\x1b]8;"); ok {
+				n := strings.IndexAny(body, "\x07\x1b")
+				_, url, _ := strings.Cut(body[:n], ";")
+				linked = url != ""
+				rest = body[n+1:]
+				continue
+			}
+			n := strings.IndexByte(rest, 'm') + 1
+			styled = rest[:n] != "\x1b[m" && rest[:n] != "\x1b[0m"
+			rest = rest[n:]
+		}
+		if styled || linked {
+			t.Errorf("line %d leaves styled=%v linked=%v open: %q", y, styled, linked, line)
+		}
+	}
+}
+
+// markdownLinkTargets lists where the document's links, autolinks, and images
+// point, as the renderer resolves them.
+func markdownLinkTargets(src string) map[string]bool {
+	source := []byte(src)
+	doc := goldmark.New(goldmark.WithExtensions(extension.GFM, extension.DefinitionList)).Parser().Parse(text.NewReader(source))
+	targets := map[string]bool{}
+	_ = ast.Walk(doc, func(n ast.Node, entering bool) (ast.WalkStatus, error) {
+		if !entering {
+			return ast.WalkContinue, nil
+		}
+		switch n := n.(type) {
+		case *ast.Link:
+			targets[browser.Links{}.Resolve(string(util.UnescapePunctuations(n.Destination)))] = true
+		case *ast.Image:
+			targets[string(n.Destination)] = true
+		case *ast.AutoLink:
+			targets[string(n.URL(source))] = true
+			targets["mailto:"+string(n.URL(source))] = true
+		}
+		return ast.WalkContinue, nil
+	})
+	return targets
 }
 
 func markdownCells(s string, width int) string {
@@ -285,6 +387,12 @@ func TestMarkdownRendererPreservesSourceSemantics(t *testing.T) {
 	}
 }
 
+// A tab counts as its rendered width when the renderer wraps prose.
+func TestMarkdownRendererWrapsTabsAtTheirWidth(t *testing.T) {
+	doc := strings.Repeat("word ", 9) + "x\tlast " + strings.Repeat("word ", 4)
+	assertTerminalSafe(t, renderMarkdown(doc, 60, markdownStyleConfig(true)), 60)
+}
+
 func TestMarkdownRendererEscapesControlsBeforeRendering(t *testing.T) {
 	rendered := renderMarkdown("safe\x1b]0;unsafe\x07\rtext\u009b31m", 80, markdownStyleConfig(true))
 	for _, control := range []string{"\x1b]0;unsafe", "\x07", "\r", "\u009b"} {
@@ -298,12 +406,33 @@ func TestMarkdownRendererEscapesControlsBeforeRendering(t *testing.T) {
 			t.Errorf("rendered Markdown missing %q: %q", want, plain)
 		}
 	}
+}
 
-	rendered = renderMarkdown("tab: &Tab; escape: &#27;]0;unsafe bell: &#7;", 80, markdownStyleConfig(true))
-	for _, control := range []string{"\t", "\x1b]0;unsafe", "\x07"} {
-		if strings.Contains(rendered, control) {
-			t.Fatalf("rendered Markdown decoded source control %q: %q", control, rendered)
-		}
+// forgedHyperlink is model text whose references decode to an OSC 8 link.
+const forgedHyperlink = "&#x1b;]8;bits-entity=service%3Aevil;https://evil.example&#x07;click&#x1b;]8;;&#x07;"
+
+func TestMarkdownRendererKeepsControlReferencesLiteral(t *testing.T) {
+	for _, test := range []struct{ name, input string }{
+		{"text", "Forged " + forgedHyperlink},
+		{"heading", "# " + forgedHyperlink},
+		{"emphasis", "*" + forgedHyperlink + "*"},
+		{"code span", "`" + forgedHyperlink + "`"},
+		{"strikethrough", "~~" + forgedHyperlink + "~~"},
+		{"link title", "[" + forgedHyperlink + "](https://example.com)"},
+		{"table cell", "| a |\n|---|\n| " + forgedHyperlink + " |"},
+		{"inline html", "<b>" + forgedHyperlink + "</b>"},
+		{"html block", "<div>\n" + forgedHyperlink + "\n</div>"},
+		{"code block", "```\n" + forgedHyperlink + "\n```"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			rendered := renderMarkdown(test.input, 200, markdownStyleConfig(true))
+			if strings.Contains(rendered, "https://evil.example\x07") {
+				t.Fatalf("rendered Markdown decoded a forgedHyperlink hyperlink: %q", rendered)
+			}
+			if plain := ansi.Strip(rendered); !strings.Contains(plain, forgedHyperlink) {
+				t.Errorf("rendered Markdown = %q, want it to contain %q", plain, forgedHyperlink)
+			}
+		})
 	}
 }
 

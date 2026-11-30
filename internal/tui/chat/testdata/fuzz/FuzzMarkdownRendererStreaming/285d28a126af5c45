@@ -1,0 +1,3 @@
+go test fuzz v1
+string("0000000000000\t00000000\xfe\xb900000ݤ0000\xaf\xb5000000\x99\x9a00000000000\x91\xb30\xd1\xe70")
+byte('T')

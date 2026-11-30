@@ -15,6 +15,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/datadog-labs/bits-cli/internal/agent"
 	"github.com/datadog-labs/bits-cli/internal/browser"
+	"github.com/datadog-labs/bits-cli/internal/site"
 	"github.com/datadog-labs/bits-cli/internal/tui/chat"
 	conversationview "github.com/datadog-labs/bits-cli/internal/tui/conversations"
 	loginui "github.com/datadog-labs/bits-cli/internal/tui/login"
@@ -543,14 +544,16 @@ type pendingLinkClick struct {
 }
 
 // clickableLink reports whether a transcript link reacts to clicks: a live
-// widget action or a web page.
+// widget action or a Datadog page.
 func (m *Model) clickableLink(hit chat.LinkHit) bool {
-	return hit.Action != chat.WidgetNone || webLink(hit.URL)
+	return hit.Action != chat.WidgetNone || datadogLink(hit.URL, m.engine.WebOrigin())
 }
 
-// webLink accepts destinations opened by Bits on a plain click. Other OSC 8
-// links remain available to the terminal under its own link behavior.
-func webLink(raw string) bool {
+// datadogLink accepts destinations opened by Bits on a plain click: https pages
+// on Datadog or on the backend's own web origin, such as staging. Link titles
+// hide their targets and Bits opens them without a preview, so other OSC 8
+// links remain with the terminal, whose own link click shows the target.
+func datadogLink(raw, origin string) bool {
 	if len(raw) == 0 || len(raw) > 8*1024 {
 		return false
 	}
@@ -560,8 +563,10 @@ func webLink(raw string) bool {
 		}
 	}
 	u, err := url.Parse(raw)
-	return err == nil && (u.Scheme == "http" || u.Scheme == "https") &&
-		u.Hostname() != "" && u.User == nil
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil {
+		return false
+	}
+	return site.DatadogHost(u.Hostname()) || strings.EqualFold("https://"+u.Host, origin)
 }
 
 func (m *Model) beginLinkClick(msg tea.MouseClickMsg) {
