@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 const conversationsPath = "/api/v2/assistant/user-conversations"
@@ -230,7 +231,9 @@ func TestRedirectLimitStillApplies(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 
-	_, err := apiKeyClient(t, srv.URL).UserConversations(context.Background(), UserConversationsInput{})
+	c := apiKeyClient(t, srv.URL)
+	c.RetryBaseDelay = time.Millisecond
+	_, err := c.UserConversations(context.Background(), UserConversationsInput{})
 	if err == nil || !strings.Contains(err.Error(), "stopped after 10 redirects") {
 		t.Fatalf("redirect loop error = %v, want the 10-redirect limit", err)
 	}

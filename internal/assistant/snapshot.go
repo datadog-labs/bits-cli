@@ -56,6 +56,8 @@ type snapshotConfig struct {
 	TZOffset *int   `json:"timezone_offset_minutes,omitempty"` // positive west of UTC, as in JavaScript
 }
 
+var snapshotPollDelay = 500 * time.Millisecond
+
 // RenderSnapshot renders a widget with Datadog's snapshot service and returns
 // the PNG. Only creation errors are typed: a view that fails says nothing
 // about whether this login may create snapshots.
@@ -64,7 +66,7 @@ func (c *Client) RenderSnapshot(ctx context.Context, o SnapshotOptions) ([]byte,
 	if err != nil {
 		return nil, err
 	}
-	for delay := 500 * time.Millisecond; ; delay = min(2*delay, 2*time.Second) {
+	for delay := snapshotPollDelay; ; delay = min(2*delay, 2*time.Second) {
 		timer := time.NewTimer(delay)
 		select {
 		case <-ctx.Done():
