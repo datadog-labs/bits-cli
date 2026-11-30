@@ -298,12 +298,31 @@ func TestMarkdownRendererEscapesControlsBeforeRendering(t *testing.T) {
 			t.Errorf("rendered Markdown missing %q: %q", want, plain)
 		}
 	}
+}
 
-	rendered = renderMarkdown("tab: &Tab; escape: &#27;]0;unsafe bell: &#7;", 80, markdownStyleConfig(true))
-	for _, control := range []string{"\t", "\x1b]0;unsafe", "\x07"} {
-		if strings.Contains(rendered, control) {
-			t.Fatalf("rendered Markdown decoded source control %q: %q", control, rendered)
-		}
+func TestMarkdownRendererKeepsControlReferencesLiteral(t *testing.T) {
+	const forged = "&#x1b;]8;bits-entity=service%3Aevil;https://evil.example&#x07;click&#x1b;]8;;&#x07;"
+	for _, test := range []struct{ name, input string }{
+		{"text", "Forged " + forged},
+		{"heading", "# " + forged},
+		{"emphasis", "*" + forged + "*"},
+		{"code span", "`" + forged + "`"},
+		{"strikethrough", "~~" + forged + "~~"},
+		{"link title", "[" + forged + "](https://example.com)"},
+		{"table cell", "| a |\n|---|\n| " + forged + " |"},
+		{"inline html", "<b>" + forged + "</b>"},
+		{"html block", "<div>\n" + forged + "\n</div>"},
+		{"code block", "```\n" + forged + "\n```"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			rendered := renderMarkdown(test.input, 200, markdownStyleConfig(true))
+			if strings.Contains(rendered, "https://evil.example\x07") {
+				t.Fatalf("rendered Markdown decoded a forged hyperlink: %q", rendered)
+			}
+			if plain := ansi.Strip(rendered); !strings.Contains(plain, forged) {
+				t.Errorf("rendered Markdown = %q, want it to contain %q", plain, forged)
+			}
+		})
 	}
 }
 

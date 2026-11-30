@@ -3,6 +3,7 @@ package escape
 
 import (
 	"fmt"
+	"html"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -41,6 +42,44 @@ func Multiline(value string) string {
 // before it reaches the terminal.
 func MarkdownSource(value string) string {
 	return replaceControls(normalizeLineEndings(value), true, true)
+}
+
+// CharacterReferences escapes the ampersand of every HTML character reference
+// in value that decodes to a control, such as &#x1b;, so a renderer that
+// unescapes HTML shows the reference as written instead of emitting the
+// control. Markdown renderers decode references after MarkdownSource ran.
+func CharacterReferences(value string) string {
+	if !strings.Contains(value, "&") {
+		return value
+	}
+	var b strings.Builder
+	b.Grow(len(value))
+	for i := range len(value) {
+		if value[i] == '&' && hasControls(html.UnescapeString(referenceAt(value[i:])), false, false) {
+			b.WriteString("&amp;")
+			continue
+		}
+		b.WriteByte(value[i])
+	}
+	return b.String()
+}
+
+// referenceAt returns the longest prefix of value that html.UnescapeString
+// may read as one reference: '&', alphanumerics and '#', then an optional ';'.
+// Decoding only that prefix tells whether the reference yields a control.
+func referenceAt(value string) string {
+	n := 1
+	for n < len(value) && (isAlnum(value[n]) || value[n] == '#') {
+		n++
+	}
+	if n < len(value) && value[n] == ';' {
+		n++
+	}
+	return value[:n]
+}
+
+func isAlnum(c byte) bool {
+	return c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
 }
 
 // RenderTabs replaces tabs with a stable four-space terminal representation.
