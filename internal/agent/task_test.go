@@ -24,6 +24,8 @@ type taskBackend struct {
 	attachments [][]assistant.Message
 	errs        []error
 	live        chan assistant.Message
+	// liveByTask streams a task's live messages apart, when it lists the task.
+	liveByTask map[string]chan assistant.Message
 
 	mu    sync.Mutex
 	calls []string    // "conversation/task" per attachment
@@ -35,12 +37,16 @@ func (b *taskBackend) Subscribe(ctx context.Context, conversation string, opts a
 	n := len(b.calls)
 	b.calls = append(b.calls, conversation+"/"+opts.TaskID)
 	b.at = append(b.at, time.Now())
+	live := b.live
+	if ch, ok := b.liveByTask[opts.TaskID]; ok {
+		live = ch
+	}
 	b.mu.Unlock()
 	for n >= len(b.attachments) {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case msg := <-b.live:
+		case msg := <-live:
 			if err := fn(msg); err != nil {
 				return err
 			}
@@ -99,6 +105,13 @@ func gatedStartTaskMsgs(callID, taskID string) []assistant.Message {
 	result := start[1]
 	result.Content.Tool.Metadata.Input = start[0].Content.Tool.Metadata.Input
 	return []assistant.Message{start[0], gate, answer, result}
+}
+
+// taskUpdateMsg is an update of taskID, which updateMsg's are of testTaskID.
+func taskUpdateMsg(taskID, messageID, kind, content string) assistant.Message {
+	msg := updateMsg(messageID, kind, content)
+	msg.Content.Progress.TaskID, msg.BackgroundTaskID = taskID, &taskID
+	return msg
 }
 
 func updateMsg(messageID, kind, content string) assistant.Message {
@@ -388,18 +401,13 @@ func TestRestoreFoldsTaskMessagesApartAndObservesUnfinishedTasks(t *testing.T) {
 // follow the same conversation block: the later-started task can finish
 // first.
 func TestTaskUpdatesFollowingOneBlockShowInArrivalOrder(t *testing.T) {
-	update := func(taskID, messageID, kind, content string) assistant.Message {
-		msg := updateMsg(messageID, kind, content)
-		msg.Content.Progress.TaskID, msg.BackgroundTaskID = taskID, &taskID
-		return msg
-	}
 	history := slices.Concat(
 		startTaskMsgs("call-a", "task-a"), startTaskMsgs("call-b", "task-b"),
 		[]assistant.Message{
 			textMsg("t1", "both running"),
-			update("task-a", "a1", "progress", "A looking"),
-			update("task-b", "b1", "final", "B done"),
-			update("task-a", "a2", "final", "A done"),
+			taskUpdateMsg("task-a", "a1", "progress", "A looking"),
+			taskUpdateMsg("task-b", "b1", "final", "B done"),
+			taskUpdateMsg("task-a", "a2", "final", "A done"),
 		},
 	)
 	backend := &historyBackend{resp: &assistant.ConversationHistoryResponse{}}
@@ -412,6 +420,33 @@ func TestTaskUpdatesFollowingOneBlockShowInArrivalOrder(t *testing.T) {
 	state := e.State()
 	got := texts(BlocksWithTasks(state.Blocks, state.Tasks))
 	if want := []string{"call-a", "call-b", "both running", "A looking", "B done", "A done"}; !slices.Equal(got, want) {
+		t.Errorf("blocks = %q, want %q", got, want)
+	}
+}
+
+// Live updates follow the same order: the later-started task's final update
+// arrives first and shows first.
+func TestLiveTaskUpdatesFollowingOneBlockShowInArrivalOrder(t *testing.T) {
+	a, b := make(chan assistant.Message), make(chan assistant.Message)
+	backend := &taskBackend{liveByTask: map[string]chan assistant.Message{"task-a": a, "task-b": b}}
+	backend.rounds = [][]assistant.Message{startTaskMsgs("call-a", "task-a"), startTaskMsgs("call-b", "task-b")}
+	e := New(backend, Config{})
+	defer e.Close()
+	events, unsubscribe := e.Subscribe()
+	defer unsubscribe()
+
+	collect(turnEvents(e, context.Background(), TurnInput{Message: "start A"}))
+	collect(turnEvents(e, context.Background(), TurnInput{Message: "start B"}))
+	a <- replayComplete
+	b <- replayComplete
+	b <- taskUpdateMsg("task-b", "b1", "final", "B done")
+	waitTasks(t, events, func(tasks []Task) bool { return len(tasks) == 2 && len(tasks[1].Blocks) == 1 })
+	a <- taskUpdateMsg("task-a", "a1", "final", "A done")
+	waitTasks(t, events, func(tasks []Task) bool { return len(tasks) == 2 && len(tasks[0].Blocks) == 1 })
+
+	state := e.State()
+	got := texts(BlocksWithTasks(state.Blocks, state.Tasks))
+	if want := []string{"start A", "call-a", "start B", "call-b", "B done", "A done"}; !slices.Equal(got, want) {
 		t.Errorf("blocks = %q, want %q", got, want)
 	}
 }
