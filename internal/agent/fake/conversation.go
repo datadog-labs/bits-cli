@@ -40,6 +40,12 @@ type conversation struct {
 	turns       int         // user turns started, which index the next turn
 	turn        *scriptTurn // the latest turn; nil before the first
 	tasks       []*fakeTask // background tasks its turns started
+	live        *liveRound  // the round running now; nil between rounds
+	subs        map[*subscriber]struct{}
+	// outageUntil and refuse are the last drop()'s faults: subscribing fails
+	// as if offline until outageUntil, then with status refuse when set.
+	outageUntil time.Time
+	refuse      int
 	stops       int
 	failStop    bool
 }
@@ -171,6 +177,7 @@ func (f *Fake) appendLocked(c *conversation, msg assistant.Message) {
 	}
 	msg.AgentID = cmp.Or(msg.AgentID, mainAgentID)
 	c.messages = append(c.messages, msg)
+	c.broadcastLocked(msg)
 }
 
 // toolResponseMessage is the persisted form of a client tool response, which

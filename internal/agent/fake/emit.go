@@ -18,9 +18,25 @@ type emitter struct {
 	ctx    context.Context
 	delay  time.Duration
 	convID string
-	fn     func(assistant.AssistantResponse) error
+	fn     func(assistant.AssistantResponse) error // nil once drop() detached the request
 	record func(assistant.Message)
 	nextID func() string
+	// detach stops the request's cancellation from stopping the turn, and
+	// dropped is closed when drop() broke the request's response. Both are
+	// nil for a turn no request is waiting on.
+	detach  func() bool
+	dropped chan struct{}
+}
+
+// drop breaks the request's response while the turn runs on: the request no
+// longer sees the turn's messages, nor stops it.
+func (e *emitter) drop() {
+	if e.fn == nil || e.dropped == nil {
+		return
+	}
+	e.fn = nil
+	e.detach()
+	close(e.dropped)
 }
 
 // emit delivers one message after the pacing delay. Streamed-input messages
@@ -38,8 +54,10 @@ func (e *emitter) emit(msg assistant.Message) error {
 		return err
 	}
 	msg.AgentID = cmp.Or(msg.AgentID, mainAgentID)
-	if err := e.fn(resp(e.convID, msg)); err != nil {
-		return err
+	if e.fn != nil {
+		if err := e.fn(resp(e.convID, msg)); err != nil {
+			return err
+		}
 	}
 	switch msg.Content.Type {
 	case assistant.ContentToolCallStarted, assistant.ContentToolCallInputDelta:
@@ -71,6 +89,9 @@ func (e *emitter) text(typ, s string) error {
 
 // title streams a title update, which carries no message.
 func (e *emitter) title(title string) error {
+	if e.fn == nil {
+		return nil
+	}
 	var ar assistant.AssistantResponse
 	ar.Data.Type = "assistant-response"
 	ar.Data.Attributes.ConversationID = e.convID

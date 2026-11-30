@@ -31,6 +31,7 @@ var builtins = starlark.StringDict{
 	"random":     starlark.NewBuiltin("random", builtinRandom),
 	"fail":       starlark.NewBuiltin("fail", builtinFail),
 	"sleep":      starlark.NewBuiltin("sleep", builtinSleep),
+	"drop":       starlark.NewBuiltin("drop", builtinDrop),
 	"help":       starlark.NewBuiltin("help", builtinHelp),
 	"breakpoint": starlark.NewBuiltin("breakpoint", builtinBreakpoint),
 	"shared_by":  starlark.NewBuiltin("shared_by", builtinSharedBy),
@@ -493,6 +494,7 @@ const helpText = "## Fake backend scripts\n\n" +
 	"| `task(name, updates, agent=, every=, status=)` | a started background task, then its updates every `every`; returns its id |\n" +
 	"| `fail(429)`, `fail(\"net\")`, `fail(\"timeout\")` | a backend failure |\n" +
 	"| `sleep(\"2s\")` | a stall |\n" +
+	"| `drop(outage=, refuse=)` | the response stream breaks while the turn runs on; see `connection.star` |\n" +
 	"| `breakpoint(name)` | stops until its continue file appears (see below) |\n" +
 	"| `break_input=name, at=` on `tool`/`call` | stops while streaming input: halfway by default, or `at=START`, `at=END`, `at=\"text\"` (right after it) |\n" +
 	"| `break_before_results=name` on `tool` | stops after the calls, before any result |\n" +

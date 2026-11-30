@@ -81,16 +81,48 @@ func (f *Fake) Send(ctx context.Context, message any, opts assistant.SendOptions
 	if owner != demoUserID {
 		return c.id, &assistant.APIError{StatusCode: http.StatusNotFound, Title: "Not Found", Detail: "Conversation not found"}
 	}
-	out := &emitter{
-		ctx: ctx, delay: f.Delay, convID: c.id, fn: fn,
-		record: func(m assistant.Message) { f.record(c, m) },
-		nextID: f.nextID,
+	// Like the server's, a turn runs apart from the request that started
+	// it: cancelling the request stops the turn until drop() detaches them.
+	turnCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	// AfterFunc cancels on its own goroutine, which a request canceled
+	// already must not let the turn's first fragments outrun.
+	if ctx.Err() != nil {
+		cancel()
 	}
+	out := &emitter{
+		ctx: turnCtx, delay: f.Delay, convID: c.id, fn: fn,
+		record:  func(m assistant.Message) { f.record(c, m) },
+		nextID:  f.nextID,
+		detach:  context.AfterFunc(ctx, cancel),
+		dropped: make(chan struct{}),
+	}
+	done := make(chan error, 1)
+	go func() {
+		defer cancel()
+		done <- f.turn(c, out, message, opts)
+	}()
+	select {
+	case err := <-done:
+		// drop() closes dropped before the turn can end, so a turn that
+		// ended after a drop still reads as a broken response.
+		select {
+		case <-out.dropped:
+			return c.id, errConnectionReset
+		default:
+			return c.id, err
+		}
+	case <-out.dropped:
+		return c.id, errConnectionReset
+	}
+}
+
+// turn runs the round message starts or resumes.
+func (f *Fake) turn(c *conversation, out *emitter, message any, opts assistant.SendOptions) error {
 	switch m := message.(type) {
 	case string:
 		turn := f.startTurn(c, m, nil, opts.Context)
-		if err := f.runScript(c, out, opts, turn); err != nil || turn.index > 0 {
-			return c.id, err
+		if err := f.runRound(c, out, opts, turn); err != nil || turn.index > 0 {
+			return err
 		}
 		// Like the server, replace the fallback title with a generated one
 		// once the conversation starts, and stream it.
@@ -98,19 +130,19 @@ func (f *Fake) Send(ctx context.Context, message any, opts assistant.SendOptions
 		c.title = generatedTitle(len(f.convs))
 		title := c.title
 		f.mu.Unlock()
-		return c.id, out.title(title)
+		return out.title(title)
 	case []assistant.ClientToolResponse:
 		// The real backend would persist it again on the tool answers.
 		if opts.Context != nil {
-			return c.id, errors.New("fake: tool responses must not carry context")
+			return errors.New("fake: tool responses must not carry context")
 		}
 		turn, ok := f.resumeTurn(c, m)
 		if !ok {
-			return c.id, errors.New("fake: tool responses without a turn")
+			return errors.New("fake: tool responses without a turn")
 		}
-		return c.id, f.runScript(c, out, opts, turn)
+		return f.runRound(c, out, opts, turn)
 	default:
-		return c.id, fmt.Errorf("fake: unsupported message type %T", message)
+		return fmt.Errorf("fake: unsupported message type %T", message)
 	}
 }
 
