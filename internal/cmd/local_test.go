@@ -28,7 +28,7 @@ func (b *recordingBackend) Send(ctx context.Context, message any, opts assistant
 
 // What the backend receives is what leaves the machine: with no local access,
 // a session at a directory holding instructions and skills sends no client
-// tools and no context drawn from that directory.
+// tools and no context drawn from that directory, only that access is off.
 func TestLocalAccessDecidesWhatTheBackendReceives(t *testing.T) {
 	dir := t.TempDir()
 	home := t.TempDir()
@@ -93,6 +93,9 @@ func TestLocalAccessDecidesWhatTheBackendReceives(t *testing.T) {
 			}
 			if !slices.Equal(names, tc.tools) {
 				t.Errorf("client tools = %q, want %q", names, tc.tools)
+			}
+			if want := "<local_access>" + string(tc.access) + "</local_access>"; !strings.Contains(sent.CustomUserContext, want) {
+				t.Errorf("context lacks %s:\n%s", want, sent.CustomUserContext)
 			}
 			for _, local := range []string{"Use tabs.", "deploy", dir} {
 				if got := strings.Contains(sent.CustomUserContext, local); got != tc.local {
