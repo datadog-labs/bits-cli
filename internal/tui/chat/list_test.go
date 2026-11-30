@@ -1517,3 +1517,106 @@ func TestWidgetViewAnimatesAfterTurnAndIsClickable(t *testing.T) {
 		t.Fatal("a replaced transcript kept its widget views")
 	}
 }
+
+func TestListLinkAt(t *testing.T) {
+	id := agent.BlockID{Scope: agent.ScopeLocal, Key: "links"}
+
+	for _, tc := range []struct {
+		name string
+		md   string
+		url  string
+	}{
+		{
+			name: "wrapped_prose_and_scrolled",
+			md:   "See [a deliberately very long link title that wraps across rows](https://example.com/wrap) now.",
+			url:  "https://example.com/wrap",
+		},
+		{
+			name: "wrapped_table_cell",
+			md:   "| Service | Doc |\n|---|---|\n| web | [a long documentation title that wraps within its table cell](https://example.com/web) |",
+			url:  "https://example.com/web",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			list := NewList()
+			list.SetStyles(StylesFor(styles.Default(true)))
+			list.SetWidth(30)
+			list.SetHeight(12)
+			list.SetTranscript([]agent.Block{{ID: id, Rev: 1, Role: assistant.RoleAssistant, Kind: assistant.KindText, Markdown: &assistant.MarkdownPayload{Content: tc.md}}}, nil, nil)
+
+			lines := strings.Split(ansi.Strip(list.Render()), "\n")
+			firstLinkRow, linkRows := -1, 0
+			for y := range lines {
+				for x := range 30 {
+					if hit, ok := list.LinkAt(x, y); ok && hit.URL == tc.url {
+						if firstLinkRow < 0 {
+							firstLinkRow = y
+						}
+						linkRows++
+						break
+					}
+				}
+			}
+			if linkRows < 2 {
+				t.Fatalf("expected wrapped link on >=2 rows, got %d", linkRows)
+			}
+
+			// Scroll past the first row of the wrapped link; the continuation row
+			// at viewport y=0 must still resolve the hyperlink on its own.
+			list.SetHeight(2)
+			list.ScrollToTop()
+			list.ScrollBy(firstLinkRow + 1)
+			foundAfterScroll := false
+			for x := range 30 {
+				if hit, ok := list.LinkAt(x, 0); ok && hit.URL == tc.url {
+					foundAfterScroll = true
+					break
+				}
+			}
+			if !foundAfterScroll {
+				t.Fatal("expected wrapped link continuation row at y=0 to resolve URL after scrolling")
+			}
+		})
+	}
+
+	t.Run("wide_grapheme_and_rev_invalidation", func(t *testing.T) {
+		list := NewList()
+		list.SetStyles(StylesFor(styles.Default(true)))
+		list.SetWidth(60)
+		list.SetHeight(10)
+		list.SetTranscript([]agent.Block{{
+			ID: id, Rev: 1, Role: assistant.RoleAssistant, Kind: assistant.KindText,
+			Markdown: &assistant.MarkdownPayload{Content: "[日本語](https://example.com/jp) plain"},
+		}}, nil, nil)
+
+		// Find the first linked column and verify all 6 display columns of "日本語" match
+		// while the trailing " plain" does not.
+		plain := ansi.Strip(list.Render())
+		firstRow := strings.Split(plain, "\n")[0]
+		startCol := strings.Index(firstRow, "日")
+		if startCol < 0 {
+			t.Fatalf("missing wide link text in %q", firstRow)
+		}
+		var firstRev uint64
+		for col := startCol; col < startCol+6; col++ {
+			hit, ok := list.LinkAt(col, 0)
+			if !ok || hit.URL != "https://example.com/jp" {
+				t.Fatalf("col %d: got (%+v, %v), want https://example.com/jp", col, hit, ok)
+			}
+			firstRev = hit.Rev
+		}
+		if hit, ok := list.LinkAt(startCol+6, 0); ok {
+			t.Fatalf("col %d after link: unexpected hit %+v", startCol+6, hit)
+		}
+
+		// Updating the block revision must invalidate cached row links.
+		list.SetTranscript([]agent.Block{{
+			ID: id, Rev: 2, Role: assistant.RoleAssistant, Kind: assistant.KindText,
+			Markdown: &assistant.MarkdownPayload{Content: "[日本語](https://example.com/updated) plain"},
+		}}, nil, nil)
+		hit, ok := list.LinkAt(startCol, 0)
+		if !ok || hit.URL != "https://example.com/updated" || hit.Rev == firstRev {
+			t.Fatalf("after rev bump: got (%+v, %v), want updated url and new rev (was %d)", hit, ok, firstRev)
+		}
+	})
+}
