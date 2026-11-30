@@ -2,10 +2,13 @@ package tui
 
 import (
 	"errors"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"charm.land/bubbles/v2/cursor"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/colorprofile"
@@ -651,9 +654,10 @@ func TestRecentConversationsResultDrivesTheOffer(t *testing.T) {
 // Both logo forms are the same height but not the same width, so a gate that
 // reads the current form flips when the probe answers.
 func TestWelcomeVisibilityUnchangedByTheProbe(t *testing.T) {
+	m := welcomeModel(minimumChatWidth, 40)
+	m.mode = ModeChat
 	for width := minimumChatWidth; width <= 200; width++ {
-		m := welcomeModel(width, 40)
-		m.mode = ModeChat
+		m.width = width
 
 		m.graphics.Support = graphics.Unknown
 		before := m.showSplashPanel()
@@ -671,14 +675,31 @@ func TestWelcomeVisibilityUnchangedByTheProbe(t *testing.T) {
 	}
 }
 
+var (
+	teaTickPC     = reflect.ValueOf(tea.Tick(0, func(time.Time) tea.Msg { return nil })).Pointer()
+	cursorBlinkPC = func() uintptr {
+		c := cursor.New()
+		return reflect.ValueOf(c.Blink()).Pointer()
+	}()
+)
+
+func isTickCmd(cmd tea.Cmd) bool {
+	if cmd == nil {
+		return false
+	}
+	pc := reflect.ValueOf(cmd).Pointer()
+	return pc == teaTickPC || pc == cursorBlinkPC
+}
+
 // flattenMsgs executes cmd (and, recursively, every command a tea.BatchMsg
-// bundles) and collects the resulting messages. It never re-enters Update, so
-// it is only safe for commands whose channels resolve without further pumping —
-// true here because the fake backend answers Restore and ListConversations
-// immediately with an error (it implements neither optional interface).
+// bundles) and collects the resulting messages, skipping timer ticks such as
+// cursor blink and animation frames. It never re-enters Update, so it is only
+// safe for commands whose channels resolve without further pumping — true here
+// because the fake backend answers Restore and ListConversations immediately
+// with an error (it implements neither optional interface).
 func flattenMsgs(t *testing.T, cmd tea.Cmd) []tea.Msg {
 	t.Helper()
-	if cmd == nil {
+	if cmd == nil || isTickCmd(cmd) {
 		return nil
 	}
 	switch msg := cmd().(type) {
