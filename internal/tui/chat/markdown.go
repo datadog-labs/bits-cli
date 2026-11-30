@@ -257,7 +257,7 @@ func newMarkdownTerm(width int, style ansi.StyleConfig) *markdownTerm {
 func (t *markdownTerm) Render(src string, links browser.Links) (string, error) {
 	source := []byte(src)
 	doc := t.md.Parser().Parse(text.NewReader(source))
-	source = escapeReferences(doc, source)
+	source = prepareText(doc, source)
 	source, err := t.replaceLinks(doc, source, links)
 	if err != nil {
 		return "", err
@@ -269,17 +269,19 @@ func (t *markdownTerm) Render(src string, links browser.Links) (string, error) {
 	return b.String(), nil
 }
 
-// Glamour HTML-unescapes source, so a reference such as &#x1b; would decode
-// to a raw escape that StyledMultiline trusts. Every segment outside code
-// blocks is escaped, wherever Glamour reads it, and code blocks stay literal
-// as CommonMark requires. Goldmark keeps link destinations raw.
-func escapeReferences(doc ast.Node, source []byte) []byte {
+// Prepare text for Glamour once parsing no longer needs it raw. Glamour
+// HTML-unescapes source, so a reference such as &#x1b; would decode to a raw
+// escape that StyledMultiline trusts, and it wraps a tab as one cell that
+// StyledMultiline then widens. Every segment outside code blocks is
+// prepared, wherever Glamour reads it, and code blocks stay literal as
+// CommonMark requires. Goldmark keeps link destinations raw.
+func prepareText(doc ast.Node, source []byte) []byte {
 	escapeSegment := func(seg text.Segment) text.Segment {
 		value := seg.Value(source)
-		if !bytes.Contains(value, []byte("&")) {
+		if !bytes.ContainsAny(value, "&\t") {
 			return seg
 		}
-		safe := escape.CharacterReferences(string(value))
+		safe := escape.RenderTabs(escape.CharacterReferences(string(value)))
 		if safe == string(value) {
 			return seg
 		}

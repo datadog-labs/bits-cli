@@ -285,6 +285,17 @@ func TestMarkdownRendererPreservesSourceSemantics(t *testing.T) {
 	}
 }
 
+// A tab counts as its rendered width when the renderer wraps prose.
+func TestMarkdownRendererWrapsTabsAtTheirWidth(t *testing.T) {
+	const width = 60
+	doc := strings.Repeat("word ", 9) + "x\tlast " + strings.Repeat("word ", 4)
+	for y, line := range strings.Split(ansi.Strip(renderMarkdown(doc, width, markdownStyleConfig(true))), "\n") {
+		if w := ansi.StringWidth(strings.TrimRight(line, " ")); w > width {
+			t.Errorf("line %d is %d cells wide, over %d: %q", y, w, width, line)
+		}
+	}
+}
+
 func TestMarkdownRendererEscapesControlsBeforeRendering(t *testing.T) {
 	rendered := renderMarkdown("safe\x1b]0;unsafe\x07\rtext\u009b31m", 80, markdownStyleConfig(true))
 	for _, control := range []string{"\x1b]0;unsafe", "\x07", "\r", "\u009b"} {
