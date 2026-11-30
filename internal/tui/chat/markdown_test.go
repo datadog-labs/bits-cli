@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	glamouransi "charm.land/glamour/v2/ansi"
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
 
@@ -33,7 +34,10 @@ var streamedMarkdownCorpus = []string{
 		"Unfinished table follows.\n\n| x | y |\n",
 	"Text then a fence\n\n```\nno closing fence\n\nstill code\n",
 	"1. a\n\n   ```\n   code in item\n\n   more\n   ```\n\nafter\n\n- b\n\n      indented in item\n\nend\n",
-	generatedMarkdown(4),
+	"Intro\n\nSetext heading\n===\n\nAnother\n---\n\n---\n\n* * *\n\nEnd.\n",
+	"- one\n- two\n\n- loose\n\nTerm\n: def\n\nOther\n\n: loose def\n\nEnd.\n",
+	"> quote\n> - item\nlazy\n\n<div>\nhtml\n</div>\n\n<!-- c -->\n\nAfter.\n",
+	generatedMarkdown(3),
 }
 
 func generatedMarkdown(sections int) string {
@@ -68,6 +72,37 @@ func generatedMarkdown(sections int) string {
 	return strings.Join(parts, "\n\n") + "\n"
 }
 
+func assertStreamingMatchesFull(tb testing.TB, doc string, step, width int, style glamouransi.StyleConfig) bool {
+	tb.Helper()
+	var streamed markdownRenderer
+	full := markdownRenderer{term: newMarkdownTerm(width, style), width: width, style: style, ready: true}
+	settled := false
+	for n := step; ; n += step {
+		n = min(n, len(doc))
+		src := doc[:n]
+		got := streamed.Render(src, width, style)
+		// Before any prefix settles, streamed.Render runs the same full renderDocument path.
+		if streamed.prefix.src != "" {
+			raw, err := full.renderDocument(escape.MarkdownSource(src))
+			if err != nil {
+				tb.Fatalf("full render of %d bytes: %v", n, err)
+			}
+			want := strings.Trim(raw, "\n")
+			if got != want {
+				if g, w := markdownCells(got, width), markdownCells(want, width); g != w {
+					tb.Fatalf("streamed rendering of %d bytes differs from a full render\nsource tail: %q\n got:\n%s\nwant:\n%s",
+						n, src[max(0, n-80):], g, w)
+				}
+			}
+		}
+		settled = settled || streamed.prefix.src != ""
+		if n == len(doc) {
+			break
+		}
+	}
+	return settled
+}
+
 func TestMarkdownRendererStreamingMatchesFullRender(t *testing.T) {
 	t.Parallel()
 	const width = 60
@@ -75,7 +110,9 @@ func TestMarkdownRendererStreamingMatchesFullRender(t *testing.T) {
 		style := markdownStyleConfig(dark)
 		for i, doc := range streamedMarkdownCorpus {
 			for _, step := range []int{1, 17, 131} {
-				if step == 1 && (!dark || len(doc) > 2000) {
+				// Run byte-by-byte streaming on focused fixtures; large docs use
+				// coarser steps here and are explored further by FuzzMarkdownRendererStreaming.
+				if step == 1 && (!dark || len(doc) > 250) {
 					continue
 				}
 				// Block settling is theme-independent; light theme only needs coarse steps.
@@ -84,32 +121,7 @@ func TestMarkdownRendererStreamingMatchesFullRender(t *testing.T) {
 				}
 				t.Run(fmt.Sprintf("dark=%v/doc%d/step%d", dark, i, step), func(t *testing.T) {
 					t.Parallel()
-					var streamed markdownRenderer
-					full := markdownRenderer{term: newMarkdownTerm(width, style), width: width, style: style, ready: true}
-					settled := false
-					for n := step; ; n += step {
-						n = min(n, len(doc))
-						src := doc[:n]
-						got := streamed.Render(src, width, style)
-						// Before any prefix settles, streamed.Render runs the same full renderDocument path.
-						if streamed.prefix.src != "" {
-							raw, err := full.renderDocument(escape.MarkdownSource(src))
-							if err != nil {
-								t.Fatalf("full render of %d bytes: %v", n, err)
-							}
-							want := strings.Trim(raw, "\n")
-							if got != want {
-								if g, w := markdownCells(got, width), markdownCells(want, width); g != w {
-									t.Fatalf("streamed rendering of %d bytes differs from a full render\nsource tail: %q\n got:\n%s\nwant:\n%s",
-										n, src[max(0, n-80):], g, w)
-								}
-							}
-						}
-						settled = settled || streamed.prefix.src != ""
-						if n == len(doc) {
-							break
-						}
-					}
+					settled := assertStreamingMatchesFull(t, doc, step, width, style)
 					if !settled && strings.Count(doc, "\n\n") > openMarkdownBlocks+1 {
 						t.Fatal("streaming never settled a prefix")
 					}
@@ -117,6 +129,26 @@ func TestMarkdownRendererStreamingMatchesFullRender(t *testing.T) {
 			}
 		}
 	}
+}
+
+func FuzzMarkdownRendererStreaming(f *testing.F) {
+	for _, doc := range streamedMarkdownCorpus {
+		if len(doc) <= 250 {
+			f.Add(doc, uint8(1))
+		} else {
+			f.Add(doc, uint8(17))
+		}
+	}
+	f.Add("intro\n\n[ref][1]\n\npara\n\n[1]: https://example.com\n", uint8(1))
+	f.Add("> > nested\n>\n> ```\n> code\n> ```\n\nafter\n\nend\n", uint8(1))
+	f.Add("a\n\n<b>hi</b>\n\n<span></span>\n\nb\n", uint8(1))
+	style := markdownStyleConfig(true)
+	f.Fuzz(func(t *testing.T, doc string, step uint8) {
+		if len(doc) == 0 || len(doc) > 1024 {
+			return
+		}
+		assertStreamingMatchesFull(t, doc, int(step)%64+1, 60, style)
+	})
 }
 
 func markdownCells(s string, width int) string {
