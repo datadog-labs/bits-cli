@@ -95,13 +95,14 @@ func settledMarkdown(src string) (int, bool) {
 	if complete == "" {
 		return 0, false
 	}
-	doc := markdownBlockParser.Parse(text.NewReader([]byte(complete)))
+	srcBytes := []byte(complete)
+	doc := markdownBlockParser.Parse(text.NewReader(srcBytes))
 	var blocks []ast.Node
 	for n := doc.FirstChild(); n != nil; n = n.NextSibling() {
 		blocks = append(blocks, n)
 	}
 	for k := len(blocks) - openMarkdownBlocks; k > 0; k-- {
-		if blocks[k].Kind() == ast.KindHTMLBlock || blocks[k-1].Kind() == ast.KindHTMLBlock {
+		if isEmptyHTMLBlock(blocks[k], srcBytes) || isEmptyHTMLBlock(blocks[k-1], srcBytes) {
 			continue
 		}
 		if start := blockStart(blocks[k]); start > 0 {
@@ -109,6 +110,32 @@ func settledMarkdown(src string) (int, bool) {
 		}
 	}
 	return 0, false
+}
+
+// isEmptyHTMLBlock reports whether n is an HTML block or a paragraph whose
+// inline content is only raw HTML and whitespace (which Glamour drops, changing
+// adjacent block spacing if split across a settled prefix boundary).
+func isEmptyHTMLBlock(n ast.Node, src []byte) bool {
+	if n.Kind() == ast.KindHTMLBlock {
+		return true
+	}
+	if n.Kind() != ast.KindParagraph {
+		return false
+	}
+	hasRawHTML := false
+	for c := n.FirstChild(); c != nil; c = c.NextSibling() {
+		switch t := c.(type) {
+		case *ast.RawHTML:
+			hasRawHTML = true
+		case *ast.Text:
+			if len(bytes.TrimSpace(t.Segment.Value(src))) != 0 {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return hasRawHTML
 }
 
 func startsSpaced(src string) bool {

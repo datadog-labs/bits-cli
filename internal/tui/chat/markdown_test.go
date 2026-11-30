@@ -139,6 +139,9 @@ func FuzzMarkdownRendererStreaming(f *testing.F) {
 			f.Add(doc, uint8(17))
 		}
 	}
+	f.Add("intro\n\n[ref][1]\n\npara\n\n[1]: https://example.com\n", uint8(1))
+	f.Add("> > nested\n>\n> ```\n> code\n> ```\n\nafter\n\nend\n", uint8(1))
+	f.Add("a\n\n<b>hi</b>\n\n<span></span>\n\nb\n", uint8(1))
 	style := markdownStyleConfig(true)
 	f.Fuzz(func(t *testing.T, doc string, step uint8) {
 		if len(doc) == 0 || len(doc) > 1024 {
