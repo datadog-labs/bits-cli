@@ -112,8 +112,9 @@ func buildReleaseArchive(v, arch string, flags ...string) (name string, content 
 	}
 	defer func() { _ = os.RemoveAll(tmpDir) }()
 	built := filepath.Join(tmpDir, executable)
-	build := exec.Command("go", "build", "-o", built,
-		"-ldflags", strings.Join(append(slices.Clone(flags), "-X github.com/datadog-labs/bits-cli/internal/version.releaseVersion="+v), " "), ".")
+	ldflags := append([]string{"-s", "-w"}, flags...)
+	ldflags = append(ldflags, "-X github.com/datadog-labs/bits-cli/internal/version.releaseVersion="+v)
+	build := exec.Command("go", "build", "-o", built, "-ldflags", strings.Join(ldflags, " "), ".")
 	build.Env = append(os.Environ(), "GOARCH="+arch, "CGO_ENABLED=0")
 	if out, err := build.CombinedOutput(); err != nil {
 		return "", nil, fmt.Errorf("go build: %v\n%s", err, out)
@@ -396,8 +397,6 @@ func TestInstallScriptLifecycle(t *testing.T) {
 		archive, data := stubReleaseArchive(t, v)
 		stubReleases[v] = builtRelease{archive: archive, data: data}
 	}
-	updateReleases := make(map[string]builtRelease, len(versionsList))
-	updateReleases["0.1.2"] = stubReleases["0.1.2"]
 	newLifecycleServer := func(t *testing.T, initialLatest string) (*httptest.Server, *atomic.Value, *atomic.Bool, *http.ServeMux) {
 		t.Helper()
 		var latest atomic.Value
@@ -434,26 +433,6 @@ func TestInstallScriptLifecycle(t *testing.T) {
 		}
 	}
 
-	// Only 0.1.0 and 0.1.1 execute "bits update" in this test; 0.1.2 and all
-	// non-update subtests only verify --version.
-	server, latest, downloadsBlocked, mux := newLifecycleServer(t, "v0.1.2")
-	var buildMu sync.Mutex
-	var buildWG sync.WaitGroup
-	for _, v := range []string{"0.1.0", "0.1.1"} {
-		buildWG.Add(1)
-		go func(v string) {
-			defer buildWG.Done()
-			archive, data := releaseArchive(t, v,
-				"-X github.com/datadog-labs/bits-cli/internal/update.releasesURL="+server.URL+"/releases",
-				"-X github.com/datadog-labs/bits-cli/internal/update.installerBaseURL="+server.URL+"/scripts")
-			buildMu.Lock()
-			updateReleases[v] = builtRelease{archive: archive, data: data}
-			buildMu.Unlock()
-		}(v)
-	}
-	buildWG.Wait()
-	registerReleases(mux, updateReleases)
-
 	tests := []struct {
 		name      string
 		installed []string
@@ -476,11 +455,25 @@ func TestInstallScriptLifecycle(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			srv, srvLatest, srvBlocked := server, latest, downloadsBlocked
-			if !tc.update {
-				t.Parallel()
-				var subMux *http.ServeMux
-				srv, srvLatest, srvBlocked, subMux = newLifecycleServer(t, "v0.1.2")
+			t.Parallel()
+			srv, srvLatest, srvBlocked, subMux := newLifecycleServer(t, "v0.1.2")
+			if tc.update {
+				// Only the version invoked with "bits update" needs the real binary;
+				// other versions in the same subtest only run --version.
+				realVersion := "0.1.0"
+				if tc.stale {
+					realVersion = "0.1.1"
+				}
+				rels := make(map[string]builtRelease, len(stubReleases))
+				for k, v := range stubReleases {
+					rels[k] = v
+				}
+				archive, data := releaseArchive(t, realVersion,
+					"-X github.com/datadog-labs/bits-cli/internal/update.releasesURL="+srv.URL+"/releases",
+					"-X github.com/datadog-labs/bits-cli/internal/update.installerBaseURL="+srv.URL+"/scripts")
+				rels[realVersion] = builtRelease{archive: archive, data: data}
+				registerReleases(subMux, rels)
+			} else {
 				registerReleases(subMux, stubReleases)
 			}
 			userPath := isolateUserPath(t)
