@@ -19,7 +19,8 @@ Actions requiring approval are denied by default (`--permissions deny`). Pass
 `--permissions skip-permissions` to allow them without prompting. Pass
 `--turbo` for faster answers that cost more; it is the same as
 `--reasoning fast`, so the two cannot be combined. The final assistant text is
-in `run.finished.response`.
+in `run.finished.response`. Pass `--local-access off` to use only Datadog; see
+[the README](../../../README.md#permissions).
 
 | Exit status | Meaning |
 | --- | --- |
