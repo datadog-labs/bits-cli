@@ -150,6 +150,7 @@ func TestServerGateWithClientCall(t *testing.T) {
 // TestQAScripts runs the bundled QA scripts against the real tools, so schema
 // drift fails here rather than during manual QA.
 func TestQAScripts(t *testing.T) {
+	t.Parallel()
 	windows := "False"
 	if runtime.GOOS == "windows" {
 		windows = "True"
@@ -164,6 +165,7 @@ func TestQAScripts(t *testing.T) {
 		{`load("code_exec.star", "all"); all(delay="1ms")`, 0},
 	} {
 		t.Run(tc.script, func(t *testing.T) {
+			t.Parallel()
 			engine := agent.New(&Fake{ScriptRoot: "testdata"}, agent.Config{PermissionsMode: agent.ModeSkipPermissions})
 			blocks, _ := runTurn(t, engine, tc.script, workspaceTools(t), agent.DenyContinue, nil)
 			var calls int
