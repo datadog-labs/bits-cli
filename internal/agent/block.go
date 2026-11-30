@@ -133,6 +133,9 @@ type Block struct {
 	// Run is the run that last changed the block: 0 if none did, as for
 	// restored history. It tells a run's changes apart wherever they sit.
 	Run RunID
+	// Error marks a text block that reports the turn failed, rather than
+	// answering.
+	Error bool
 
 	Markdown  *assistant.MarkdownPayload      // KindText: assistant answer or user prompt
 	Thinking  *assistant.ThinkingPayload      // KindReasoning: model thinking
@@ -157,6 +160,16 @@ type BlockID struct {
 	Kind  assistant.ContentKind
 }
 
+// Answer returns the text of an assistant answer block. A block reporting the
+// turn's failure is not part of the answer.
+func (b Block) Answer() (string, bool) {
+	if b.Role != assistant.RoleAssistant || b.Kind != assistant.KindText || b.Error ||
+		b.Markdown == nil || b.Markdown.Content == "" {
+		return "", false
+	}
+	return b.Markdown.Content, true
+}
+
 func (b Block) ToolCallID() string {
 	if b.ID.Scope == ScopeTool {
 		return b.ID.Key
@@ -178,7 +191,13 @@ func BlockIDOf(msg assistant.Message) BlockID {
 		}
 		return BlockID{Scope: ScopeTool, Key: msg.MessageID}
 	default:
-		return BlockID{Scope: ScopeMessage, Key: msg.MessageID, Kind: kind}
+		key := msg.MessageID
+		if msg.IsError {
+			// The server reuses the answer's id for its error, whose text
+			// would otherwise read as part of the answer.
+			key += "#error"
+		}
+		return BlockID{Scope: ScopeMessage, Key: key, Kind: kind}
 	}
 }
 

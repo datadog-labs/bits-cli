@@ -14,6 +14,7 @@ import (
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/datadog-labs/bits-cli/internal/agent"
+	"github.com/datadog-labs/bits-cli/internal/assistant"
 	"github.com/datadog-labs/bits-cli/internal/browser"
 	"github.com/datadog-labs/bits-cli/internal/site"
 	"github.com/datadog-labs/bits-cli/internal/tui/chat"
@@ -1084,7 +1085,8 @@ func (m *Model) applyEvent(ev agent.Event) tea.Cmd {
 			}
 		} else {
 			m.chatPhase = chat.PhaseError
-			if ev.Err != nil {
+			// The transcript already shows the error the server reported.
+			if _, shown := errors.AsType[*assistant.TurnError](ev.Err); ev.Err != nil && !shown {
 				return m.postNotice(noticeForError("", ev.Err))
 			}
 		}

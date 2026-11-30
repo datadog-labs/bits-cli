@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"encoding/base64"
 	"encoding/json"
-	"errors"
 	"strings"
 	"time"
 )
@@ -353,6 +352,12 @@ type Message struct {
 	IsError bool `json:"is_error,omitempty"`
 }
 
+// TurnError is the failure an IsError message reports: the server ended the
+// turn and said why in the message's text.
+type TurnError struct{ Text string }
+
+func (e *TurnError) Error() string { return e.Text }
+
 // Err returns the turn failure an IsError message reports, or nil.
 func (m Message) Err() error {
 	if !m.IsError {
@@ -362,7 +367,7 @@ func (m Message) Err() error {
 	if m.Content.Markdown != nil {
 		text = sanitizeServerText(m.Content.Markdown.Content)
 	}
-	return errors.New(cmp.Or(text, "the assistant ended the turn with an error"))
+	return &TurnError{Text: cmp.Or(text, "the assistant ended the turn with an error")}
 }
 
 // Content type discriminators: the full AssistantContent union from the server

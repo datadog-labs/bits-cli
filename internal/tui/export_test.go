@@ -35,6 +35,16 @@ func TestConversationMarkdown(t *testing.T) {
 		{name: "empty", ok: false},
 		{name: "only empty bodies", blocks: []agent.Block{exportText(assistant.RoleUser, "  "), exportText(assistant.RoleAssistant, "")}, ok: false},
 		{
+			name: "a turn's error is not part of the answer",
+			blocks: []agent.Block{
+				exportText(assistant.RoleUser, "hi"),
+				exportText(assistant.RoleAssistant, "partial"),
+				{Role: assistant.RoleAssistant, Kind: assistant.KindText, Error: true, Markdown: &assistant.MarkdownPayload{Content: "Token rate limit exceeded."}},
+			},
+			want: "**You:** hi\n\n**Bits:** partial",
+			ok:   true,
+		},
+		{
 			name: "every message is prefixed and markdown kept",
 			user: "  ",
 			blocks: []agent.Block{

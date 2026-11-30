@@ -48,6 +48,50 @@ func TestTextFragmentsConcatenate(t *testing.T) {
 	}
 }
 
+// The server reuses the answer's id for a turn's error, which folds into a
+// block of its own so the answer's text stays the answer.
+func TestTurnErrorFoldsApartFromAnswer(t *testing.T) {
+	failed := func(text string) assistant.Message {
+		msg := assistant.AssistantMessage("m1", assistant.TextContent(text))
+		msg.IsError = true
+		return msg
+	}
+	for _, test := range []struct {
+		name     string
+		messages []assistant.Message
+		want     []string
+	}{
+		{
+			name:     "after a partial answer",
+			messages: []assistant.Message{assistant.AssistantMessage("m1", assistant.TextContent("partial")), failed("Rate limited.")},
+			want:     []string{"answer:partial", "error:Rate limited."},
+		},
+		{
+			name:     "without text",
+			messages: []assistant.Message{failed("")},
+			want:     []string{"error:the assistant ended the turn with an error"},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			tr := NewTranscript()
+			for _, msg := range test.messages {
+				tr.AppendMessage(msg)
+			}
+			var got []string
+			for _, b := range tr.Blocks() {
+				if answer, ok := b.Answer(); ok {
+					got = append(got, "answer:"+answer)
+				} else if b.Error {
+					got = append(got, "error:"+b.Markdown.Content)
+				}
+			}
+			if strings.Join(got, "|") != strings.Join(test.want, "|") {
+				t.Fatalf("blocks = %q, want %q", got, test.want)
+			}
+		})
+	}
+}
+
 // A tool_call and its tool_response merge into one block: name/input from the
 // call, output and decoded status from the result.
 func TestToolCallMergesWithResult(t *testing.T) {
