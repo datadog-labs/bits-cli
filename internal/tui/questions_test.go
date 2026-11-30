@@ -221,6 +221,20 @@ func TestQuestionsReplaceTheComposerAndRestoreIt(t *testing.T) {
 	}
 }
 
+// A question in the composer's place takes the keyboard even from a draft,
+// so the draft's completion menu closes rather than waiting under the form.
+func TestQuestionOverADraftClosesItsMenu(t *testing.T) {
+	m, _ := startQuestions(t, agent.ModeSkipPermissions, questionInput, 1)
+	setConversationInput(m, "/sta")
+	if !m.editor.MenuOpen() {
+		t.Fatal("the draft opened no completion menu")
+	}
+	waitQuestions(t, m)
+	if m.editor.MenuOpen() || m.focus() != focusPrompt {
+		t.Fatalf("menu open %t, focus %v; want the question to hold the keyboard", m.editor.MenuOpen(), m.focus())
+	}
+}
+
 func TestQuestionsWheelTargetsTheHoveredPane(t *testing.T) {
 	m, _ := startQuestions(t, agent.ModeSkipPermissions, questionInput, 1)
 	waitQuestions(t, m)

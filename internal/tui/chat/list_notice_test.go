@@ -11,6 +11,7 @@ import (
 	"github.com/datadog-labs/bits-cli/internal/agent"
 	"github.com/datadog-labs/bits-cli/internal/assistant"
 	"github.com/datadog-labs/bits-cli/internal/browser"
+	"github.com/datadog-labs/bits-cli/internal/tools/spec"
 )
 
 func TestLocalNoticesStayBetweenAgentBlocks(t *testing.T) {
@@ -180,5 +181,38 @@ func TestForkMarkerWithMissingAnchorIsOmitted(t *testing.T) {
 	doc := l.Document()
 	if strings.Contains(doc, "Forked conversation") || !strings.Contains(doc, "CURRENT") {
 		t.Fatalf("invented marker: %s", doc)
+	}
+}
+
+// A notice after hidden suggestions stays where they were: before a later
+// message, and a fork marker is not dropped as orphaned.
+func TestNoticesAfterUnlistedBlocksKeepTheirPlace(t *testing.T) {
+	text := func(key, content string) agent.Block {
+		return agent.Block{ID: agent.BlockID{Scope: agent.ScopeMessage, Key: key, Kind: assistant.KindText}, Kind: assistant.KindText, Markdown: &assistant.MarkdownPayload{Content: content}}
+	}
+	suggest := agent.Block{ID: agent.BlockID{Scope: agent.ScopeTool, Key: "suggest"}, Kind: assistant.KindToolCall, Tool: &agent.ToolBlock{Name: spec.ServerSuggestFollowUps.Name, Input: `{"prompts":["A"]}`, Status: agent.ToolSuccess}}
+	blocks := []agent.Block{text("answer", "First answer."), suggest, text("later", "Later answer.")}
+	notices := []NoticeItem{
+		{ID: 1, After: suggest.ID, Notice: Notice{Level: NoticeInfo, Text: "Renamed."}},
+		{ID: 2, After: suggest.ID, Notice: Notice{Level: NoticeFork, Text: "Forked conversation"}},
+	}
+
+	list := NewList()
+	list.SetStyles(DefaultStyles(true))
+	list.SetWidth(100)
+	list.SetHeight(30)
+	list.SetTranscript(blocks, nil, notices)
+	plain := ansi.Strip(list.Render())
+	order := []string{"First answer.", "Renamed.", "Forked conversation", "Later answer."}
+	at := -1
+	for _, want := range order {
+		i := strings.Index(plain, want)
+		if i <= at {
+			t.Fatalf("%q is missing or out of order %q:\n%s", want, order, plain)
+		}
+		at = i
+	}
+	if notices[0].After != suggest.ID {
+		t.Fatal("unlisting changed the caller's notices")
 	}
 }

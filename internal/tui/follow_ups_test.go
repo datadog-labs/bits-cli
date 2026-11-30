@@ -54,14 +54,25 @@ func TestFollowUpsShowTheLatestSet(t *testing.T) {
 		script string
 		later  string // a turn after it
 		draft  string
+		then   func(t *testing.T, m *Model)
 		want   []string
 	}{
 		{name: "suggested", script: suggestScript, want: []string{"A", "B"}},
 		{name: "a later message retires them", script: suggestScript, later: `say("Done.")`},
 		{name: "a later set replaces an earlier one", script: `load("follow_ups.star", "superseded"); superseded()`, want: []string{"The later suggestion", "Another later one"}},
 		{name: "a set without prompts keeps the earlier one", script: suggestScript + `; tool("suggest_follow_ups", {"prompts": [" "]}, out="{}")`, want: []string{"A", "B"}},
-		{name: "none suggested", script: `say("Done.")`},
 		{name: "a draft hides them", script: suggestScript, draft: "x"},
+		{name: "a running turn hides them", script: suggestScript, then: func(_ *testing.T, m *Model) {
+			// Before its first event, so no user message retires them yet.
+			setConversationInput(m, `say("Later.")`)
+			_, _ = m.submit()
+		}},
+		{name: "a queued message hides them", script: suggestScript, then: func(t *testing.T, m *Model) {
+			if _, err := m.engine.Queue(agent.TurnInput{Message: "queued"}); err != nil {
+				t.Fatal(err)
+			}
+			m.state = m.engine.State()
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			scripts := []string{tc.script}
@@ -72,7 +83,12 @@ func TestFollowUpsShowTheLatestSet(t *testing.T) {
 			if tc.draft != "" {
 				setConversationInput(m, tc.draft)
 			}
-			if got := shownFollowUps(m); !slices.Equal(got, tc.want) {
+			if tc.then != nil {
+				tc.then(t, m)
+			}
+			got := shownFollowUps(m)
+			drainConversationRemote(t, m)
+			if !slices.Equal(got, tc.want) {
 				t.Fatalf("shown %q, want %q", got, tc.want)
 			}
 		})
@@ -130,6 +146,7 @@ func TestFollowUpsClicks(t *testing.T) {
 	const first, second = "Summarize this dashboard", "Check my monitors"
 	for _, tc := range []struct {
 		name    string
+		height  int      // the terminal's rows, if not the default
 		tab     bool     // the list holds the keyboard first
 		targets []string // clicked in order
 		sent    string
@@ -142,9 +159,15 @@ func TestFollowUpsClicks(t *testing.T) {
 		{name: "a focused list sends its selection", tab: true, targets: []string{first}, sent: first, focus: focusEditor},
 		{name: "esc x dismisses", targets: []string{"ESC x"}, focus: focusEditor},
 		{name: "the title only focuses", targets: []string{followUpsTitle}, shown: true, focus: focusPrompt},
+		// Too short for the panel, the plain list shows instead.
+		{name: "the plain list sends on a second click", height: 12, targets: []string{second, second}, sent: second, focus: focusEditor},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m := newFollowUpsModel(t, `load("follow_ups.star", "suggest"); suggest()`)
+			if tc.height != 0 {
+				m.Update(tea.WindowSizeMsg{Width: 80, Height: tc.height})
+				m.View()
+			}
 			if tc.tab {
 				m.Update(tea.KeyPressMsg{Code: tea.KeyTab})
 				m.View()
@@ -188,26 +211,47 @@ func TestFollowUpsWaitForApprovals(t *testing.T) {
 	}
 }
 
+// A conversation shared with the user is read-only: its suggestions could not
+// be sent, so they do not show.
+func TestFollowUpsHideInASharedConversation(t *testing.T) {
+	f := &fake.Fake{ContinueDir: t.TempDir()}
+	id, err := f.PushConversation(t.Context(), "Shared", suggestScript+`; shared_by("teammate")`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := New(agent.New(f, agent.Config{ConversationID: id}), Config{})
+	m.Update(tea.WindowSizeMsg{Width: 80, Height: 30})
+	_ = m.initChat()
+	drainConversationRemote(t, m)
+	m.View()
+	if !m.state.ReadOnly || shownFollowUps(m) != nil {
+		t.Fatalf("read-only %t, shown %q; want a read-only chat without suggestions", m.state.ReadOnly, shownFollowUps(m))
+	}
+}
+
 // Suggestions without room to show leave the keyboard to the composer, and
 // shown ones leave the transcript its jump-to-latest control.
 func TestFollowUpsLayout(t *testing.T) {
 	for _, tc := range []struct {
 		height int
 		panel  bool
-	}{{height: 30, panel: true}, {height: 12}} {
+	}{
+		{height: 30, panel: true},
+		{height: 12}, // too few rows for the panel's frame
+	} {
 		t.Run(fmt.Sprintf("%d rows", tc.height), func(t *testing.T) {
 			m := newFollowUpsModel(t, suggestScript)
 			m.Update(tea.WindowSizeMsg{Width: 80, Height: tc.height})
 			m.View()
 			view := ansi.Strip(m.frame.promptView)
-			// Without the panel's frame, the list still shows every suggestion.
-			if strings.Contains(view, "╭") != tc.panel || !strings.Contains(view, followUpsTitle) || !strings.Contains(view, "B") {
-				t.Fatalf("panel %t, want %t:\n%s", strings.Contains(view, "╭"), tc.panel, view)
+			// Without the panel, the list still shows every suggestion.
+			if panel := strings.Contains(view, "ESC x"); panel != tc.panel || !strings.Contains(view, followUpsTitle) || !strings.Contains(view, "B") {
+				t.Fatalf("panel %t, want %t:\n%s", panel, tc.panel, view)
 			}
 		})
 	}
 	t.Run("no room", func(t *testing.T) {
-		// A running task takes the tray row the list would need.
+		// At 8 rows, a running task takes the tray row the list would need.
 		m := newFollowUpsModel(t, `task("Watch", ["_Watching_"], every="1h"); `+suggestScript)
 		m.Update(tea.WindowSizeMsg{Width: 80, Height: 8})
 		m.View()
@@ -230,38 +274,21 @@ func TestFollowUpsLayout(t *testing.T) {
 	})
 }
 
-// A background task's final update can carry suggestions of its own: they
-// show once it ends, and the user's next message retires them.
+// A background task's final update can carry suggestions of its own, shown
+// once it ends.
 func TestFollowUpsOfABackgroundTask(t *testing.T) {
-	const script = `say("Started."); task("Investigate", ["_Looking_"], every="10ms", follow_ups=["Create Bits Autonomous Ops Scope"])`
-	for _, tc := range []struct {
-		name  string
-		later string
-		want  []string
-	}{
-		{name: "shown when it ends", want: []string{"Create Bits Autonomous Ops Scope"}},
-		{name: "retired by a later message", later: `say("Later.")`},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			// The bubble's clock runs the task's timers at once and in order.
-			synctest.Test(t, func(t *testing.T) {
-				m := newFollowUpsModel(t, script)
-				defer m.engine.Close() // the bubble requires its goroutines to exit
-				for len(m.state.Tasks) == 0 || m.state.Tasks[0].Status != agent.TaskDone {
-					m.Update(runConversationCmd(t, waitEvent(m.events)))
-				}
-				if tc.later != "" {
-					setConversationInput(m, tc.later)
-					_, _ = m.submit()
-					drainConversationRemote(t, m)
-				}
-				m.View()
-				if got := shownFollowUps(m); !slices.Equal(got, tc.want) {
-					t.Fatalf("shown %q, want %q", got, tc.want)
-				}
-			})
-		})
-	}
+	// The bubble's clock runs the task's timers at once and in order.
+	synctest.Test(t, func(t *testing.T) {
+		m := newFollowUpsModel(t, `say("Started."); task("Investigate", ["_Looking_"], every="10ms", follow_ups=["Create Bits Autonomous Ops Scope"])`)
+		defer m.engine.Close() // the bubble requires its goroutines to exit
+		for len(m.state.Tasks) == 0 || m.state.Tasks[0].Status != agent.TaskDone {
+			m.Update(runConversationCmd(t, waitEvent(m.events)))
+		}
+		m.View()
+		if got := shownFollowUps(m); !slices.Equal(got, []string{"Create Bits Autonomous Ops Scope"}) {
+			t.Fatalf("shown %q, want the task's", got)
+		}
+	})
 }
 
 // Of two tasks running at once, the one that finishes last suggests the

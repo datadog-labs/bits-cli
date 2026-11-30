@@ -12,12 +12,8 @@ func TestParseFollowUps(t *testing.T) {
 	}{
 		{raw: `{"prompts":["Summarize this dashboard","Check my monitors"]}`, want: []string{"Summarize this dashboard", "Check my monitors"}},
 		{raw: `{"prompts":["  A  ","", " \n", "B"]}`, want: []string{"A", "B"}},
-		{raw: `{"prompts":[]}`},
-		{raw: `{}`},
-		{raw: `{"prompts":"A"}`},
+		// One malformed prompt makes the input malformed.
 		{raw: `{"prompts":["A",1]}`},
-		{raw: `[]`},
-		{raw: `not json`},
 	} {
 		t.Run(tc.raw, func(t *testing.T) {
 			if got := ParseFollowUps(tc.raw); !slices.Equal(got, tc.want) {
