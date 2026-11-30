@@ -253,6 +253,7 @@ func TestExecServiceAdmissionLimitAndQueueCancellation(t *testing.T) {
 }
 
 func TestExecServiceCancellationTerminatesAndReaps(t *testing.T) {
+	t.Parallel()
 	process := &controlledExecProcess{
 		waitStarted: make(chan struct{}),
 		done:        make(chan execProcessResult, 1),
@@ -285,6 +286,7 @@ func TestExecServiceCancellationTerminatesAndReaps(t *testing.T) {
 }
 
 func TestExecServiceTimeoutKillsAndReapsAfterGrace(t *testing.T) {
+	t.Parallel()
 	process := &controlledExecProcess{
 		waitStarted:     make(chan struct{}),
 		done:            make(chan execProcessResult, 1),
@@ -401,6 +403,7 @@ func (p *controlledExecProcess) finish(signal string) {
 }
 
 func TestExecServiceDrainsBothStreamsUnderPressure(t *testing.T) {
+	t.Parallel()
 	ws, err := workspace.Open(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -476,6 +479,7 @@ func TestExecServiceYieldsAndWaits(t *testing.T) {
 // Stop, StopAll, and Close all end background commands with the full
 // TERM-to-KILL cleanup, and a closed service starts nothing.
 func TestExecServiceStopsBackgroundCommands(t *testing.T) {
+	t.Parallel()
 	for _, stop := range []string{"stop", "stop all", "close"} {
 		t.Run(stop, func(t *testing.T) {
 			process := &controlledExecProcess{waitStarted: make(chan struct{}), done: make(chan execProcessResult, 1), ignoreTerminate: true}
@@ -560,6 +564,7 @@ func TestExecServiceAdmissionWaitsAtMostTheYield(t *testing.T) {
 // Admission spends the yield: a command admitted late still returns when the
 // yield elapses, although its timeout fits within the whole yield.
 func TestExecServiceYieldIncludesAdmission(t *testing.T) {
+	t.Parallel()
 	var processes []*controlledExecProcess
 	launcher := &recordingExecLauncher{
 		start: func(ExecPlan, io.Writer, io.Writer) (execProcess, error) {
@@ -588,6 +593,7 @@ func TestExecServiceYieldIncludesAdmission(t *testing.T) {
 // shell exits on its own, and only after the termination grace when it is
 // stopped, so descendants get to clean up.
 func TestExecServiceKillsLeftoversAfterTheGrace(t *testing.T) {
+	t.Parallel()
 	for _, stop := range []bool{false, true} {
 		t.Run(fmt.Sprintf("stopped=%t", stop), func(t *testing.T) {
 			// The shell exits on TERM, as most do.
@@ -623,6 +629,7 @@ func TestExecServiceKillsLeftoversAfterTheGrace(t *testing.T) {
 // Finished background commands nobody observed are forgotten oldest first,
 // so abandoned commands cannot accumulate output buffers without bound.
 func TestExecServiceForgetsOldestUnobservedFinishedCommands(t *testing.T) {
+	t.Parallel()
 	var processes []*controlledExecProcess
 	launcher := &recordingExecLauncher{
 		start: func(ExecPlan, io.Writer, io.Writer) (execProcess, error) {
@@ -657,18 +664,26 @@ func TestExecServiceForgetsOldestUnobservedFinishedCommands(t *testing.T) {
 // A caller gone by the time the yield elapses never gets an ID, so its
 // command is stopped rather than left running unseen.
 func TestExecServiceStopsCommandOfCallerGoneAtTheYield(t *testing.T) {
+	t.Parallel()
+	var wg sync.WaitGroup
 	for range 20 {
-		ctx, cancel := context.WithCancel(context.Background())
-		process := &controlledExecProcess{waitStarted: make(chan struct{}), done: make(chan execProcessResult, 1)}
-		launcher := &recordingExecLauncher{
-			start: func(ExecPlan, io.Writer, io.Writer) (execProcess, error) {
-				cancel() // both the yield and the cancellation are ready
-				return process, nil
-			},
-		}
-		service := testExecService(launcher, 1024)
-		if outcome := service.Start(ctx, ExecRequest{Command: "run", CWD: t.TempDir()}, 0); outcome.Status != ExecCancelled || outcome.ID != "" {
-			t.Fatalf("Start = %+v, want the command stopped", outcome)
-		}
+		cwd := t.TempDir()
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			ctx, cancel := context.WithCancel(context.Background())
+			process := &controlledExecProcess{waitStarted: make(chan struct{}), done: make(chan execProcessResult, 1)}
+			launcher := &recordingExecLauncher{
+				start: func(ExecPlan, io.Writer, io.Writer) (execProcess, error) {
+					cancel() // both the yield and the cancellation are ready
+					return process, nil
+				},
+			}
+			service := testExecService(launcher, 1024)
+			if outcome := service.Start(ctx, ExecRequest{Command: "run", CWD: cwd}, 0); outcome.Status != ExecCancelled || outcome.ID != "" {
+				t.Errorf("Start = %+v, want the command stopped", outcome)
+			}
+		}()
 	}
+	wg.Wait()
 }
