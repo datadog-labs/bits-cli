@@ -117,28 +117,30 @@ func TestAnImageThatFitsIsSentUnchanged(t *testing.T) {
 }
 
 func TestLargeImagesShrinkToFit(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name          string
-		raw           []byte
+		raw           func(t *testing.T) []byte
 		width, height int
 		want          MediaType
 		maxPixels     int
 	}{
-		{name: "a wide PNG is limited by its width", raw: encodePNG(t, gradient(4000, 1000)), width: 4000, height: 1000, want: PNG},
-		{name: "a tall JPEG is limited by its height", raw: encodeJPEG(t, gradient(1000, 4000)), width: 1000, height: 4000, want: JPEG},
-		{name: "a big square GIF becomes PNG and is limited by its pixel count", raw: encodeGIF(t, gradient(1500, 1500)), width: 1500, height: 1500, want: PNG},
+		{name: "a wide PNG is limited by its width", raw: func(t *testing.T) []byte { return encodePNG(t, gradient(4000, 1000)) }, width: 4000, height: 1000, want: PNG},
+		{name: "a tall JPEG is limited by its height", raw: func(t *testing.T) []byte { return encodeJPEG(t, gradient(1000, 4000)) }, width: 1000, height: 4000, want: JPEG},
+		{name: "a big square GIF becomes PNG and is limited by its pixel count", raw: func(t *testing.T) []byte { return encodeGIF(t, gradient(1500, 1500)) }, width: 1500, height: 1500, want: PNG},
 
-		{name: "thin landscape respects custom pixel cap", raw: encodePNG(t, gradient(4000, 1)), width: 4000, height: 1, want: PNG, maxPixels: 100},
-		{name: "thin portrait respects custom pixel cap", raw: encodePNG(t, gradient(1, 4000)), width: 1, height: 4000, want: PNG, maxPixels: 100},
-		{name: "static WebP becomes PNG", raw: readFixture(t, "static.webp"), width: 80, height: 40, want: PNG, maxPixels: 800},
+		{name: "thin landscape respects custom pixel cap", raw: func(t *testing.T) []byte { return encodePNG(t, gradient(4000, 1)) }, width: 4000, height: 1, want: PNG, maxPixels: 100},
+		{name: "thin portrait respects custom pixel cap", raw: func(t *testing.T) []byte { return encodePNG(t, gradient(1, 4000)) }, width: 1, height: 4000, want: PNG, maxPixels: 100},
+		{name: "static WebP becomes PNG", raw: func(t *testing.T) []byte { return readFixture(t, "static.webp") }, width: 80, height: 40, want: PNG, maxPixels: 800},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 			limits := DefaultLimits
 			if tt.maxPixels != 0 {
 				limits.MaxPixels = tt.maxPixels
 			}
-			img, err := Prepare(tt.name, tt.raw, limits)
+			img, err := Prepare(tt.name, tt.raw(t), limits)
 			if err != nil {
 				t.Fatal(err)
 			}
