@@ -216,3 +216,75 @@ func TestNoticesAfterUnlistedBlocksKeepTheirPlace(t *testing.T) {
 		t.Fatal("unlisting changed the caller's notices")
 	}
 }
+
+// Each notice's anchor is resolved on its own, so an earlier notice whose
+// block disappeared goes last without displacing later notices whose anchors
+// still exist.
+func TestNoticeAnchorOrder(t *testing.T) {
+	first := textBlock("first", "FIRST BLOCK")
+	second := textBlock("second", "SECOND BLOCK")
+	missing := agent.BlockID{Scope: agent.ScopeMessage, Key: "replaced"}
+
+	for _, test := range []struct {
+		name    string
+		notices []NoticeItem
+		order   []string
+		absent  []string
+	}{
+		{
+			name: "missing earlier anchor does not displace later valid anchor",
+			notices: []NoticeItem{
+				{ID: 1, After: missing, Notice: Notice{Level: NoticeError, Text: "Unknown command: /foo"}},
+				{ID: 2, After: first.ID, Notice: Notice{Level: NoticeInfo, Text: "Connection restored."}},
+			},
+			order: []string{"FIRST BLOCK", "Connection restored.", "SECOND BLOCK", "Unknown command: /foo"},
+		},
+		{
+			name: "missing earlier anchor does not displace valid anchor on last block",
+			notices: []NoticeItem{
+				{ID: 1, After: missing, Notice: Notice{Level: NoticeError, Text: "Unknown command: /foo"}},
+				{ID: 2, After: second.ID, Notice: Notice{Level: NoticeInfo, Text: "Connection restored."}},
+			},
+			order: []string{"FIRST BLOCK", "SECOND BLOCK", "Connection restored.", "Unknown command: /foo"},
+		},
+		{
+			name: "missing earlier fork marker is omitted without moving later notice",
+			notices: []NoticeItem{
+				{ID: 1, After: missing, Notice: Notice{Level: NoticeFork, Text: "Forked conversation"}},
+				{ID: 2, After: first.ID, Notice: Notice{Level: NoticeInfo, Text: "Connection restored."}},
+			},
+			order:  []string{"FIRST BLOCK", "Connection restored.", "SECOND BLOCK"},
+			absent: []string{"Forked conversation"},
+		},
+		{
+			name: "later notice anchored earlier still sits after its block",
+			notices: []NoticeItem{
+				{ID: 1, After: second.ID, Notice: Notice{Level: NoticeInfo, Text: "After second."}},
+				{ID: 2, After: first.ID, Notice: Notice{Level: NoticeInfo, Text: "After first A."}},
+				{ID: 3, After: first.ID, Notice: Notice{Level: NoticeInfo, Text: "After first B."}},
+			},
+			order: []string{"FIRST BLOCK", "After first A.", "After first B.", "SECOND BLOCK", "After second."},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			l := NewList()
+			l.SetWidth(60)
+			l.SetHeight(20)
+			l.SetTranscript([]agent.Block{first, second}, nil, test.notices)
+			doc := ansi.Strip(l.Document())
+			at := -1
+			for _, want := range test.order {
+				i := strings.Index(doc, want)
+				if i <= at {
+					t.Fatalf("%q is missing or out of order %q:\n%s", want, test.order, doc)
+				}
+				at = i
+			}
+			for _, unwant := range test.absent {
+				if strings.Contains(doc, unwant) {
+					t.Fatalf("unexpected %q in:\n%s", unwant, doc)
+				}
+			}
+		})
+	}
+}
