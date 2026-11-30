@@ -24,8 +24,12 @@ func progress(id, text string) agent.Block {
 }
 
 func withTask(blocks ...agent.Block) agent.State {
-	after := make([]agent.BlockID, len(blocks)) // after no shown block: last
-	return agent.State{Tasks: []agent.Task{{ID: "t1", Blocks: blocks, After: after}}}
+	// After no shown block, so they come last, in arrival order.
+	places := make([]agent.Place, len(blocks))
+	for i := range places {
+		places[i].Arrival = i + 1
+	}
+	return agent.State{Tasks: []agent.Task{{ID: "t1", Blocks: blocks, Places: places}}}
 }
 
 // summary names each update by its kind and its card or text.
