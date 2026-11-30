@@ -94,7 +94,18 @@ var legacyNotifications = []string{
 	`ui/notifications/tool-result {"structuredContent":{}}`,
 }
 
+func shortSnapshotSettle(t *testing.T) {
+	t.Helper()
+	prevDelay, prevPoll := snapshotSettleDelay, snapshotSettlePoll
+	snapshotSettleDelay = 50 * time.Millisecond
+	snapshotSettlePoll = 5 * time.Millisecond
+	t.Cleanup(func() {
+		snapshotSettleDelay, snapshotSettlePoll = prevDelay, prevPoll
+	})
+}
+
 func TestStdioEndToEnd(t *testing.T) {
+	shortSnapshotSettle(t)
 	executable, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -236,6 +247,7 @@ func TestExecLaunchFailures(t *testing.T) {
 }
 
 func TestViewerOutlivesStartupContext(t *testing.T) {
+	shortSnapshotSettle(t)
 	executable, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)

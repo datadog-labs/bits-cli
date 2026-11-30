@@ -294,11 +294,16 @@ func (p *process) present(app assistant.AppPayload) error {
 
 func (p *process) show() error { return p.write(map[string]string{"command": "show"}) }
 
+var (
+	snapshotSettleDelay = 3 * time.Second
+	snapshotSettlePoll  = 100 * time.Millisecond
+)
+
 func (p *process) snapshot(ctx context.Context) ([]byte, error) {
 	// The viewer has no render-complete event; RPC inactivity is a heuristic.
-	ticker := time.NewTicker(100 * time.Millisecond)
+	ticker := time.NewTicker(snapshotSettlePoll)
 	defer ticker.Stop()
-	for p.busy.Load() != 0 || time.Since(time.Unix(0, p.activity.Load())) < 3*time.Second {
+	for p.busy.Load() != 0 || time.Since(time.Unix(0, p.activity.Load())) < snapshotSettleDelay {
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()
