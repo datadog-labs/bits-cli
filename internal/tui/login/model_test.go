@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
+	"charm.land/bubbles/v2/cursor"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
@@ -393,6 +395,22 @@ func newModel(login func(context.Context, string) error) *Model {
 	})
 }
 
+var (
+	teaTickPC     = reflect.ValueOf(tea.Tick(0, func(time.Time) tea.Msg { return nil })).Pointer()
+	cursorBlinkPC = func() uintptr {
+		c := cursor.New()
+		return reflect.ValueOf(c.Blink()).Pointer()
+	}()
+)
+
+func isTickCmd(cmd tea.Cmd) bool {
+	if cmd == nil {
+		return false
+	}
+	pc := reflect.ValueOf(cmd).Pointer()
+	return pc == teaTickPC || pc == cursorBlinkPC
+}
+
 func runBatch(t *testing.T, m *Model, cmd tea.Cmd) {
 	t.Helper()
 	msg := cmd()
@@ -401,6 +419,9 @@ func runBatch(t *testing.T, m *Model, cmd tea.Cmd) {
 		t.Fatalf("command result = %T, want tea.BatchMsg", msg)
 	}
 	for _, child := range batch {
+		if child == nil || isTickCmd(child) {
+			continue
+		}
 		msg := child()
 		if _, ok := msg.(spinnerTickMsg); ok {
 			continue
