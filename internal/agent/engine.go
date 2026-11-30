@@ -50,6 +50,8 @@ type entitySearchBackend interface {
 
 type entityLookupBackend interface {
 	LookupService(ctx context.Context, name string) (assistant.Service, error)
+	LookupServiceHealth(ctx context.Context, name string) (assistant.ServiceHealth, error)
+	CountMonitors(ctx context.Context, tag string) ([]assistant.MonitorCount, error)
 	LookupTeam(ctx context.Context, handle string) (assistant.Team, error)
 }
 
@@ -618,6 +620,26 @@ func (e *Engine) LookupService(ctx context.Context, name string) (assistant.Serv
 		return assistant.Service{}, errEntityLookupUnavailable
 	}
 	return backend.LookupService(ctx, name)
+}
+
+// LookupServiceHealth fetches the health and traffic of a service the
+// assistant tagged, as LookupService does.
+func (e *Engine) LookupServiceHealth(ctx context.Context, name string) (assistant.ServiceHealth, error) {
+	backend, ok := e.backend.(entityLookupBackend)
+	if !ok {
+		return assistant.ServiceHealth{}, errEntityLookupUnavailable
+	}
+	return backend.LookupServiceHealth(ctx, name)
+}
+
+// CountMonitors counts the monitors tagged tag by state, as LookupService
+// does.
+func (e *Engine) CountMonitors(ctx context.Context, tag string) ([]assistant.MonitorCount, error) {
+	backend, ok := e.backend.(entityLookupBackend)
+	if !ok {
+		return nil, errEntityLookupUnavailable
+	}
+	return backend.CountMonitors(ctx, tag)
 }
 
 // LookupTeam fetches a team the assistant tagged, as LookupService does.

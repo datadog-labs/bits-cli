@@ -6,7 +6,9 @@ import (
 	"net/http"
 	"net/url"
 	"reflect"
+	"strconv"
 	"testing"
+	"time"
 )
 
 func TestLookupService(t *testing.T) {
@@ -108,5 +110,68 @@ func TestLookupTeam(t *testing.T) {
 				t.Fatalf("team = %+v, want %+v", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestLookupServiceHealth(t *testing.T) {
+	for _, tc := range []struct {
+		name, body string
+		want       ServiceHealth
+		err        error
+	}{
+		{
+			name: "critical and traced", body: `{"data": [{"attributes": {
+			"service_health": {"status": "critical",
+				"critical_signals": [{"status": "critical", "type": "paging_monitor_alert", "count": 2}],
+				"warning_signals": [{"status": "warning", "type": "database_issue", "count": 1, "root_cause": "query_regression"}]},
+			"stats": {"requests_per_second": 13.5, "errors_percentage": 0.25, "latency_p95": 236473436.9}}}]}`,
+			want: ServiceHealth{
+				Status: "critical",
+				Signals: []HealthSignal{
+					{Status: "critical", Type: "paging_monitor_alert", Count: 2},
+					{Status: "warning", Type: "database_issue", Count: 1, RootCause: "query_regression"},
+				},
+				Traffic: &ServiceTraffic{RequestsPerSecond: 13.5, ErrorPercent: 0.25, LatencyP95: 236473436 * time.Nanosecond},
+			},
+		},
+		{name: "untraced", body: `{"data": [{"attributes": {"service_health": {"status": "ok"}}}]}`, want: ServiceHealth{Status: "ok"}},
+		{name: "unknown to APM", body: `{"data": []}`, err: ErrNotFound},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := testClient(t, func(w http.ResponseWriter, r *http.Request) {
+				q := r.URL.Query()
+				from, errFrom := strconv.ParseInt(q.Get("filter[from]"), 10, 64)
+				to, errTo := strconv.ParseInt(q.Get("filter[to]"), 10, 64)
+				if r.URL.Path != "/api/unstable/apm/entities" || q.Get("filter[entity.id_tags]") != "service:checkout-api" ||
+					q.Get("include") != "entity.service_health" || errFrom != nil || errTo != nil || to-from != 3600 {
+					t.Errorf("request = %s", r.URL)
+				}
+				if _, err := w.Write([]byte(tc.body)); err != nil {
+					t.Error(err)
+				}
+			})
+			got, err := c.LookupServiceHealth(context.Background(), "checkout-api")
+			if !errors.Is(err, tc.err) {
+				t.Fatalf("err = %v, want %v", err, tc.err)
+			}
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("health = %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestCountMonitors(t *testing.T) {
+	c := testClient(t, func(w http.ResponseWriter, r *http.Request) {
+		if want := (url.Values{"query": {"service:checkout-api"}, "per_page": {"1"}}); r.URL.Path != "/api/v1/monitor/search" || !reflect.DeepEqual(r.URL.Query(), want) {
+			t.Errorf("request = %s", r.URL)
+		}
+		if _, err := w.Write([]byte(`{"counts": {"status": [{"name": "Alert", "count": 2}, {"name": "OK", "count": 31}]}, "monitors": [{}]}`)); err != nil {
+			t.Error(err)
+		}
+	})
+	got, err := c.CountMonitors(context.Background(), "service:checkout-api")
+	if want := []MonitorCount{{Status: "Alert", Count: 2}, {Status: "OK", Count: 31}}; err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("counts = %+v, %v; want %+v", got, err, want)
 	}
 }

@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
+	"time"
 )
 
 // Entity details are what a client shows about one Datadog entity the
@@ -104,6 +106,105 @@ func (c *Client) LookupService(ctx context.Context, name string) (Service, error
 		break
 	}
 	return out, nil
+}
+
+// ServiceHealth is how APM sees a service over the last hour in the org's
+// default environment.
+type ServiceHealth struct {
+	Status  string         // ok, warning, or critical
+	Signals []HealthSignal // what makes it warning or critical, in the server's order
+	Traffic *ServiceTraffic
+}
+
+// HealthSignal is one reason for a service's health, such as two paging
+// monitors alerting.
+type HealthSignal struct {
+	Status    string `json:"status"` // warning or critical
+	Type      string `json:"type"`   // paging_monitor_alert, watchdog_anomaly, active_incident…
+	Count     int    `json:"count"`
+	RootCause string `json:"root_cause"`
+}
+
+// ServiceTraffic is the request rate, error rate, and latency of a service's
+// primary operation.
+type ServiceTraffic struct {
+	RequestsPerSecond float64
+	ErrorPercent      float64
+	LatencyP95        time.Duration
+}
+
+// serviceHealthWindow is the span a card's health and traffic cover.
+const serviceHealthWindow = time.Hour
+
+// LookupServiceHealth fetches the health and traffic of the service named
+// name. It reports a service APM has no data for as ErrNotFound.
+func (c *Client) LookupServiceHealth(ctx context.Context, name string) (ServiceHealth, error) {
+	now := time.Now()
+	query := url.Values{
+		"filter[from]":           {strconv.FormatInt(now.Add(-serviceHealthWindow).Unix(), 10)},
+		"filter[to]":             {strconv.FormatInt(now.Unix(), 10)},
+		"filter[entity.id_tags]": {"service:" + name},
+		"filter[columns]":        {"SERVICE_NAME,REQUESTS_PER_SECOND,ERRORS_PERCENTAGE,LATENCY_P95"},
+		"include":                {"entity.service_health"},
+	}
+	var document struct {
+		Data []struct {
+			Attributes struct {
+				ServiceHealth struct {
+					Status          string         `json:"status"`
+					CriticalSignals []HealthSignal `json:"critical_signals"`
+					WarningSignals  []HealthSignal `json:"warning_signals"`
+				} `json:"service_health"`
+				Stats *struct {
+					RequestsPerSecond float64 `json:"requests_per_second"`
+					ErrorsPercentage  float64 `json:"errors_percentage"`
+					LatencyP95        float64 `json:"latency_p95"` // nanoseconds
+				} `json:"stats"`
+			} `json:"attributes"`
+		} `json:"data"`
+	}
+	if err := c.getJSON(ctx, "/api/unstable/apm/entities", query, &document); err != nil {
+		return ServiceHealth{}, fmt.Errorf("look up health of service %q: %w", name, err)
+	}
+	if len(document.Data) == 0 {
+		return ServiceHealth{}, fmt.Errorf("look up health of service %q: %w", name, ErrNotFound)
+	}
+	attributes := document.Data[0].Attributes
+	health := attributes.ServiceHealth
+	out := ServiceHealth{
+		Status:  health.Status,
+		Signals: append(health.CriticalSignals, health.WarningSignals...),
+	}
+	if stats := attributes.Stats; stats != nil {
+		out.Traffic = &ServiceTraffic{
+			RequestsPerSecond: stats.RequestsPerSecond,
+			ErrorPercent:      stats.ErrorsPercentage,
+			LatencyP95:        time.Duration(stats.LatencyP95),
+		}
+	}
+	return out, nil
+}
+
+// MonitorCount is how many monitors matching a search are in one state.
+type MonitorCount struct {
+	Status string `json:"name"` // OK, Alert, Warn, No Data…
+	Count  int    `json:"count"`
+}
+
+// CountMonitors counts the monitors tagged tag by state, in the server's
+// order.
+func (c *Client) CountMonitors(ctx context.Context, tag string) ([]MonitorCount, error) {
+	// One result per page: only the counts across all matches are read.
+	query := url.Values{"query": {tag}, "per_page": {"1"}}
+	var document struct {
+		Counts struct {
+			Status []MonitorCount `json:"status"`
+		} `json:"counts"`
+	}
+	if err := c.getJSON(ctx, "/api/v1/monitor/search", query, &document); err != nil {
+		return nil, fmt.Errorf("count monitors of %q: %w", tag, err)
+	}
+	return document.Counts.Status, nil
 }
 
 // Team is a Datadog team.

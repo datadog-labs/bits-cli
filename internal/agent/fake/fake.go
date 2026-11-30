@@ -176,6 +176,36 @@ func (*Fake) LookupService(ctx context.Context, name string) (assistant.Service,
 	}, nil
 }
 
+// LookupServiceHealth reports the demo service as alerting, so its card
+// shows every health row offline.
+func (*Fake) LookupServiceHealth(ctx context.Context, name string) (assistant.ServiceHealth, error) {
+	if err := ctx.Err(); err != nil {
+		return assistant.ServiceHealth{}, err
+	}
+	if name != "checkout-api" {
+		return assistant.ServiceHealth{}, fmt.Errorf("look up health of service %q: %w", name, assistant.ErrNotFound)
+	}
+	return assistant.ServiceHealth{
+		Status: "critical",
+		Signals: []assistant.HealthSignal{
+			{Status: "critical", Type: "paging_monitor_alert", Count: 2},
+			{Status: "warning", Type: "open_issue", Count: 3},
+		},
+		Traffic: &assistant.ServiceTraffic{RequestsPerSecond: 42.5, ErrorPercent: 1.8, LatencyP95: 812 * time.Millisecond},
+	}, nil
+}
+
+// CountMonitors counts the demo service's monitors.
+func (*Fake) CountMonitors(ctx context.Context, tag string) ([]assistant.MonitorCount, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if tag != "service:checkout-api" {
+		return nil, nil
+	}
+	return []assistant.MonitorCount{{Status: "Alert", Count: 2}, {Status: "Warn", Count: 1}, {Status: "OK", Count: 11}}, nil
+}
+
 // LookupTeam knows the team owning the demo service.
 func (*Fake) LookupTeam(ctx context.Context, handle string) (assistant.Team, error) {
 	if err := ctx.Err(); err != nil {
