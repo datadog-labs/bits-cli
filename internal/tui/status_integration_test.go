@@ -165,6 +165,25 @@ func TestSubmitStatusIsLocalAndLoadsFreshWorkspace(t *testing.T) {
 	}
 }
 
+// Without local access the status reports that, not a workspace it failed to read.
+func TestStatusWithoutLocalAccess(t *testing.T) {
+	tools, err := agent.NewToolSet()
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := New(agent.New(&localStatusBackend{t: t}, agent.Config{}), Config{Tools: tools})
+	m.Update(tea.WindowSizeMsg{Width: 96, Height: 40})
+	_, command := m.dispatchCommand("status", "")
+	runStatusLoad(t, m, command)
+	view := ansi.Strip(m.View().Content)
+	if !strings.Contains(view, "Local access") || !strings.Contains(view, "off — no local files, commands, instructions, or skills") {
+		t.Errorf("status missing local access off:\n%s", view)
+	}
+	if strings.Contains(view, "Directory") {
+		t.Errorf("status shows workspace rows:\n%s", view)
+	}
+}
+
 func TestStatusExecutesOnFirstEnterWithExactCompletionOpen(t *testing.T) {
 	m := newStatusModel(t)
 	m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})

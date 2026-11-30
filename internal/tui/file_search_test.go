@@ -206,3 +206,17 @@ func TestFileCandidatesEscapeDisplayAndInsertion(t *testing.T) {
 		t.Fatalf("directory candidate = %#v", items[1])
 	}
 }
+
+// Without local access no file matches, and the menu reports no failure:
+// entity search still runs.
+func TestFileSearchWithoutLocalAccessMatchesNoFiles(t *testing.T) {
+	m := New(agent.New(&acceptingBackend{requests: make(chan assistant.SendOptions, 1)}, agent.Config{}), Config{})
+	m.editor.Focus()
+	m.editor.Update(tea.PasteMsg{Content: "@go"})
+	if wait := m.syncFileSearch(); wait != nil {
+		t.Fatal("file search started without a workspace")
+	}
+	if menu := m.editor.MenuView(); strings.Contains(menu, "File search") {
+		t.Fatalf("menu = %q, want no file search status", menu)
+	}
+}

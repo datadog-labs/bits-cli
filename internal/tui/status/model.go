@@ -42,9 +42,11 @@ type Runtime struct {
 	Model               string
 	PermissionsMode     string
 	Turbo               bool
-	Phase               string
-	Connectivity        Connectivity
-	Usage               *assistant.Usage
+	// LocalAccessOff means the session opened no workspace on this machine.
+	LocalAccessOff bool
+	Phase          string
+	Connectivity   Connectivity
+	Usage          *assistant.Usage
 }
 
 // ClosedMsg asks the root TUI to return to chat.
@@ -227,6 +229,9 @@ func (m Model) renderSection(title string, rows []statusRow) string {
 }
 
 func (m Model) workspaceRows() []statusRow {
+	if m.runtime.LocalAccessOff {
+		return []statusRow{{label: "Local access", value: "off — no local files, commands, instructions, or skills"}}
+	}
 	if !m.workspaceReady {
 		return []statusRow{
 			{label: "Directory", value: "collecting…"},
