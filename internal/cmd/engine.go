@@ -87,7 +87,8 @@ func engineConfig(opts ChatOptions, workspace *workspace.Workspace) (agent.Confi
 	config := agent.Config{
 		ConversationID: conversationFromArg(opts.ConversationID), PermissionsMode: opts.PermissionsMode,
 		Model: opts.Model, InferenceMode: opts.InferenceMode,
-		Profile: assistant.Profile(os.Getenv(EnvProfile)),
+		Profile:   assistant.Profile(os.Getenv(EnvProfile)),
+		Reconnect: opts.reconnect,
 	}
 	if workspace != nil {
 		config.ProjectInstructions = env.NewInstructions(workspace.Path())
