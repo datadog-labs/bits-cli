@@ -336,6 +336,14 @@ func (c *Client) newRequest(ctx context.Context, method, path string, body any) 
 	return req, nil
 }
 
+// RefreshesCredentials reports whether credentials the server rejected can
+// be replaced for a later request: an OAuth token is refreshed, API keys are
+// sent again unchanged.
+func (c *Client) RefreshesCredentials() bool {
+	_, ok := c.TokenSource.(accessTokenRejector)
+	return ok
+}
+
 // rejectAccessToken marks the exact bearer generation rejected by the server
 // so a later, independently initiated request refreshes it without replaying
 // the failed operation.

@@ -974,6 +974,28 @@ func TestUnauthorizedSurfacesTokenRejectionPersistenceError(t *testing.T) {
 	}
 }
 
+// Only a token source that takes back a rejected token gets new credentials
+// for a later request; API keys and a fixed token stay the same.
+func TestRefreshesCredentials(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		source AccessTokenSource
+		want   bool
+	}{
+		{name: "API keys"},
+		{name: "fixed token", source: staticAccessToken("token")},
+		{name: "refreshing token", source: &rejectingAccessToken{token: "token"}, want: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			c := testClient(t, nil)
+			c.TokenSource = test.source
+			if got := c.RefreshesCredentials(); got != test.want {
+				t.Fatalf("RefreshesCredentials() = %v, want %v", got, test.want)
+			}
+		})
+	}
+}
+
 func TestRetryAfterDelay(t *testing.T) {
 	if d, ok := retryAfterDelay(http.Header{"Retry-After": {"2"}}); !ok || d != 2*time.Second {
 		t.Errorf("delta-seconds: got %v ok=%v, want 2s true", d, ok)

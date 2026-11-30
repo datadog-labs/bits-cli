@@ -45,6 +45,14 @@ type exchangeEvent struct {
 	title        string // the conversation's newly saved title
 	message      *assistant.Message
 	execute      []ToolCall // a batch, dispatched at once
+	// offered marks the execute batch as seen only after the connection
+	// dropped: its calls never run without an explicit approval.
+	offered bool
+	// lost reports that the response stream broke, so an outage begins
+	// unless one is under way.
+	lost bool
+	// replay replaces the followed turn's blocks with a completed replay's.
+	replay *turnReplay
 	// err fails the turn at once, before run returns: the exchange cannot
 	// continue, so its running calls must stop rather than await transport
 	// cleanup.
@@ -63,6 +71,8 @@ type roundsExchange struct {
 	message any
 	opts    assistant.SendOptions
 	resumed []ToolCall // answered in the first round, instead of sending message
+	// follower follows a round whose response stream broke; nil fails it.
+	follower TaskBackend
 
 	mu       sync.Mutex
 	answered []assistant.ClientToolResponse
@@ -87,6 +97,7 @@ func (x *roundsExchange) run(ctx context.Context, emit func(exchangeEvent) bool)
 			return opts.ConversationID, ctx.Err()
 		}
 	}
+	offered := false
 	for round := 1; round <= maxTurns; round++ {
 		if !emit(exchangeEvent{round: round}) {
 			return opts.ConversationID, ctx.Err()
@@ -99,26 +110,27 @@ func (x *roundsExchange) run(ctx context.Context, emit func(exchangeEvent) bool)
 			}
 			x.mu.Unlock()
 			var err error
-			if calls, err = x.send(ctx, message, &opts, emit); err != nil || len(calls) == 0 {
+			if calls, offered, err = x.send(ctx, message, &opts, emit); err != nil || len(calls) == 0 {
 				return opts.ConversationID, err
 			}
 			// Only the turn's first request carries its context.
 			opts.Context, opts.CustomUserContext = nil, ""
 		}
-		answers, err := x.collect(ctx, calls, emit)
+		answers, err := x.collect(ctx, calls, offered, emit)
 		if err != nil {
 			return opts.ConversationID, err
 		}
-		message, calls = answers, nil
+		message, calls, offered = answers, nil, false
 	}
 	return opts.ConversationID, ErrMaxTurns
 }
 
-// send streams one request and returns the client calls it paused on. A
-// message flagged as an error is shown and fails the round once the stream
-// ends, so its trailing usage and conversation ID still arrive and its calls
-// never run.
-func (x *roundsExchange) send(ctx context.Context, message any, opts *assistant.SendOptions, emit func(exchangeEvent) bool) ([]ToolCall, error) {
+// send streams one request and returns the client calls it paused on, and
+// whether they are only offered. A message flagged as an error is shown and
+// fails the round once the stream ends, so its trailing usage and
+// conversation ID still arrive and its calls never run. A stream that broke
+// after the server accepted the request is followed when it can be.
+func (x *roundsExchange) send(ctx context.Context, message any, opts *assistant.SendOptions, emit func(exchangeEvent) bool) ([]ToolCall, bool, error) {
 	var calls []ToolCall
 	var failure error
 	id, err := x.backend.Send(ctx, message, *opts, func(response assistant.AssistantResponse) error {
@@ -144,17 +156,25 @@ func (x *roundsExchange) send(ctx context.Context, message any, opts *assistant.
 			err = ctx.Err()
 		}
 	}
+	if errors.Is(err, assistant.ErrStreamBroken) && x.follower != nil {
+		if failure != nil {
+			// The turn ended with it; a replay would show it as an answer.
+			return nil, false, failure
+		}
+		// The replay decides which calls the turn waits on.
+		return x.follow(ctx, opts.ConversationID, emit)
+	}
 	if err != nil {
-		return nil, backendError{err}
+		return nil, false, backendError{err}
 	}
 	// The backend answered, so the failure is the turn's, not the backend's.
-	return calls, failure
+	return calls, false, failure
 }
 
 // collect hands out a round's calls and waits until every one is answered,
 // returning the answers in call order.
-func (x *roundsExchange) collect(ctx context.Context, calls []ToolCall, emit func(exchangeEvent) bool) ([]assistant.ClientToolResponse, error) {
-	if !emit(exchangeEvent{execute: calls}) {
+func (x *roundsExchange) collect(ctx context.Context, calls []ToolCall, offered bool, emit func(exchangeEvent) bool) ([]assistant.ClientToolResponse, error) {
+	if !emit(exchangeEvent{execute: calls, offered: offered}) {
 		return nil, ctx.Err()
 	}
 	answers := make([]assistant.ClientToolResponse, len(calls))
