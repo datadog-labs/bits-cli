@@ -295,6 +295,9 @@ func TestSend_RequiresConfiguredResponseHeaderBeforeStreaming(t *testing.T) {
 			if (err != nil) != test.wantError || called == test.wantError {
 				t.Fatalf("error = %v, callback called = %v", err, called)
 			}
+			if test.wantError && !errors.Is(err, ErrStreamRejected) {
+				t.Fatalf("error = %v, want ErrStreamRejected", err)
+			}
 		})
 	}
 }
@@ -315,8 +318,8 @@ func TestSend_RequiredResponseHeaderRejectsRedirect(t *testing.T) {
 		called = true
 		return nil
 	})
-	if err == nil || called {
-		t.Fatalf("redirected guarded stream: error = %v, callback called = %v", err, called)
+	if !errors.Is(err, ErrStreamRejected) || called {
+		t.Fatalf("redirected guarded stream: error = %v, callback called = %v, want ErrStreamRejected", err, called)
 	}
 }
 
@@ -972,6 +975,28 @@ func TestUnauthorizedSurfacesTokenRejectionPersistenceError(t *testing.T) {
 	_, err := c.ExperimentalToolFlags(context.Background())
 	if !errors.Is(err, ErrUnauthorized) || !errors.Is(err, storeErr) {
 		t.Fatalf("error = %v, want unauthorized joined with store error", err)
+	}
+}
+
+// Only a token source that takes back a rejected token gets new credentials
+// for a later request; API keys and a fixed token stay the same.
+func TestRefreshesCredentials(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		source AccessTokenSource
+		want   bool
+	}{
+		{name: "API keys"},
+		{name: "fixed token", source: staticAccessToken("token")},
+		{name: "refreshing token", source: &rejectingAccessToken{token: "token"}, want: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			c := testClient(t, nil)
+			c.TokenSource = test.source
+			if got := c.RefreshesCredentials(); got != test.want {
+				t.Fatalf("RefreshesCredentials() = %v, want %v", got, test.want)
+			}
+		})
 	}
 }
 

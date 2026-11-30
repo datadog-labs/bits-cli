@@ -343,6 +343,14 @@ func (c *Client) newRequest(ctx context.Context, method, path string, body any) 
 	return req, nil
 }
 
+// RefreshesCredentials reports whether credentials the server rejected can
+// be replaced for a later request: an OAuth token is refreshed, API keys are
+// sent again unchanged.
+func (c *Client) RefreshesCredentials() bool {
+	_, ok := c.TokenSource.(accessTokenRejector)
+	return ok
+}
+
 // rejectAccessToken marks the exact bearer generation rejected by the server
 // so a later, independently initiated request refreshes it without replaying
 // the failed operation.
@@ -567,7 +575,7 @@ func (c *Client) openStream(req *http.Request) (*http.Response, error) {
 		// original server's behavior. Keep the original client unchanged.
 		guardedClient := *streamClient
 		guardedClient.CheckRedirect = func(*http.Request, []*http.Request) error {
-			return fmt.Errorf("redirect is not allowed for a stream requiring a response header")
+			return fmt.Errorf("%w: redirect is not allowed for a stream requiring a response header", ErrStreamRejected)
 		}
 		streamClient = &guardedClient
 	}
@@ -580,7 +588,7 @@ func (c *Client) openStream(req *http.Request) (*http.Response, error) {
 	}
 	if c.RequiredStreamHeaderName != "" && resp.Header.Get(c.RequiredStreamHeaderName) != c.RequiredStreamHeaderValue {
 		_ = resp.Body.Close()
-		return nil, fmt.Errorf("assistant response is missing required header %q", c.RequiredStreamHeaderName)
+		return nil, fmt.Errorf("%w: missing required header %q", ErrStreamRejected, c.RequiredStreamHeaderName)
 	}
 	return resp, nil
 }
