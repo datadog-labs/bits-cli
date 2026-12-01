@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -1247,5 +1248,56 @@ func TestCurrentOrganizationID(t *testing.T) {
 				t.Fatalf("organization = %d, error = %v; want %d, error = %v", got, err, test.want, test.wantError)
 			}
 		})
+	}
+}
+
+// newTransport wraps http.DefaultTransport's DialContext rather than replacing
+// it, and treats keepalive tuning as best effort so an unsupported socket
+// option does not discard an established connection.
+func TestNewTransport_PreservesDialerAndKeepsConnWhenKeepaliveFails(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	accepted := make(chan struct{})
+	go func() {
+		defer close(accepted)
+		if srvConn, err := ln.Accept(); err == nil {
+			_ = srvConn.Close()
+		}
+	}()
+	t.Cleanup(func() {
+		_ = ln.Close()
+		<-accepted
+	})
+	raw, err := net.Dial("tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	// Closing the TCPConn makes SetKeepAliveConfig fail on every OS, exercising
+	// the best-effort path without relying on platform-specific syscalls.
+	if err := raw.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+	original := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = original })
+	custom := original.(*http.Transport).Clone()
+	var dialedAddr string
+	custom.DialContext = func(_ context.Context, _, addr string) (net.Conn, error) {
+		dialedAddr = addr
+		return raw, nil
+	}
+	http.DefaultTransport = custom
+
+	tr := newTransport()
+	got, err := tr.DialContext(context.Background(), "tcp", "example.invalid:443")
+	if err != nil {
+		t.Fatalf("DialContext returned error when keepalive config failed: %v", err)
+	}
+	if dialedAddr != "example.invalid:443" {
+		t.Errorf("dialed addr = %q, want %q", dialedAddr, "example.invalid:443")
+	}
+	if got != raw {
+		t.Errorf("DialContext conn = %v, want %v", got, raw)
 	}
 }
