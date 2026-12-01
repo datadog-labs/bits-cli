@@ -83,12 +83,12 @@ bits --permissions skip-permissions
 
 Full access allows actions without asking for approval.
 
-To use only Datadog data, turn local access off. Bits keeps access to Datadog,
+To use only Datadog data, disable local access. Bits keeps access to Datadog,
 but has no file or command tools and reads no project instructions, skills, or
 working-directory context:
 
 ```sh
-bits --local-access off
+bits --disable-local-access
 ```
 
 ## Turbo mode

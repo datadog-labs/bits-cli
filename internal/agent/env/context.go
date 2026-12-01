@@ -42,7 +42,7 @@ type localEnvironment struct {
 // noLocalAccessNote tells the model why it has no local tools and how the
 // user gets them back. A resumed conversation may hold instructions and skill
 // catalogs from a session with local access; nothing else supersedes them.
-const noLocalAccessNote = "No local files or commands. Earlier project instructions and local skills no longer apply. For local work, the user restarts Bits with --local-access on."
+const noLocalAccessNote = "No local files or commands. Earlier project instructions and local skills no longer apply. For local work, the user restarts Bits without --disable-local-access."
 
 type localGit struct {
 	Root   string `xml:"root"`

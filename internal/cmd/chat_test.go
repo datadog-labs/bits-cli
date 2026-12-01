@@ -216,16 +216,16 @@ func TestStartupStoredOAuthEntersChatWithConversation(t *testing.T) {
 func TestPrintResumeHintOnlyForValidConversationID(t *testing.T) {
 	var out bytes.Buffer
 	valid := "3f0d2b1c-9a4e-4f8b-b7c2-1d2e3f4a5b6c"
-	for access, flags := range map[LocalAccess]string{
-		LocalAccessOn:  "",
-		LocalAccessOff: " --local-access off",
+	for disabled, flags := range map[bool]string{
+		false: "",
+		true:  " --disable-local-access",
 	} {
 		out.Reset()
-		if err := printResumeHint(&out, ChatOptions{ConversationID: valid, LocalAccess: access}); err != nil {
+		if err := printResumeHint(&out, ChatOptions{ConversationID: valid, DisableLocalAccess: disabled}); err != nil {
 			t.Fatal(err)
 		}
 		if want := "Resume this conversation with: bits --conversation " + valid + flags + "\n"; out.String() != want {
-			t.Fatalf("%s: hint = %q, want %q", access, out.String(), want)
+			t.Fatalf("disabled=%v: hint = %q, want %q", disabled, out.String(), want)
 		}
 	}
 
@@ -236,7 +236,7 @@ func TestPrintResumeHintOnlyForValidConversationID(t *testing.T) {
 		"not a uuid":      "conversation-1",
 	} {
 		out.Reset()
-		if err := printResumeHint(&out, ChatOptions{ConversationID: id, LocalAccess: LocalAccessOn}); err != nil {
+		if err := printResumeHint(&out, ChatOptions{ConversationID: id}); err != nil {
 			t.Fatal(err)
 		}
 		if out.Len() != 0 {

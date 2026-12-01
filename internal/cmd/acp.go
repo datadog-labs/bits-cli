@@ -48,7 +48,7 @@ func newACPCommand(invoked *bool, stdout, stderr io.Writer) *cobra.Command {
 
 func runACP(ctx context.Context, store auth.CredentialStore, site string, in io.Reader, out, stderr io.Writer) error {
 	log := slog.New(slog.NewTextHandler(stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))
-	opts := ChatOptions{AuthMode: auth.ModeAuto, PermissionsMode: agent.ModeManual, LocalAccess: LocalAccessOn}
+	opts := ChatOptions{AuthMode: auth.ModeAuto, PermissionsMode: agent.ModeManual}
 	backendFor := func(ctx context.Context) (agent.Backend, error) { return newBackend(ctx, opts, store) }
 	if os.Getenv("BITS_FAKE_BACKEND") == "1" {
 		// One fake for every session, so one loads what another prompted.
@@ -106,7 +106,7 @@ func acpError(err error) error {
 // openACPSession builds an editor session's workspace, commands, tools and
 // engine at cwd, as the chat builds them at the working directory.
 func openACPSession(ctx context.Context, b agent.Backend, opts ChatOptions, conversationID, cwd string, ui *tools.UI, log *slog.Logger) (acp.Env, error) {
-	local, err := openLocal(opts.LocalAccess, cwd)
+	local, err := openLocal(opts.DisableLocalAccess, cwd)
 	if err != nil {
 		return acp.Env{}, err
 	}

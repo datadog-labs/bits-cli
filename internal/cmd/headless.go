@@ -27,7 +27,6 @@ func newRunCommand(invoked *bool, stdout io.Writer) *cobra.Command {
 	opts := RunOptions{ChatOptions: ChatOptions{AuthMode: auth.ModeAuto}}
 	var authMode string
 	var permissionsMode string
-	var localAccess string
 	var imagePaths []string
 	var turbo bool
 	command := &cobra.Command{
@@ -77,9 +76,6 @@ func newRunCommand(invoked *bool, stdout io.Writer) *cobra.Command {
 				}
 				opts.Site = site
 			}
-			if opts.LocalAccess, err = parseLocalAccess(localAccess); err != nil {
-				return err
-			}
 			if err := validateLocalAccess(opts.ChatOptions); err != nil {
 				return err
 			}
@@ -104,7 +100,7 @@ func newRunCommand(invoked *bool, stdout io.Writer) *cobra.Command {
 	flags.StringVar(&opts.InferenceMode, "reasoning", "", "reasoning mode: fast or deep (feature flagged by the backend)")
 	flags.BoolVar(&turbo, "turbo", false, "turbo mode: faster responses that cost more; the same as --reasoning fast")
 	flags.StringVar(&permissionsMode, "permissions", string(agent.ModeDeny), "permissions mode for gated actions: deny or skip-permissions")
-	flags.StringVar(&localAccess, "local-access", string(LocalAccessOn), localAccessUsage)
+	flags.BoolVar(&opts.DisableLocalAccess, disableLocalAccessFlag, false, disableLocalAccessUsage)
 	flags.StringVar(&authMode, "auth", string(auth.ModeAuto), "authentication mode: auto or api-key")
 	flags.StringVar(&opts.Site, "site", "", "Datadog API site for api-key authentication")
 	flags.StringVar(&opts.ConversationID, "conversation", "", "resume an existing conversation by ID or Datadog link")
@@ -172,7 +168,7 @@ func parseInferenceMode(raw string) (string, error) {
 // runRunWithStore executes one noninteractive turn. Missing OAuth fails fast
 // with guidance to run bits login.
 func runRunWithStore(ctx context.Context, opts RunOptions, store auth.CredentialStore, out io.Writer) (err error) {
-	local, err := openLocal(opts.LocalAccess, ".")
+	local, err := openLocal(opts.DisableLocalAccess, ".")
 	if err != nil {
 		return err
 	}

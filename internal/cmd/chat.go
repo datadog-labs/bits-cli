@@ -26,7 +26,7 @@ func runChat(parent context.Context, opts ChatOptions, stdout, stderr io.Writer)
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	checker := update.New()
-	local, err := openLocal(opts.LocalAccess, ".")
+	local, err := openLocal(opts.DisableLocalAccess, ".")
 	if err != nil {
 		return err
 	}
@@ -85,8 +85,8 @@ func printResumeHint(w io.Writer, opts ChatOptions) error {
 		return nil
 	}
 	command := "bits --conversation " + opts.ConversationID
-	if opts.LocalAccess == LocalAccessOff {
-		command += " --local-access " + string(opts.LocalAccess)
+	if opts.DisableLocalAccess {
+		command += " --" + disableLocalAccessFlag
 	}
 	_, err := fmt.Fprintf(w, "Resume this conversation with: %s\n", command)
 	return err

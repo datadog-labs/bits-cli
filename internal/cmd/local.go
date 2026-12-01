@@ -11,56 +11,35 @@ import (
 	"github.com/datadog-labs/bits-cli/internal/workspace"
 )
 
-// LocalAccess selects what a session may reach on this machine. It is fixed
-// at startup, unlike the permissions mode, which only decides whether gated
-// calls run, Datadog ones included.
-type LocalAccess string
+// disableLocalAccessFlag makes a session reach only Datadog. It is fixed at
+// startup, unlike the permissions mode, which only decides whether gated calls
+// run, Datadog ones included.
+const disableLocalAccessFlag = "disable-local-access"
 
-const (
-	// LocalAccessOn opens the working directory as the workspace: file and
-	// command tools, project instructions, skills, and environment context.
-	LocalAccessOn LocalAccess = "on"
-	// LocalAccessOff opens nothing on the machine, so the assistant reaches
-	// only Datadog. Images the user attaches are still sent.
-	LocalAccessOff LocalAccess = "off"
-)
+// disableLocalAccessUsage describes the flag, which bits and bits run take.
+const disableLocalAccessUsage = "use only Datadog: no local files, commands, instructions, or skills"
 
-// localAccessUsage describes --local-access, which bits and bits run take.
-const localAccessUsage = "local access: on, or off for Datadog only (no local files, commands, instructions, or skills)"
-
-func parseLocalAccess(raw string) (LocalAccess, error) {
-	access := LocalAccess(raw)
-	switch access {
-	case LocalAccessOn, LocalAccessOff:
-		return access, nil
-	default:
-		return "", fmt.Errorf("invalid local access %q; expected on or off", raw)
-	}
-}
-
-// validateLocalAccess rejects flags that need local access when it is off,
-// rather than silently ignoring them.
+// validateLocalAccess rejects flags that need local access when it is
+// disabled, rather than silently ignoring them.
 func validateLocalAccess(opts ChatOptions) error {
-	if opts.LocalAccess == LocalAccessOff && len(opts.SkillPaths) > 0 {
-		return fmt.Errorf("--skill requires --local-access %s", LocalAccessOn)
+	if opts.DisableLocalAccess && len(opts.SkillPaths) > 0 {
+		return fmt.Errorf("--skill cannot be used with --%s", disableLocalAccessFlag)
 	}
 	return nil
 }
 
-// localResources is what one session uses on this machine. The zero value, for
-// LocalAccessOff, holds nothing: no workspace, commands, or tools.
+// localResources is what one session uses on this machine. The zero value,
+// without local access, holds nothing: no workspace, commands, or tools.
 type localResources struct {
 	workspace *workspace.Workspace
 	commands  *exectool.ExecService
 }
 
-// openLocal opens dir as the workspace when access allows it. The caller
-// closes the result.
-func openLocal(access LocalAccess, dir string) (localResources, error) {
-	switch access {
-	case LocalAccessOff:
+// openLocal opens dir as the workspace unless local access is disabled. The
+// caller closes the result.
+func openLocal(disabled bool, dir string) (localResources, error) {
+	if disabled {
 		return localResources{}, nil
-	case LocalAccessOn:
 	}
 	ws, err := workspace.Open(dir)
 	if err != nil {

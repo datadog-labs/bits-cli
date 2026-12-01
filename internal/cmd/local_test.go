@@ -47,17 +47,18 @@ func TestLocalAccessDecidesWhatTheBackendReceives(t *testing.T) {
 		}
 	}
 	for _, tc := range []struct {
-		access LocalAccess
-		tools  []string
-		local  bool
+		access   string // what the model is told
+		disabled bool
+		tools    []string
+		local    bool
 	}{
-		{LocalAccessOn, []string{spec.ReadFile, spec.ListFiles, spec.GrepFiles, spec.WriteFile, spec.EditFile, spec.ExecCommand, spec.WaitCommand, spec.StopCommand}, true},
-		{LocalAccessOff, nil, false},
+		{"on", false, []string{spec.ReadFile, spec.ListFiles, spec.GrepFiles, spec.WriteFile, spec.EditFile, spec.ExecCommand, spec.WaitCommand, spec.StopCommand}, true},
+		{"off", true, nil, false},
 	} {
-		t.Run(string(tc.access), func(t *testing.T) {
+		t.Run(tc.access, func(t *testing.T) {
 			backend := &recordingBackend{Fake: fake.New()}
-			opts := ChatOptions{PermissionsMode: agent.ModeDeny, LocalAccess: tc.access}
-			local, err := openLocal(tc.access, dir)
+			opts := ChatOptions{PermissionsMode: agent.ModeDeny, DisableLocalAccess: tc.disabled}
+			local, err := openLocal(tc.disabled, dir)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -94,7 +95,7 @@ func TestLocalAccessDecidesWhatTheBackendReceives(t *testing.T) {
 			if !slices.Equal(names, tc.tools) {
 				t.Errorf("client tools = %q, want %q", names, tc.tools)
 			}
-			if want := "<local_access>" + string(tc.access) + "</local_access>"; !strings.Contains(sent.CustomUserContext, want) {
+			if want := "<local_access>" + tc.access + "</local_access>"; !strings.Contains(sent.CustomUserContext, want) {
 				t.Errorf("context lacks %s:\n%s", want, sent.CustomUserContext)
 			}
 			for _, local := range []string{"Use tabs.", "deploy", dir} {
