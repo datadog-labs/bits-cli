@@ -74,10 +74,17 @@ func (d ServiceData) Card() Card {
 		if d.Health.Status != "" {
 			c.Status = &Status{Text: d.Health.Status, Tone: healthTone(d.Health.Status)}
 		}
+		var paging pagingMonitors
 		for _, signal := range d.Health.Signals {
+			if paging.add(signal) {
+				continue
+			}
 			if text, ok := healthSignal(signal); ok {
 				c.Signals = append(c.Signals, Span{Text: text, Tone: healthTone(signal.Status)})
 			}
+		}
+		if span, ok := paging.span(); ok {
+			c.Signals = append(c.Signals, span)
 		}
 		if t := d.Health.Traffic; t != nil {
 			c.Metrics = []Metric{
@@ -123,20 +130,60 @@ func (d ServiceData) Card() Card {
 	return c
 }
 
-// healthSignalNouns names each health signal, singular then plural. The
-// tone tells an alerting monitor from a warning one. Signals whose count is
-// a percentage name what it measures; a database issue names its root cause.
+// pagingMonitors counts the service health monitors that alert and warn.
+// They make one signal: as two, their lines read the same but for their
+// color.
+type pagingMonitors struct{ alerting, warning int }
+
+// add counts s if it is a service health monitor signal.
+func (p *pagingMonitors) add(s assistant.HealthSignal) bool {
+	switch s.Type {
+	case "paging_monitor_alert":
+		p.alerting += s.Count
+	case "paging_monitor_warning":
+		p.warning += s.Count
+	default:
+		return false
+	}
+	return true
+}
+
+// span is the signal, "2 alerting · 7 warning service health monitors",
+// alerting when any alerts, or false when none alerts or warns.
+func (p pagingMonitors) span() (Span, bool) {
+	var states []string
+	if p.alerting > 0 {
+		states = append(states, strconv.Itoa(p.alerting)+" alerting")
+	}
+	if p.warning > 0 {
+		states = append(states, strconv.Itoa(p.warning)+" warning")
+	}
+	if len(states) == 0 {
+		return Span{}, false
+	}
+	noun := "service health monitors"
+	if p.alerting+p.warning == 1 {
+		noun = "service health monitor"
+	}
+	tone := Warn
+	if p.alerting > 0 {
+		tone = Alert
+	}
+	return Span{Text: strings.Join(states, " · ") + " " + noun, Tone: tone}, true
+}
+
+// healthSignalNouns names each health signal, singular then plural. Signals
+// whose count is a percentage name what it measures; a database issue names
+// its root cause.
 var healthSignalNouns = map[string][2]string{
-	"paging_monitor_alert":   {"service health monitor", "service health monitors"},
-	"paging_monitor_warning": {"service health monitor", "service health monitors"},
-	"watchdog_anomaly":       {"APM anomaly", "APM anomalies"},
-	"log_anomaly":            {"Log anomaly", "Log anomalies"},
-	"active_incident":        {"active incident", "active incidents"},
-	"stable_incident":        {"stable incident", "stable incidents"},
-	"faulty_deploy":          {"faulty deploy", "faulty deploys"},
-	"third_party_anomaly":    {"third party anomaly", "third party anomalies"},
-	"open_issue":             {"new issue", "new issues"},
-	"memory_leak":            {"memory leak", "memory leaks"},
+	"watchdog_anomaly":    {"APM anomaly", "APM anomalies"},
+	"log_anomaly":         {"Log anomaly", "Log anomalies"},
+	"active_incident":     {"active incident", "active incidents"},
+	"stable_incident":     {"stable incident", "stable incidents"},
+	"faulty_deploy":       {"faulty deploy", "faulty deploys"},
+	"third_party_anomaly": {"third party anomaly", "third party anomalies"},
+	"open_issue":          {"new issue", "new issues"},
+	"memory_leak":         {"memory leak", "memory leaks"},
 }
 
 var healthSignalPercents = map[string]string{

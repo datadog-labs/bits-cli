@@ -19,7 +19,7 @@ var sty = styles.Default(true).Card
 var checkout = Card{
 	Ref:     Ref{Kind: Service, Key: "checkout-api"},
 	Status:  &Status{Text: "critical", Tone: Alert},
-	Signals: []Span{{Text: "2 service health monitors", Tone: Alert}, {Text: "3 new issues", Tone: Warn}},
+	Signals: []Span{{Text: "2 alerting service health monitors", Tone: Alert}, {Text: "3 new issues", Tone: Warn}},
 	Metrics: []Metric{{"42.5", "req/s"}, {"1.8%", "errors"}, {"812ms", "p95"}},
 	Context: []Span{{Ref: Ref{Kind: Team, Key: "checkout"}}, {Text: "web", Tone: Muted}, {Text: "tier 1", Tone: Muted}},
 	About:   "Checkout, carts, and payments.",
@@ -31,7 +31,7 @@ var buttons = []string{"Copy tag", "Open in browser"}
 
 // roleText names one row of each role of checkout.
 var roleText = map[Role]string{
-	Signals: "! 2 service health monitors",
+	Signals: "! 2 alerting service health monitors",
 	Metrics: "42.5 req/s   1.8% errors   812ms p95",
 	Context: "team:checkout › · web · tier 1",
 	About:   "Checkout, carts, and payments.",
@@ -97,7 +97,7 @@ func TestRenderNarrow(t *testing.T) {
 			t.Errorf("row %q is wider than 24", row)
 		}
 	}
-	for _, want := range []string{"team:checkout › · web\ntier 1\n", "› Why is checkout-api c…\n", "! 2 service health moni…\n"} {
+	for _, want := range []string{"team:checkout › · web\ntier 1\n", "› Why is checkout-api c…\n", "! 2 alerting service he…\n"} {
 		if !strings.Contains(plain, want) {
 			t.Errorf("no %q in:\n%s", want, plain)
 		}

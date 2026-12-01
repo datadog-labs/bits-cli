@@ -18,6 +18,7 @@ func TestServiceCard(t *testing.T) {
 		Status: "critical",
 		Signals: []assistant.HealthSignal{
 			{Status: "critical", Type: "paging_monitor_alert", Count: 2},
+			{Status: "warning", Type: "paging_monitor_warning", Count: 7},
 			{Status: "warning", Type: "open_issue", Count: 1},
 			{Status: "warning", Type: "trace_metric_errors", Count: 12},
 			{Status: "warning", Type: "brand_new_signal", Count: 3},
@@ -41,7 +42,7 @@ func TestServiceCard(t *testing.T) {
 			name:    "critical",
 			data:    ServiceData{Service: catalog, Health: critical, Monitors: monitors},
 			status:  &Status{"critical", Alert},
-			signals: []Span{{Text: "2 service health monitors", Tone: Alert}, {Text: "3 monitors alerting", Tone: Alert}, {Text: "1 new issue", Tone: Warn}, {Text: "12% of requests erroring", Tone: Warn}, {Text: "3 brand new signal", Tone: Warn}, {Text: "2 query regressions", Tone: Warn}, {Text: "1 monitor warning", Tone: Warn}},
+			signals: []Span{{Text: "2 alerting · 7 warning service health monitors", Tone: Alert}, {Text: "3 monitors alerting", Tone: Alert}, {Text: "1 new issue", Tone: Warn}, {Text: "12% of requests erroring", Tone: Warn}, {Text: "3 brand new signal", Tone: Warn}, {Text: "2 query regressions", Tone: Warn}, {Text: "1 monitor warning", Tone: Warn}},
 			metrics: []Metric{{"1234", "req/s"}, {"<0.01%", "errors"}, {"812ms", "p95"}},
 			context: []Span{{Ref: Ref{Kind: Team, Key: "checkout"}}, {Text: "web", Tone: Muted}, {Text: "tier 1", Tone: Muted}, {Text: "go", Tone: Muted}, {Text: "#checkout", Tone: Muted}},
 			prompts: []string{"Why is checkout-api critical?", "What changed in checkout-api in the last hour?"},
@@ -70,6 +71,15 @@ func TestServiceCard(t *testing.T) {
 			data:    ServiceData{Service: assistant.Service{Name: "cart"}, Health: assistant.ServiceHealth{Traffic: &assistant.ServiceTraffic{RequestsPerSecond: 0.00001, LatencyP95: 250 * time.Microsecond}}},
 			metrics: []Metric{{"<0.01", "req/s"}, {"0%", "errors"}, {"250µs", "p95"}},
 			prompts: []string{"What changed in cart in the last hour?", "Who owns cart?"},
+		},
+		{
+			name: "a warning service health monitor",
+			data: ServiceData{Service: assistant.Service{Name: "cart"}, Health: assistant.ServiceHealth{Status: "warning", Signals: []assistant.HealthSignal{
+				{Status: "warning", Type: "paging_monitor_warning", Count: 1},
+			}}},
+			status:  &Status{"warning", Warn},
+			signals: []Span{{Text: "1 warning service health monitor", Tone: Warn}},
+			prompts: []string{"Why is cart warning?", "What changed in cart in the last hour?", "Who owns cart?"},
 		},
 		{
 			name:    "unknown status",

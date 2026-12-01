@@ -189,6 +189,7 @@ func (*Fake) LookupServiceHealth(ctx context.Context, name string) (assistant.Se
 		Status: "critical",
 		Signals: []assistant.HealthSignal{
 			{Status: "critical", Type: "paging_monitor_alert", Count: 2},
+			{Status: "warning", Type: "paging_monitor_warning", Count: 1},
 			{Status: "warning", Type: "open_issue", Count: 3},
 		},
 		Traffic: &assistant.ServiceTraffic{RequestsPerSecond: 42.5, ErrorPercent: 1.8, LatencyP95: 812 * time.Millisecond},
