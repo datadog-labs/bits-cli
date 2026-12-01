@@ -224,6 +224,119 @@ func TestReconnectKeepsErrorFromInterruptedReplay(t *testing.T) {
 	}
 }
 
+// With Reconnect enabled on a multi-agent backend, regular-API fallback turns
+// follow a broken stream through /subscribe while duplex turns still fail
+// without reconnecting.
+func TestMultiAgentReconnectAppliesOnlyToFallbackTurns(t *testing.T) {
+	const convID = "0b6f1a52-2f2c-4c43-9a3e-1d2b3c4d5e6f"
+	line := func(msg string) string {
+		return `{"data":{"type":"assistant-response","attributes":{"conversation_id":"` + convID + `","structured_message":` + msg + `}}}` + "\n\n"
+	}
+	userMsg := `{"role":"user","message_id":"u1","content":{"type":"markdown_fragment","content":"hi"}}`
+	partialMsg := `{"role":"assistant","message_id":"m1","content":{"type":"markdown_fragment","content":"First part. "}}`
+	finalMsg := `{"role":"assistant","message_id":"m2","content":{"type":"markdown_fragment","content":"First part. Second part."}}`
+	replayDone := `{"role":"assistant","message_id":"replay_complete","content":{"type":"replay_complete","replay_kind":"full"}}`
+
+	hijackClose := func(w http.ResponseWriter) {
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		conn, _, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			t.Errorf("hijack: %v", err)
+			return
+		}
+		if err := conn.Close(); err != nil {
+			t.Errorf("close: %v", err)
+		}
+	}
+
+	for _, test := range []struct {
+		name      string
+		config    Config
+		wantKind  EventKind
+		wantSubs  int32
+		wantReply string
+	}{
+		{
+			name:      "regular API fallback reconnects",
+			config:    Config{Reconnect: true, InferenceMode: "deep"},
+			wantKind:  EventDone,
+			wantSubs:  1,
+			wantReply: "First part. Second part.",
+		},
+		{
+			name:     "duplex stream does not reconnect",
+			config:   Config{Reconnect: true},
+			wantKind: EventError,
+			wantSubs: 0,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var subscriptions atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/subscribe"):
+					subscriptions.Add(1)
+					w.Header().Set("Content-Type", "text/event-stream")
+					for _, m := range []string{userMsg, finalMsg, replayDone} {
+						if _, err := fmt.Fprint(w, line(m)); err != nil {
+							t.Errorf("write subscribe: %v", err)
+							return
+						}
+					}
+				case strings.HasSuffix(r.URL.Path, "/cancel"):
+					w.WriteHeader(http.StatusOK)
+				case strings.Contains(r.URL.Path, "/multi-agent/"):
+					w.Header().Set("Content-Type", "text/event-stream")
+					w.Header().Set("X-Assistant-Conversation-ID", convID)
+					w.Header().Set("X-Assistant-Multi-Agent-Run-ID", "run-1")
+					w.Header().Set("X-Assistant-Multi-Agent-Root-Agent-ID", "root-1")
+					if _, err := fmt.Fprint(w, `data: {"conversation_id":"`+convID+`","run_id":"run-1","agent_id":"root-1","sequence":1,"type":"text_delta","event":{"delta":"First part. "}}`+"\n\n"); err != nil {
+						t.Errorf("write duplex: %v", err)
+						return
+					}
+					hijackClose(w)
+				default:
+					w.Header().Set("Content-Type", "text/event-stream")
+					if _, err := fmt.Fprint(w, line(partialMsg)); err != nil {
+						t.Errorf("write send: %v", err)
+						return
+					}
+					hijackClose(w)
+				}
+			}))
+			defer server.Close()
+
+			client := assistant.NewMultiAgentClient(&assistant.Client{BaseURL: server.URL, HTTPClient: server.Client()})
+			e := New(client, test.config)
+			defer e.Close()
+
+			events := drain(t, e, TurnInput{Message: "hi"})
+			end := events[len(events)-1]
+			if end.Kind != test.wantKind || subscriptions.Load() != test.wantSubs {
+				t.Fatalf("terminal event = %+v after %d subscriptions, want %v after %d", end, subscriptions.Load(), test.wantKind, test.wantSubs)
+			}
+			if test.wantKind == EventDone {
+				var answers []string
+				for _, b := range e.State().Blocks {
+					if b.Role == assistant.RoleAssistant && b.Markdown != nil {
+						answers = append(answers, b.Markdown.Content)
+					}
+				}
+				if want := []string{test.wantReply}; fmt.Sprint(answers) != fmt.Sprint(want) {
+					t.Fatalf("answers = %q, want %q", answers, want)
+				}
+				if c := e.State().Connection; c.Lost.IsZero() || c.Restored.IsZero() {
+					t.Fatalf("connection = %+v, want Lost and Restored recorded", c)
+				}
+			} else if c := e.State().Connection; c != (Connection{}) {
+				t.Fatalf("connection = %+v, want zero on non-reconnecting duplex stream", c)
+			}
+		})
+	}
+}
+
 // A replay that renames the turn's blocks keeps a background task's update
 // after the block it followed, not after every later turn.
 func TestReplayKeepsTaskPlaces(t *testing.T) {

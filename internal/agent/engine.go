@@ -427,7 +427,7 @@ func New(b Backend, config Config) *Engine {
 		closing:       make(chan struct{}),
 		stopped:       make(chan struct{}),
 	}
-	if follower, ok := b.(TaskBackend); ok && config.Reconnect && !multiAgent {
+	if follower, ok := b.(TaskBackend); ok && config.Reconnect {
 		engine.follower = follower
 	}
 	engine.life, engine.endLife = context.WithCancel(context.Background())
