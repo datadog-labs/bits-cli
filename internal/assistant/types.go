@@ -48,9 +48,10 @@ type SendOptions struct {
 	InferenceMode string
 	// Referrer is the Datadog page URL the user was on, used for context.
 	Referrer string
-	// ClientTools are client-side tools the caller can execute. Required to
-	// participate in the client-tool / approval flow. They must be resent on
-	// every request in the conversation, including tool-result follow-ups.
+	// ClientTools are client-side tools the caller can execute. The server
+	// asks approval for its own tools, through approval_request, whether or
+	// not any are sent. They must be resent on every request in the
+	// conversation, including tool-result follow-ups.
 	ClientTools []ClientTool
 	// SkillOverrides flip per-skill default-enabled state for the request.
 	// Must be resent on every turn.
