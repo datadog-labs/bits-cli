@@ -442,6 +442,7 @@ func TestRenderLocalEnvironment(t *testing.T) {
 		shell += "\n  <shell_version>" + version + "</shell_version>"
 	}
 	want := `<local_environment>
+  <local_access>on</local_access>
   <cwd>` + dir + `</cwd>
   <git>
     <root>` + filepath.ToSlash(dir) + `</root>
@@ -455,6 +456,15 @@ func TestRenderLocalEnvironment(t *testing.T) {
 	const origin = "https://acme.ap1.datadoghq.com"
 	want = strings.Replace(want, "</platform>", "</platform>\n  <datadog_app_url>"+origin+"</datadog_app_url>", 1)
 	if got := renderLocalEnvironment(context.Background(), ws, origin); got != want {
+		t.Fatalf("rendered:\n%s\nwant:\n%s", got, want)
+	}
+	// Without local access, only what is not local remains.
+	want = `<local_environment>
+  <local_access>off</local_access>
+  <datadog_app_url>` + origin + `</datadog_app_url>
+  <note>` + noLocalAccessNote + `</note>
+</local_environment>`
+	if got := renderLocalEnvironment(context.Background(), nil, origin); got != want {
 		t.Fatalf("rendered:\n%s\nwant:\n%s", got, want)
 	}
 }

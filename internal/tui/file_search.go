@@ -31,7 +31,8 @@ func (m *Model) syncFileSearch() tea.Cmd {
 	if m.workspace == nil {
 		if query != m.fileSearchQuery {
 			m.fileSearchQuery = query
-			m.editor.SetFileResults(query, editor.FileError, nil)
+			// Without local access no file matches; entities still do.
+			m.editor.SetFileResults(query, editor.FileReady, nil)
 		}
 		return nil
 	}
