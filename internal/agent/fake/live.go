@@ -58,13 +58,16 @@ func (f *Fake) runRound(c *conversation, out *emitter, opts assistant.SendOption
 	// content ids stay the same with or without markers.
 	f.mu.Lock()
 	id := "turn-" + strconv.Itoa(len(c.messages))
-	c.live = &liveRound{start: len(c.messages), marker: turnStatus(id+"-started", "started"), cancel: out.cancel}
-	c.broadcastLocked(c.live.marker)
+	round := &liveRound{start: len(c.messages), marker: turnStatus(id+"-started", "started"), cancel: out.cancel}
+	c.live = round
+	c.broadcastLocked(round.marker)
 	f.mu.Unlock()
 	defer func() {
 		f.mu.Lock()
 		defer f.mu.Unlock()
-		c.live = nil
+		if c.live == round {
+			c.live = nil
+		}
 		c.broadcastLocked(turnStatus(id+"-ended", "ended"))
 	}()
 	return f.runScript(c, out, opts, turn)

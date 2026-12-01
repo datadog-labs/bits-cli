@@ -157,3 +157,42 @@ func TestStopAfterDropStopsTheTurn(t *testing.T) {
 		})
 	}
 }
+
+// When an older dropped round finishes after a newer round has started on the
+// same conversation, the older round still emits its ended marker without
+// clearing the newer round as the live round.
+func TestOlderDroppedRoundDoesNotClearNewerLiveRound(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := &Fake{Delay: time.Second}
+		id, err := f.Send(context.Background(), `say("old "); drop(); sleep("2s"); say("tail")`, assistant.SendOptions{},
+			func(assistant.AssistantResponse) error { return nil })
+		if !errors.Is(err, assistant.ErrStreamBroken) {
+			t.Fatalf("first Send = %v, want a broken stream", err)
+		}
+		if _, err := f.Send(context.Background(), `say("new "); drop(); sleep("10s"); say("never recorded")`, assistant.SendOptions{ConversationID: id},
+			func(assistant.AssistantResponse) error { return nil }); !errors.Is(err, assistant.ErrStreamBroken) {
+			t.Fatalf("second Send = %v, want a broken stream", err)
+		}
+
+		// Wait for the older round to finish and broadcast its ended marker.
+		if _, err := subscribe(f, id, assistant.SubscribeOptions{}); !errors.Is(err, errSeenEnd) {
+			t.Fatalf("subscribe = %v, want the older round to emit ended", err)
+		}
+
+		// The newer round is still live, so snapshots still include its started marker.
+		snapshot, err := subscribe(f, id, assistant.SubscribeOptions{CloseAfterReplay: true})
+		if err != nil || !slices.Contains(snapshot, "started") {
+			t.Fatalf("snapshot while newer round runs = %q (%v), want started marker", snapshot, err)
+		}
+
+		// Stop must still cancel the newer round so its later output is never recorded.
+		if err := f.Stop(context.Background(), id); err != nil {
+			t.Fatalf("Stop = %v", err)
+		}
+		synctest.Wait()
+		snapshot, err = subscribe(f, id, assistant.SubscribeOptions{CloseAfterReplay: true})
+		if err != nil || slices.Contains(snapshot, "started") || slices.ContainsFunc(snapshot, func(s string) bool { return strings.Contains(s, "never") }) {
+			t.Fatalf("snapshot after Stop = %q (%v), want the newer round stopped before later output", snapshot, err)
+		}
+	})
+}
