@@ -79,6 +79,10 @@ func (m *Model) updateFollowUps(msg tea.Msg) (tea.Cmd, bool) {
 	return cmd, used
 }
 
+// PressableAt reports whether a click at p picks a suggestion or dismisses
+// them.
+func (f *followUps) PressableAt(p image.Point) bool { return p.In(f.rows) || p.In(f.dismiss) }
+
 // sync adopts the latest suggestions in blocks.
 func (f *followUps) sync(blocks []agent.Block) {
 	if block, prompts := f.latest(blocks); block != f.block {

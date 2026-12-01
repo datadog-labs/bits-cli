@@ -247,6 +247,12 @@ func (c *entityCard) Update(msg tea.Msg) (tea.Cmd, bool) {
 	return nil, used
 }
 
+// PressableAt reports whether a click at p presses a control or closes the
+// card.
+func (c *entityCard) PressableAt(p image.Point) bool {
+	return c.drawn && (p.In(c.dismiss) || c.controls.Covers(p))
+}
+
 // Layout draws the card in a panel, without the frame where the panel does
 // not fit, or as its title alone where nothing else does. It is always
 // answerable: the card never hides the chat.

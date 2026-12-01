@@ -398,3 +398,24 @@ func TestEntityCardKeepsTheTranscriptFollowing(t *testing.T) {
 		t.Fatal("the card stopped the transcript following its tail")
 	}
 }
+
+// The pointer turns to a hand over what a click on the card presses.
+func TestEntityCardPointerShape(t *testing.T) {
+	m := newFollowUpsModel(t, entitiesScript)
+	m.Update(tea.WindowSizeMsg{Width: 80, Height: 60})
+	openService(t, m)
+	for _, tc := range []struct {
+		label string
+		hand  bool
+	}{
+		{"Runbook ↗", true}, // a placed control
+		{"Takes orders and charges cards.", false},
+		{"ESC x", true},
+	} {
+		p := labelAt(t, m, tc.label)
+		m.Update(tea.MouseMotionMsg{X: p.X, Y: p.Y})
+		if m.pointerIsHand != tc.hand {
+			t.Errorf("over %q: hand %v, want %v", tc.label, m.pointerIsHand, tc.hand)
+		}
+	}
+}

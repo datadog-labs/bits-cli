@@ -5,6 +5,7 @@ package tui
 import (
 	"context"
 	"errors"
+	"image"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
@@ -206,6 +207,9 @@ type Model struct {
 	// pointerIsHand is the OS pointer shape last written to the terminal, so
 	// reconcilePointerShape only emits an OSC 22 sequence on a real change.
 	pointerIsHand bool
+	// promptPointer is where the pointer rests on the shown prompt, nil while
+	// it is elsewhere.
+	promptPointer *image.Point
 	terminal      terminalStatus
 
 	// chatMouseMode is the chat surface's mouse tracking, resolved once from

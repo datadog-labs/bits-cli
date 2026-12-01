@@ -104,6 +104,11 @@ func newApprovalPrompt(block agent.Block) *approvalPrompt {
 // in sight while they decide.
 func (a *approvalPrompt) Placement() components.Placement { return components.Docked }
 
+// PressableAt reports whether a click at p lands on a choice or "ESC x".
+func (a *approvalPrompt) PressableAt(p image.Point) bool {
+	return p.In(a.dismiss) || a.choices.Covers(p)
+}
+
 func (a *approvalPrompt) SetStyles(theme styles.Theme) {
 	a.theme, a.chat = theme, chat.StylesFor(theme)
 	a.panel.SetStyles(theme.Approval.Panel)

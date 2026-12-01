@@ -57,6 +57,11 @@ func (r *ButtonRow[K]) Place(buttons []PlacedButton[K], focused bool) {
 
 func (r *ButtonRow[K]) isSelected(b PlacedButton[K]) bool { return b.Key == r.Selected }
 
+// Covers reports whether p falls on a placed button.
+func (r *ButtonRow[K]) Covers(p image.Point) bool {
+	return slices.ContainsFunc(r.placed, func(b PlacedButton[K]) bool { return p.In(b.At) })
+}
+
 // Update applies a key or a click and reports whether it pressed the
 // selected button and whether the row used it.
 func (r *ButtonRow[K]) Update(msg tea.Msg) (pressed, used bool) {

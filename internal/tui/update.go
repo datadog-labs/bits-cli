@@ -142,7 +142,13 @@ func (m *Model) reconcileFocus() tea.Cmd {
 	return nil
 }
 
-// reconcilePointerShape shows a hand over a clickable accordion row or link via OSC 22
+// pressableAt is a prompt that knows which of its cells press.
+type pressableAt interface {
+	PressableAt(p image.Point) bool
+}
+
+// reconcilePointerShape shows a hand over a clickable accordion row, link, or
+// prompt control via OSC 22
 // (kitty implements it fully; xterm and foot carry an older, simpler version;
 // other terminals ignore it). It must go through tea.Raw rather than
 // View.Content: Bubble Tea's renderer parses Content into a cell buffer that
@@ -158,6 +164,9 @@ func (m *Model) reconcilePointerShape() tea.Cmd {
 	hand := false
 	if m.mode == ModeChat && !m.widgets.closed && !m.frame.tooSmall && m.focus() != focusExitCard {
 		hand = m.list.Hovered() || m.follow.hover || m.editor.QueueHovered() || (m.focus() == focusEditor && m.editor.ChipHovered())
+		if p, ok := m.prompt().(pressableAt); ok && m.promptPointer != nil && p.PressableAt(*m.promptPointer) {
+			hand = true
+		}
 		if !hand && !m.frame.replaced && !m.editor.MenuOpen() {
 			if hit, ok := m.list.HoveredLink(); ok && m.clickableLink(hit) {
 				hand = true
@@ -687,6 +696,10 @@ func (m *Model) handleMouse(msg tea.MouseMsg) tea.Cmd {
 			m.editor.SetPointer(at.X, at.Y)
 		} else {
 			m.editor.SetPointer(-1, -1)
+		}
+		m.promptPointer = nil
+		if over == regionPrompt {
+			m.promptPointer = &at
 		}
 		if over == regionQueue {
 			m.editor.SetQueuePointer(at.X, at.Y)
