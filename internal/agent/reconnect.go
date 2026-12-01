@@ -95,6 +95,15 @@ func (x *roundsExchange) follow(ctx context.Context, conversation string, emit f
 			}
 			return nil
 		})
+		if !live {
+			turn = currentTurn(turn)
+			for _, msg := range turn {
+				failure = cmp.Or(failure, msg.Err())
+			}
+			if failure != nil && ctx.Err() == nil && !emit(exchangeEvent{replay: &turnReplay{messages: turn}}) {
+				return nil, false, ctx.Err()
+			}
+		}
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, false, ctxErr
 		}

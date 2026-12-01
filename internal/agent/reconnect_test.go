@@ -131,6 +131,99 @@ func TestReconnectStopsWhenStreamRejected(t *testing.T) {
 	}
 }
 
+// An interrupted replay that already delivered a current-turn is_error message
+// before disconnecting must fail the turn rather than retrying into persisted
+// history where is_error has been stripped.
+func TestReconnectKeepsErrorFromInterruptedReplay(t *testing.T) {
+	const convID = "0b6f1a52-2f2c-4c43-9a3e-1d2b3c4d5e6f"
+	line := func(msg string) string {
+		return `{"data":{"type":"assistant-response","attributes":{"conversation_id":"` + convID + `","structured_message":` + msg + `}}}` + "\n\n"
+	}
+	userMsg := `{"role":"user","message_id":"u1","content":{"type":"markdown_fragment","content":"hi"}}`
+	startedMsg := `{"role":"assistant","message_id":"turn-0-started","content":{"type":"turn_status","status":"started"}}`
+	partialMsg := `{"role":"assistant","message_id":"answer","content":{"type":"markdown_fragment","content":"Working. "}}`
+	errorMsg := `{"role":"assistant","message_id":"answer","is_error":true,"content":{"type":"markdown_fragment","content":"Rate limit exceeded."}}`
+	strippedMsg := `{"role":"assistant","message_id":"answer","content":{"type":"markdown_fragment","content":"Rate limit exceeded."}}`
+	replayDone := `{"role":"assistant","message_id":"replay_complete","content":{"type":"replay_complete","replay_kind":"full"}}`
+
+	hijackClose := func(w http.ResponseWriter) {
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		conn, _, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			t.Errorf("hijack: %v", err)
+			return
+		}
+		if err := conn.Close(); err != nil {
+			t.Errorf("close: %v", err)
+		}
+	}
+
+	var subscriptions atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		if r.Method == http.MethodPost {
+			if _, err := fmt.Fprint(w, line(partialMsg)); err != nil {
+				t.Errorf("write send: %v", err)
+				return
+			}
+			hijackClose(w)
+			return
+		}
+		attempt := subscriptions.Add(1)
+		if attempt == 1 {
+			// Deliver the current turn's error during replay, then disconnect
+			// before replay_complete.
+			for _, m := range []string{userMsg, startedMsg, partialMsg, errorMsg} {
+				if _, err := fmt.Fprint(w, line(m)); err != nil {
+					t.Errorf("write interrupted replay: %v", err)
+					return
+				}
+			}
+			hijackClose(w)
+			return
+		}
+		// A retry sees persisted history where is_error was stripped and the
+		// turn is no longer running.
+		for _, m := range []string{userMsg, partialMsg, strippedMsg, replayDone} {
+			if _, err := fmt.Fprint(w, line(m)); err != nil {
+				t.Errorf("write retry replay: %v", err)
+				return
+			}
+		}
+	}))
+	defer server.Close()
+
+	client := &assistant.Client{BaseURL: server.URL, HTTPClient: server.Client()}
+	e := New(client, Config{Reconnect: true})
+	defer e.Close()
+
+	events := drain(t, e, TurnInput{Message: "hi"})
+	end := events[len(events)-1]
+	turnErr, ok := errors.AsType[*assistant.TurnError](end.Err)
+	if end.Kind != EventError || end.BackendFailure || !ok || turnErr.Text != "Rate limit exceeded." {
+		t.Fatalf("terminal event = %+v, want TurnError(%q)", end, "Rate limit exceeded.")
+	}
+	if subscriptions.Load() != 1 {
+		t.Fatalf("subscriptions = %d, want 1", subscriptions.Load())
+	}
+	var answers, errBlocks []string
+	for _, b := range e.State().Blocks {
+		if b.Role != assistant.RoleAssistant || b.Markdown == nil {
+			continue
+		}
+		if b.Error {
+			errBlocks = append(errBlocks, b.Markdown.Content)
+		} else {
+			answers = append(answers, b.Markdown.Content)
+		}
+	}
+	if wantAns, wantErr := []string{"Working. "}, []string{"Rate limit exceeded."}; fmt.Sprint(answers) != fmt.Sprint(wantAns) || fmt.Sprint(errBlocks) != fmt.Sprint(wantErr) {
+		t.Fatalf("answers = %q, error blocks = %q; want %q and %q", answers, errBlocks, wantAns, wantErr)
+	}
+}
+
 // A replay that renames the turn's blocks keeps a background task's update
 // after the block it followed, not after every later turn.
 func TestReplayKeepsTaskPlaces(t *testing.T) {
