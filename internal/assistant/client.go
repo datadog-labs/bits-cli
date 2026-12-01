@@ -159,17 +159,17 @@ func newTransport() *http.Transport {
 	// A stream can be silent for minutes while the assistant works, so a
 	// dropped network would otherwise go unnoticed until a read deadline.
 	// TCP keepalives and HTTP/2 pings detect a dead link in about 30s.
-	dial := tr.DialContext
-	tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
-		conn, err := dial(ctx, network, addr)
-		if tcp, ok := conn.(*net.TCPConn); ok && err == nil {
-			keepalive := net.KeepAliveConfig{Enable: true, Idle: 15 * time.Second, Interval: 5 * time.Second, Count: 3}
-			if err := tcp.SetKeepAliveConfig(keepalive); err != nil {
-				return nil, errors.Join(err, conn.Close())
-			}
-		}
-		return conn, err
-	}
+	// net.Dialer applies KeepAliveConfig best-effort, so unsupported socket
+	// options keep the established connection instead of failing the dial.
+	tr.DialContext = (&net.Dialer{
+		Timeout: 30 * time.Second,
+		KeepAliveConfig: net.KeepAliveConfig{
+			Enable:   true,
+			Idle:     15 * time.Second,
+			Interval: 5 * time.Second,
+			Count:    3,
+		},
+	}).DialContext
 	tr.HTTP2 = &http.HTTP2Config{SendPingTimeout: 15 * time.Second, PingTimeout: 10 * time.Second}
 	return tr
 }
