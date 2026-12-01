@@ -83,11 +83,11 @@ func (c approvalChoice) chip(style lipgloss.Style, compact bool) string {
 // prompt keeps tab, esc and paging, and tab picks a choice.
 type approvalPrompt struct {
 	block    agent.Block
-	choices  components.ButtonRow   // selects among approvalChoices
-	dismiss  image.Rectangle        // where the last Layout showed "ESC x", if it did
-	window   components.Window      // the body rows the last layout showed
-	decision agent.ApprovalDecision // "" until the user decides
-	grant    approvalGrant          // the permissions change made with the decision
+	choices  components.ButtonRow[int] // selects among approvalChoices
+	dismiss  image.Rectangle           // where the last Layout showed "ESC x", if it did
+	window   components.Window         // the body rows the last layout showed
+	decision agent.ApprovalDecision    // "" until the user decides
+	grant    approvalGrant             // the permissions change made with the decision
 	panel    components.Panel
 
 	theme styles.Theme
@@ -236,7 +236,7 @@ func (a *approvalPrompt) Layout(slot components.Slot) (string, bool) {
 	// committed only for the form that showed; the one-line fallback shows
 	// none.
 	body := layout.Body.Add(offset)
-	var placed []components.PlacedButton
+	var placed []components.PlacedButton[int]
 	if body.Dx() > 0 {
 		row := a.fitChoices(body.Dx())
 		a.choices.Selected = row.selected
@@ -245,7 +245,7 @@ func (a *approvalPrompt) Layout(slot components.Slot) (string, bool) {
 		origin := image.Pt(body.Min.X, body.Max.Y-2)
 		_, rects := components.JoinButtons(a.choiceChips(row, focused))
 		for n, rect := range rects {
-			placed = append(placed, components.PlacedButton{Index: row.visible[n], At: rect.Add(origin).Intersect(body)})
+			placed = append(placed, components.PlacedButton[int]{Key: row.visible[n], At: rect.Add(origin).Intersect(body)})
 		}
 	}
 	a.choices.Place(placed, focused)

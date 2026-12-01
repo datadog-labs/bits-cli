@@ -100,7 +100,7 @@ func TestExitCardRendersCopy(t *testing.T) {
 func TestExitCardHighlightFollowsSelection(t *testing.T) {
 	m := newExitCardModel(t, 120, 40)
 	openCard(m)
-	m.exitCard.buttons.Selected = int(exitKeepWorking)
+	m.exitCard.buttons.Selected = exitKeepWorking
 	m.relayout()
 	buf := drawnView(t, m)
 	fill := hexOf(m.styles.ExitCard.Selected.GetBackground())
@@ -314,7 +314,7 @@ func TestExitCardTabThenEnterKeepsWorking(t *testing.T) {
 	m := newExitCardModel(t, 120, 40)
 	openCard(m)
 	m.Update(exitCardKey("", tea.KeyTab))
-	if exitChoice(m.exitCard.buttons.Selected) != exitKeepWorking {
+	if m.exitCard.buttons.Selected != exitKeepWorking {
 		t.Fatalf("selected = %v after tab, want Keep working", m.exitCard.buttons.Selected)
 	}
 	_, cmd := m.Update(exitCardKey("", tea.KeyEnter))
@@ -336,11 +336,11 @@ func TestExitCardArrowsAndShiftTabMoveHighlight(t *testing.T) {
 			m := newExitCardModel(t, 120, 40)
 			openCard(m)
 			m.Update(tc.key)
-			if exitChoice(m.exitCard.buttons.Selected) != exitKeepWorking {
+			if m.exitCard.buttons.Selected != exitKeepWorking {
 				t.Fatalf("selected = %v, want Keep working", m.exitCard.buttons.Selected)
 			}
 			m.Update(tc.key)
-			if exitChoice(m.exitCard.buttons.Selected) != exitQuit {
+			if m.exitCard.buttons.Selected != exitQuit {
 				t.Fatalf("selected = %v, want Quit after a second press", m.exitCard.buttons.Selected)
 			}
 		})
@@ -371,7 +371,7 @@ func TestExitCardSpaceTypesButTabToggles(t *testing.T) {
 
 	openCard(m)
 	m.Update(exitCardKey("", tea.KeyTab))
-	if !m.exitCard.open || exitChoice(m.exitCard.buttons.Selected) != exitKeepWorking || m.editor.Value() != "a " {
+	if !m.exitCard.open || m.exitCard.buttons.Selected != exitKeepWorking || m.editor.Value() != "a " {
 		t.Fatalf("tab: open %v, selected %v, editor %q", m.exitCard.open, m.exitCard.buttons.Selected, m.editor.Value())
 	}
 }
@@ -463,7 +463,7 @@ func TestExitCardClicks(t *testing.T) {
 	// A first click on Keep working selects it; the next one presses it.
 	m = open()
 	keep := labelAt(t, m, "Keep working")
-	if _, cmd := m.Update(clickAt(keep)); !m.exitCard.open || quitsIn(cmd) || exitChoice(m.exitCard.buttons.Selected) != exitKeepWorking {
+	if _, cmd := m.Update(clickAt(keep)); !m.exitCard.open || quitsIn(cmd) || m.exitCard.buttons.Selected != exitKeepWorking {
 		t.Fatalf("first click on Keep working: open %v, quit %v, selected %v", m.exitCard.open, quitsIn(cmd), m.exitCard.buttons.Selected)
 	}
 	if _, cmd := m.Update(clickAt(keep)); m.exitCard.open || quitsIn(cmd) {
