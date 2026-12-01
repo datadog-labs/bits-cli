@@ -289,12 +289,14 @@ func (c *entityCard) draw(slot components.Slot) (string, []components.PlacedButt
 		o.Selected = &selected
 	}
 	sty := c.theme.Card
-	title := cards.Title(card, sty)
+	const dismiss = "ESC x"
+	bodyWidth, _ := c.panel.BodySize(slot.Width, slot.Height, false)
 	buttonsWidth := cards.ButtonsWidth(o.Buttons, sty)
 	var placed []components.PlacedButton[cards.Control]
 	content := components.PanelContent{
-		Title:   title,
-		Dismiss: "ESC x",
+		// The header keeps a cell between the title and "ESC x".
+		Title:   cards.Title(card, bodyWidth-ansi.StringWidth(dismiss)-1, sty),
+		Dismiss: dismiss,
 		Body: func(width, height int) string {
 			o.Width, o.Height = width, height
 			var body string
@@ -318,7 +320,7 @@ func (c *entityCard) draw(slot components.Slot) (string, []components.PlacedButt
 		o.Width, o.Height = width, slot.Height-1
 		var body string
 		body, placed = cards.Render(card, o, sty)
-		lines := []string{ansi.Truncate(title, width, "…")}
+		lines := []string{cards.Title(card, width, sty)}
 		if lipgloss.Height(body) <= o.Height {
 			lines = append(lines, body)
 		} else {
@@ -328,7 +330,7 @@ func (c *entityCard) draw(slot components.Slot) (string, []components.PlacedButt
 		view = lipgloss.NewStyle().Padding(0, dockedListPadding).Render(strings.Join(lines, "\n"))
 	case slot.Height >= 1 && width >= 1:
 		placed = nil
-		view = lipgloss.NewStyle().Padding(0, dockedListPadding).Render(ansi.Truncate(title, width, "…"))
+		view = lipgloss.NewStyle().Padding(0, dockedListPadding).Render(cards.Title(card, width, sty))
 	}
 	for n := range placed {
 		placed[n].At = placed[n].At.Add(origin)

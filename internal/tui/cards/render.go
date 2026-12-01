@@ -28,20 +28,25 @@ var tones = [...]struct {
 	Alert: {style: func(s styles.Card) lipgloss.Style { return s.Alert }, dot: "● "},
 }
 
-// Title draws the card's identity once, then its status:
-// "service:checkout-api  ● critical", "Payments team:payments".
-func Title(c Card, sty styles.Card) string {
-	var title string
+// Title draws the card's identity once, then its status, in width cells:
+// "service:checkout-api  ● critical", "Payments team:payments". When that
+// does not fit, it drops the tag after a name, then cuts the identity: the
+// status is what a narrow title is read for.
+func Title(c Card, width int, sty styles.Card) string {
+	var status string
+	if st := c.Status; st != nil {
+		t := tones[st.Tone]
+		status = t.style(sty).Render(t.dot + escape.SingleLine(st.Text))
+	}
+	identity := sty.Key.Render(c.Ref.Kind.Key()+":") + sty.Value.Render(escape.SingleLine(c.Ref.Key))
+	cut := textwrap.CutRight
 	if c.Name != "" {
-		title = sty.Plain.Bold(true).Render(escape.SingleLine(c.Name)) + " " + sty.Muted.Render(tagText(c.Ref))
-	} else {
-		title = sty.Key.Render(c.Ref.Kind.Key()+":") + sty.Value.Render(escape.SingleLine(c.Ref.Key))
+		name := sty.Plain.Bold(true).Render(escape.SingleLine(c.Name))
+		identity = name + " " + sty.Muted.Render(tagText(c.Ref))
+		// The name says who it is; the tag after it goes first.
+		cut = func(_ string, width int) string { return textwrap.CutRight(name, width) }
 	}
-	if s := c.Status; s != nil {
-		t := tones[s.Tone]
-		title += "  " + t.style(sty).Render(t.dot+escape.SingleLine(s.Text))
-	}
-	return title
+	return textwrap.Fit(width, identity, "  ", status, cut)
 }
 
 // Options sizes a card's body and says what the host draws in it.

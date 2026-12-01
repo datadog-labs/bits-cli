@@ -331,8 +331,9 @@ func TestEntityCardLayout(t *testing.T) {
 		width, height int
 		shows, hides  []string
 	}{
-		{80, 30, []string{"ESC x", " Copy tag "}, nil},      // the panel
-		{80, 10, []string{" Copy tag "}, []string{"ESC x"}}, // the body without the frame
+		{80, 30, []string{"ESC x", " Copy tag "}, nil},                                               // the panel
+		{80, 10, []string{" Copy tag "}, []string{"ESC x"}},                                          // the body without the frame
+		{50, 30, []string{"Checkout API  ● critical", "ESC x"}, []string{"service:checkout-api  ●"}}, // a narrow title keeps the status
 		// Its title alone, which the jump-to-latest label covers here.
 		{30, 30, nil, []string{" Copy tag ", "ESC x"}},
 	} {

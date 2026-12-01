@@ -180,24 +180,38 @@ func TestRenderEscapesServerText(t *testing.T) {
 		Prompts: []string{evil},
 	}
 	out, _ := Render(c, Options{Width: 200, Height: 40}, sty)
-	for _, s := range []string{out, Title(c, sty)} {
+	for _, s := range []string{out, Title(c, 200, sty)} {
 		if strings.Contains(s, "\x1b[31m") || strings.Contains(s, "evil") && strings.Contains(s, "\x1b]8") {
 			t.Errorf("server escapes reached the output: %q", s)
 		}
 	}
 }
 
+// A narrow title gives up the tag after a name, then the identity's tail;
+// the status stays whole.
 func TestTitle(t *testing.T) {
+	named := checkout
+	named.Name = "Checkout API"
+	team := Card{Ref: Ref{Kind: Team, Key: "payments"}, Name: "Payments"}
 	for _, tc := range []struct {
-		card Card
-		want string
+		card  Card
+		width int
+		want  string
 	}{
-		{checkout, "service:checkout-api  ● critical"},
-		{Card{Ref: Ref{Kind: Team, Key: "payments"}, Name: "Payments"}, "Payments team:payments"},
-		{Pending(Ref{Kind: Team, Key: "payments"}), "team:payments  looking up…"},
+		{checkout, 60, "service:checkout-api  ● critical"},
+		{checkout, 25, "service:chec…  ● critical"},
+		{named, 60, "Checkout API service:checkout-api  ● critical"},
+		{named, 30, "Checkout API  ● critical"},
+		{named, 20, "Checkou…  ● critical"},
+		{named, 12, "● critical"},
+		{named, 6, "● cri…"},
+		{team, 30, "Payments team:payments"},
+		{team, 12, "Payments"},
+		{team, 6, "Payme…"},
+		{Pending(Ref{Kind: Team, Key: "payments"}), 60, "team:payments  looking up…"},
 	} {
-		if got := ansi.Strip(Title(tc.card, sty)); got != tc.want {
-			t.Errorf("Title = %q, want %q", got, tc.want)
+		if got := ansi.Strip(Title(tc.card, tc.width, sty)); got != tc.want || ansi.StringWidth(got) > tc.width {
+			t.Errorf("Title(%q, %d) = %q, want %q", tc.card.Name, tc.width, got, tc.want)
 		}
 	}
 }
