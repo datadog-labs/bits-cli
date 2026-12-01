@@ -8,22 +8,26 @@ func TestParseTag(t *testing.T) {
 		want Ref
 		ok   bool
 		page string
+		card bool
 	}{
-		{"service:checkout-api", Ref{Service, "checkout-api"}, true, "/apm/entity/service:checkout-api"},
-		{"service:a/b", Ref{Service, "a/b"}, true, "/apm/entity/service:a%2Fb"},
-		{"team:payments", Ref{Team, "payments"}, true, ""},
-		{"host:i-0a4f", Ref{Host, "i-0a4f"}, true, "/infrastructure?host=i-0a4f"},
-		{"host:a:b&c", Ref{Host, "a:b&c"}, true, "/infrastructure?host=a%3Ab%26c"},
-		{"env:prod", Ref{}, false, ""},
-		{"service:", Ref{}, false, ""},
-		{"service: x", Ref{}, false, ""},
-		{"service:a b", Ref{}, false, ""},
-		{"checkout-api", Ref{}, false, ""},
+		{"service:checkout-api", Ref{Service, "checkout-api"}, true, "/apm/entity/service:checkout-api", true},
+		{"service:a/b", Ref{Service, "a/b"}, true, "/apm/entity/service:a%2Fb", true},
+		{"team:payments", Ref{Team, "payments"}, true, "", true},
+		{"host:i-0a4f", Ref{Host, "i-0a4f"}, true, "/infrastructure?host=i-0a4f", false},
+		{"host:a:b&c", Ref{Host, "a:b&c"}, true, "/infrastructure?host=a%3Ab%26c", false},
+		{"env:prod", Ref{}, false, "", false}, // no entity: no card
+		{"service:", Ref{}, false, "", false},
+		{"service: x", Ref{}, false, "", false},
+		{"service:a b", Ref{}, false, "", false},
+		{"checkout-api", Ref{}, false, "", false},
 	} {
 		t.Run(tc.tag, func(t *testing.T) {
 			got, ok := ParseTag(tc.tag)
 			if got != tc.want || ok != tc.ok {
 				t.Fatalf("ParseTag(%q) = %+v, %v; want %+v, %v", tc.tag, got, ok, tc.want, tc.ok)
+			}
+			if got.HasCard() != tc.card {
+				t.Errorf("HasCard() = %v, want %v", got.HasCard(), tc.card)
 			}
 			if !ok {
 				return

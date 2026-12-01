@@ -193,6 +193,18 @@ type Approval struct {
 	Disclaimer lipgloss.Style
 }
 
+// Card styles an entity card. Its tag draws with the colors of a tag in the
+// transcript, so an entity reads the same in both.
+type Card struct {
+	Key, Value lipgloss.Style
+	// Plain, Muted, OK, Warn, and Alert draw text by the state it reports.
+	Plain, Muted, OK, Warn, Alert lipgloss.Style
+	// Control and Selected draw inline pressables: links and prompts.
+	Control, Selected lipgloss.Style
+	// Button and ButtonSelected draw the host's actions.
+	Button, ButtonSelected lipgloss.Style
+}
+
 // ExitCard styles the centered "Exit Bits?" confirmation card.
 type ExitCard struct {
 	Panel    Panel
@@ -268,6 +280,7 @@ type Theme struct {
 	Feedback  Feedback
 	Panel     Panel
 	Approval  Approval
+	Card      Card
 	ExitCard  ExitCard
 	Accordion Accordion
 	Selector  Selector
