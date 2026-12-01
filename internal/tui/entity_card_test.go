@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"fmt"
 	"reflect"
 	"slices"
 	"strconv"
@@ -377,26 +378,45 @@ func TestEntityCardLayout(t *testing.T) {
 	}
 }
 
-// A transcript that follows its tail keeps following as the card opens and
-// grows, even when the clicked tag scrolls off the top.
-func TestEntityCardKeepsTheTranscriptFollowing(t *testing.T) {
-	filler := strings.Repeat("Filler line.\\n\\n", 40)
-	m := newFollowUpsModel(t, `say("Slow `+"`service:checkout-api`"+`.\\n\\n`+filler+`")`)
-	m.Update(tea.WindowSizeMsg{Width: 80, Height: 60})
-	m.list.ScrollToBottom()
-	m.View()
-	// Click the tag after scrolling it into view, then follow the tail again.
-	m.list.ScrollToTop()
-	m.View()
-	lookup := clickTag(t, m, "service:checkout-api")
-	m.list.ScrollToBottom()
-	m.Update(msgOf[entityCardMsg](t, lookup))
-	m.View()
-	_, cmd := m.Update(clickAt(labelAt(t, m, "team:checkout ›")))
-	m.Update(msgOf[entityCardMsg](t, cmd))
-	m.View()
-	if !m.list.Following() {
-		t.Fatal("the card stopped the transcript following its tail")
+// The card leaves the transcript where the user put it as it opens and grows:
+// one following its tail keeps following, even when the clicked tag scrolls
+// off the top, and one scrolled away from the tag while it looks up stays put.
+func TestEntityCardLeavesTheUsersScrolling(t *testing.T) {
+	var filler strings.Builder
+	for n := range 40 {
+		fmt.Fprintf(&filler, "Filler line %d.\\n\\n", n)
+	}
+	tag := "Slow `service:checkout-api`.\\n\\n"
+	for _, tc := range []struct {
+		name   string
+		answer string
+		start  func(*Model) // before the click, which needs the tag on screen
+		scroll func(*Model) // between the click and the lookup's result
+	}{
+		{"following the tail", tag + filler.String(), func(m *Model) { m.list.ScrollToTop() }, func(m *Model) { m.list.ScrollToBottom() }},
+		{"scrolled up past the tag", filler.String() + tag + "Done.", func(*Model) {}, func(m *Model) { m.list.ScrollBy(-20) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := newFollowUpsModel(t, `say("`+tc.answer+`")`)
+			m.Update(tea.WindowSizeMsg{Width: 80, Height: 60})
+			tc.start(m)
+			m.View()
+			lookup := clickTag(t, m, "service:checkout-api")
+			tc.scroll(m)
+			m.View()
+			following, top := m.list.Following(), strings.Split(viewText(m), "\n")[0]
+			m.Update(msgOf[entityCardMsg](t, lookup))
+			m.View()
+			_, cmd := m.Update(clickAt(labelAt(t, m, "team:checkout ›")))
+			m.Update(msgOf[entityCardMsg](t, cmd))
+			after := strings.Split(viewText(m), "\n")[0]
+			switch {
+			case following && !m.list.Following():
+				t.Fatal("the card stopped the transcript following its tail")
+			case !following && after != top:
+				t.Fatalf("the card scrolled the transcript from %q to %q", top, after)
+			}
+		})
 	}
 }
 

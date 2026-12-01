@@ -1049,22 +1049,36 @@ func (l *List) offsetRow() int {
 	return row + max(l.offsetLine, 0)
 }
 
+// Shows reports whether row of block id's item is in the viewport.
+func (l *List) Shows(id agent.BlockID, row int) bool {
+	target, ok := l.documentRow(id, row)
+	first := l.offsetRow()
+	return ok && target >= first && target < first+l.height
+}
+
 // Reveal scrolls down the least that shows row of block id's item, such as
 // the line a click landed on once a docked surface shrinks the viewport from
 // below. It never scrolls up: a row above the viewport is one the user
 // scrolled away from, or the tail the list follows moved past.
 func (l *List) Reveal(id agent.BlockID, row int) {
+	target, ok := l.documentRow(id, row)
+	if last := l.offsetRow() + l.height - 1; ok && target > last {
+		l.ScrollBy(target - last)
+	}
+}
+
+// documentRow is where row of block id's item sits from the top of the
+// list, or false when the list has no such item.
+func (l *List) documentRow(id agent.BlockID, row int) (int, bool) {
 	l.settle()
 	top := 0
 	for idx, item := range l.view {
 		if item.id == id && item.kind == itemBlock {
-			if target, last := top+row, l.offsetRow()+l.height-1; target > last {
-				l.ScrollBy(target - last)
-			}
-			return
+			return top + row, true
 		}
 		top += l.itemHeight(idx) + l.gapAfter(idx)
 	}
+	return 0, false
 }
 
 // ScrollByChanged scrolls by lines and reports whether the viewport position

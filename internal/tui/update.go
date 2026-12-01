@@ -1173,6 +1173,10 @@ func (m *Model) relayout() {
 	m.syncQueue()
 	m.editor.SetPlaceholder(m.promptPlaceholder())
 	m.entityCard.sendable = m.sendsNow()
+	// Whether the clicked tag shows, asked of the viewport as last drawn:
+	// one the user scrolled away from stays away when the card grows.
+	c := &m.entityCard
+	revealTag := c.open() && m.list.Shows(c.anchor.BlockID, c.anchor.Row)
 	previousQueue, previousPrompt := m.frame.queue, m.frame.prompt.Dy()
 	m.frame = m.layout()
 	if m.frame.queue != previousQueue {
@@ -1181,9 +1185,8 @@ func (m *Model) relayout() {
 	}
 	m.editor.SetMenuHeight(m.frame.inputTop())
 	m.list.SetHeight(m.frame.transcript.Dy())
-	// Keep the clicked tag in view as the card grows, but leave the user's
-	// own scrolling alone.
-	if c := &m.entityCard; c.open() && m.frame.prompt.Dy() > previousPrompt {
+	// Keep the clicked tag in view as the card grows over it.
+	if revealTag && m.frame.prompt.Dy() > previousPrompt {
 		m.list.Reveal(c.anchor.BlockID, c.anchor.Row)
 	}
 	m.list.SetHeader(m.headerView())
