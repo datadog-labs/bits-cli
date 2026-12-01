@@ -10,6 +10,9 @@ import (
 // builder, decides what fits. Text is raw server data; the renderer escapes it.
 type Card struct {
 	Ref Ref
+	// ID is what Datadog's context and search call the entity, such as a
+	// team's UUID; "" when it is Ref.Key.
+	ID string
 	// Name is a display name other than Ref.Key, such as "Payments"; ""
 	// otherwise.
 	Name string

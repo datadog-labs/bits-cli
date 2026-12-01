@@ -16,10 +16,11 @@ import (
 )
 
 const (
-	followUpsPadding = 2
-	followUpsTitle   = "Suggested next steps"
-	followUpsHint    = "tab to choose"
-	followUpsHelp    = "↑↓ choose · enter send · esc dismiss"
+	// dockedListPadding indents a docked prompt drawn without its panel.
+	dockedListPadding = 2
+	followUpsTitle    = "Suggested next steps"
+	followUpsHint     = "tab to choose"
+	followUpsHelp     = "↑↓ choose · enter send · esc dismiss"
 )
 
 // followUps offers the prompts the assistant's latest suggest_follow_ups
@@ -50,11 +51,15 @@ var _ components.Prompt = (*followUps)(nil)
 // as a new turn, so they wait for the queue too.
 func (m *Model) followUpsPrompt() *followUps {
 	f := &m.followUps
-	if m.mode != ModeChat || m.op.busy() || m.state.ReadOnly || len(m.state.Queued) > 0 ||
-		!m.editor.Empty() || f.block == (agent.BlockID{}) || f.block == f.dismissed {
+	if !m.sendsNow() || !m.editor.Empty() || f.block == (agent.BlockID{}) || f.block == f.dismissed {
 		return nil
 	}
 	return f
+}
+
+// sendsNow reports whether a message sent now would start a turn at once.
+func (m *Model) sendsNow() bool {
+	return m.mode == ModeChat && !m.op.busy() && !m.state.ReadOnly && len(m.state.Queued) == 0
 }
 
 // updateFollowUps applies msg to the suggestions and sends the one picked.
@@ -198,7 +203,7 @@ func (f *followUps) Layout(slot components.Slot) (string, bool) {
 // list draws a header and as many suggestions as fit without the panel's
 // frame, or nothing when none does.
 func (f *followUps) list(slot components.Slot, hint string) string {
-	width := slot.Width - 2*followUpsPadding
+	width := slot.Width - 2*dockedListPadding
 	rows := min(len(f.prompts), slot.Height-1)
 	if width < 1 || rows < 1 {
 		return ""
@@ -206,7 +211,7 @@ func (f *followUps) list(slot components.Slot, hint string) string {
 	header := f.theme.Text.Secondary.Render(followUpsTitle) + f.theme.Text.Tertiary.Render(" · "+hint)
 	list, window := f.selector.ViewWindow(width, rows)
 	f.first = window.Start
-	f.rows = image.Rect(followUpsPadding, 1, followUpsPadding+width, 1+window.End-window.Start)
+	f.rows = image.Rect(dockedListPadding, 1, dockedListPadding+width, 1+window.End-window.Start)
 	view := ansi.Truncate(header, width, "…") + "\n" + list
-	return lipgloss.NewStyle().Padding(0, followUpsPadding).Render(view)
+	return lipgloss.NewStyle().Padding(0, dockedListPadding).Render(view)
 }

@@ -289,6 +289,16 @@ func (d drawer) prompts(prompts []string) []line {
 	return lines
 }
 
+// ButtonsWidth is the width of the button row Render draws for labels: the
+// least body width a host gives a card.
+func ButtonsWidth(labels []string, sty styles.Card) int {
+	row := drawer{sty: sty}.buttons(labels)
+	if len(row) == 0 {
+		return 0
+	}
+	return ansi.StringWidth(row[0].text)
+}
+
 func (d drawer) buttons(labels []string) []line {
 	if len(labels) == 0 {
 		return nil

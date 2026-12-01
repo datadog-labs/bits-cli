@@ -39,6 +39,7 @@ func (d TeamData) Card() Card {
 	t := d.Team
 	c := Card{
 		Ref:     Ref{Kind: Team, Key: t.Handle},
+		ID:      t.ID,
 		Signals: monitorSignals(d.Monitors, d.MonitorsErr),
 		About:   cmp.Or(t.Summary, t.Description),
 		Links:   t.Links,

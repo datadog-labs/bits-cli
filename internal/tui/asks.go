@@ -150,7 +150,9 @@ func (m *Model) dropToolUIs() {
 // clearAsks forgets every ask when the operation they belong to ends.
 func (m *Model) clearAsks() {
 	m.approvals = make(map[string]*approvalAsk)
-	m.toolUIs, m.shown, m.promptFocused = nil, nil, false
+	m.toolUIs, m.shown = nil, nil
+	// The keyboard stays on an entity card shown over the asks.
+	m.promptFocused = m.promptFocused && m.entityCard.open()
 }
 
 // reshow keeps the current request or docks the earliest pending call. A
@@ -170,12 +172,15 @@ func (m *Model) reshow() {
 	if m.shown == nil {
 		drafting = !m.editor.Empty()
 	} else {
-		m.shown, m.promptFocused = nil, false
+		m.shown = nil
+		m.promptFocused = m.promptFocused && m.entityCard.open()
 	}
 	waiting := m.waitingAsks()
 	if len(waiting) == 0 {
 		return
 	}
+	// An ask that needs the user takes the card's place.
+	m.entityCard.close()
 	m.shown = slices.MinFunc(waiting, m.compareAsks)
 	// Not draftOver: a command prompt may show over the ask.
 	m.promptFocused = !drafting || m.shown.prompt().Placement() != components.Docked
@@ -232,6 +237,9 @@ func (m *Model) compareAsks(a, b ask) int {
 func (m *Model) updatePrompt(msg tea.Msg) (tea.Cmd, bool) {
 	if m.commandPrompt != nil {
 		return m.updateCommandPrompt(msg)
+	}
+	if m.entityCard.open() {
+		return m.updateEntityCard(msg)
 	}
 	if m.shown == nil {
 		if m.followUpsPrompt() != nil {

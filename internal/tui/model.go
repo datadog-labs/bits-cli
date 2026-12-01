@@ -138,6 +138,8 @@ type Model struct {
 	commandPrompt *commandPrompt
 	// followUps shows below asks while the chat waits for a message.
 	followUps followUps
+	// entityCard shows the entity tag the user clicked, over asks.
+	entityCard entityCard
 
 	upgrade upgradePrompt
 
@@ -388,6 +390,7 @@ func (m *Model) applyStyles(theme styles.Theme) {
 		m.commandPrompt.form.SetStyles(theme)
 	}
 	m.followUps.SetStyles(theme)
+	m.entityCard.SetStyles(theme)
 	if m.picker != nil {
 		m.picker.SetStyles(theme)
 	}

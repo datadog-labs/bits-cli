@@ -195,12 +195,12 @@ func (*Fake) LookupServiceHealth(ctx context.Context, name string) (assistant.Se
 	}, nil
 }
 
-// CountMonitors counts the demo service's monitors.
+// CountMonitors counts the monitors of the demo service and its team.
 func (*Fake) CountMonitors(ctx context.Context, tag string) ([]assistant.MonitorCount, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if tag != "service:checkout-api" {
+	if tag != "service:checkout-api" && tag != "team:checkout" {
 		return nil, nil
 	}
 	return []assistant.MonitorCount{{Status: "Alert", Count: 2}, {Status: "Warn", Count: 1}, {Status: "OK", Count: 11}}, nil

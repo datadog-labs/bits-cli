@@ -1,0 +1,329 @@
+package tui
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"image"
+	"strings"
+	"time"
+
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/ansi"
+
+	"github.com/datadog-labs/bits-cli/internal/agent"
+	"github.com/datadog-labs/bits-cli/internal/tui/cards"
+	"github.com/datadog-labs/bits-cli/internal/tui/chat"
+	"github.com/datadog-labs/bits-cli/internal/tui/components"
+	"github.com/datadog-labs/bits-cli/internal/tui/editor"
+	"github.com/datadog-labs/bits-cli/internal/tui/styles"
+)
+
+const entityLookupTimeout = 15 * time.Second
+
+// entityCard shows what Datadog knows about the entity tag the user clicked.
+// It docks above the composer like follow-up suggestions, and over a waiting
+// ask, which it neither answers nor dismisses: the ask shows again once the
+// card closes.
+type entityCard struct {
+	page   *entityPage  // nil while closed
+	anchor chat.LinkHit // the tag that opened the card
+	task   task         // the page's lookup
+	// controls selects among the parts of the card the last layout placed.
+	controls components.ButtonRow[cards.Control]
+	// pressed holds the control the user pressed until the host carries it
+	// out.
+	pressed *cards.Control
+	// sendable shows the card's prompts: only while a message would start a
+	// turn.
+	sendable bool
+	// focused, drawn, and dismiss are as last laid out: whether the card held
+	// the keyboard and showed at all, and the cells of "ESC x".
+	focused bool
+	drawn   bool
+	dismiss image.Rectangle
+	panel   components.Panel
+	theme   styles.Theme
+}
+
+var _ components.Prompt = (*entityCard)(nil)
+
+type entityPage struct {
+	ref  cards.Ref
+	card *cards.Card // nil while looking up or failed
+	err  error
+}
+
+// shown is the card the page shows: the looked-up one, or a card that says
+// the lookup is running or failed.
+func (p *entityPage) shown() cards.Card {
+	switch {
+	case p.card != nil:
+		return *p.card
+	case p.err != nil:
+		return cards.Failed(p.ref, p.err)
+	}
+	return cards.Pending(p.ref)
+}
+
+// entityAction is a host button. Actions take no letter keys, so typing
+// always writes a message.
+type entityAction uint8
+
+const (
+	entityCopyTag entityAction = iota
+	entityOpenPage
+)
+
+var entityActionLabels = [...]string{
+	entityCopyTag:  "Copy tag",
+	entityOpenPage: "Open in browser",
+}
+
+// actions lists the buttons card offers, in order.
+func actions(card cards.Card) []entityAction {
+	if card.Page == "" {
+		return []entityAction{entityCopyTag}
+	}
+	return []entityAction{entityCopyTag, entityOpenPage}
+}
+
+type entityCardMsg struct {
+	gen  uint64
+	card cards.Card
+	err  error
+}
+
+func (c *entityCard) open() bool { return c.page != nil }
+
+func (c *entityCard) close() {
+	c.task.stop()
+	c.page, c.pressed = nil, nil
+}
+
+// apply shows a lookup's result on the page that asked for it.
+func (c *entityCard) apply(msg entityCardMsg) {
+	if msg.gen != c.task.gen || !c.open() {
+		return
+	}
+	c.task.done()
+	if msg.err != nil {
+		c.page.err = msg.err
+	} else {
+		c.page.card = &msg.card
+	}
+}
+
+// openEntityCard opens the card on the clicked tag and gives it the
+// keyboard, or closes it when it already shows that tag's entity.
+func (m *Model) openEntityCard(hit chat.LinkHit) tea.Cmd {
+	c := &m.entityCard
+	if c.open() && c.page.ref == hit.Ref {
+		m.closeEntityCard()
+		return nil
+	}
+	c.anchor = hit
+	m.promptFocused = true
+	m.editor.CloseMenu()
+	return m.showEntity(hit.Ref)
+}
+
+// closeEntityCard closes the card and gives the keyboard back to the
+// composer, so the keys typed next cannot answer an ask the card covered.
+func (m *Model) closeEntityCard() {
+	if m.entityCard.open() {
+		m.entityCard.close()
+		m.promptFocused = false
+	}
+}
+
+// showEntity shows ref on the card, in place of what it showed, and looks it
+// up.
+func (m *Model) showEntity(ref cards.Ref) tea.Cmd {
+	c := &m.entityCard
+	c.close()
+	c.page = &entityPage{ref: ref}
+	c.controls.Selected = cards.Control{Role: cards.Buttons}
+	if !ref.HasCard() || m.engine == nil || m.searchesBlocked() {
+		c.page.err = errors.New("entity details are unavailable")
+		return nil
+	}
+	ctx, gen := c.task.start(context.Background(), entityLookupTimeout)
+	engine := m.engine
+	return func() tea.Msg {
+		card, err := cards.Lookup(ctx, engine, ref)
+		return entityCardMsg{gen: gen, card: card, err: err}
+	}
+}
+
+// updateEntityCard applies msg to the card and carries out what the user
+// pressed.
+func (m *Model) updateEntityCard(msg tea.Msg) (tea.Cmd, bool) {
+	c := &m.entityCard
+	cmd, used := c.Update(msg)
+	if ctl := c.pressed; ctl != nil {
+		c.pressed = nil
+		cmd = tea.Batch(cmd, m.pressEntityControl(*ctl))
+	}
+	// A key the card leaves unused while focused goes to the composer, which
+	// takes the keyboard back, so pgup or ctrl+d still work.
+	if _, key := msg.(tea.KeyPressMsg); (key && !used && c.focused) || !c.open() {
+		m.promptFocused = false
+	}
+	return cmd, used
+}
+
+// pressEntityControl carries out a press on ctl of the shown card.
+func (m *Model) pressEntityControl(ctl cards.Control) tea.Cmd {
+	p := m.entityCard.page
+	card := p.shown()
+	switch ctl.Role {
+	case cards.Signals, cards.Metrics, cards.About:
+		// Not pressable.
+	case cards.Context:
+		return m.showEntity(card.Context[ctl.Index].Ref)
+	case cards.Links:
+		// The notice appends the URL, so the user sees where the link went.
+		return m.openBrowser(card.Links[ctl.Index].URL, "Opened link in your browser")
+	case cards.Prompts:
+		m.closeEntityCard()
+		in := agent.TurnInput{
+			Message: card.Prompts[ctl.Index],
+			Context: contextFromAttachments([]editor.Attachment{cardAttachment(card)}),
+		}
+		return m.startTurn(m.engine.StartTurn, in)
+	case cards.Buttons:
+		tag := p.ref.Tag()
+		switch actions(card)[ctl.Index] {
+		case entityCopyTag:
+			return tea.Batch(m.postNotice(notice(chat.NoticeInfo, nil, "Copied %s to clipboard.", tag)), tea.SetClipboard(tag))
+		case entityOpenPage:
+			return m.openBrowser(m.links().Resolve(card.Page), "Opened "+tag+" in your browser")
+		}
+	}
+	return nil
+}
+
+// cardAttachment is the entity a card's prompts are sent with, as @ search
+// would attach it.
+func cardAttachment(card cards.Card) editor.Attachment {
+	return editor.Attachment{
+		Type:  card.Ref.Kind.Key(),
+		ID:    cmp.Or(card.ID, card.Ref.Key),
+		Label: cmp.Or(card.Name, card.Ref.Key),
+	}
+}
+
+func (c *entityCard) SetStyles(theme styles.Theme) {
+	c.theme = theme
+	c.panel.SetStyles(theme.Approval.Panel)
+}
+
+// Placement docks the card so the composer stays in reach.
+func (c *entityCard) Placement() components.Placement { return components.Docked }
+
+// Update presses the card's controls and closes it. A click presses at once:
+// unlike an approval's buttons, none commits to anything. Text is left to
+// the composer, so typing writes a message.
+func (c *entityCard) Update(msg tea.Msg) (tea.Cmd, bool) {
+	if !c.drawn {
+		return nil, false
+	}
+	click, isClick := msg.(tea.MouseClickMsg)
+	if isClick && click.Button == tea.MouseLeft && image.Pt(click.X, click.Y).In(c.dismiss) {
+		c.close()
+		return nil, true
+	}
+	if key, ok := msg.(tea.KeyPressMsg); ok && key.String() == "esc" && c.focused {
+		c.close()
+		return nil, true
+	}
+	pressed, used := c.controls.Update(msg)
+	if pressed || (isClick && used) {
+		ctl := c.controls.Selected
+		c.pressed = &ctl
+	}
+	return nil, used
+}
+
+// Layout draws the card in a panel, without the frame where the panel does
+// not fit, or as its title alone where nothing else does. It is always
+// answerable: the card never hides the chat.
+func (c *entityCard) Layout(slot components.Slot) (string, bool) {
+	selected := c.controls.Selected
+	view, placed := c.draw(slot)
+	c.controls.Place(placed, c.focused)
+	// A refit that hid the selected control moved the selection: draw it
+	// where it went. A selection changes no widths, so this settles.
+	if c.focused && c.controls.Selected != selected {
+		view, placed = c.draw(slot)
+		c.controls.Place(placed, c.focused)
+	}
+	c.drawn = view != ""
+	return view, true
+}
+
+// draw draws the card in slot with the current selection and reports where
+// its controls landed.
+func (c *entityCard) draw(slot components.Slot) (string, []components.PlacedButton[cards.Control]) {
+	c.focused, c.dismiss = slot.Focused, image.Rectangle{}
+	card := c.page.shown()
+	if !c.sendable {
+		card.Prompts = nil
+	}
+	o := cards.Options{}
+	for _, a := range actions(card) {
+		o.Buttons = append(o.Buttons, entityActionLabels[a])
+	}
+	if c.focused {
+		selected := c.controls.Selected
+		o.Selected = &selected
+	}
+	sty := c.theme.Card
+	title := cards.Title(card, sty)
+	buttonsWidth := cards.ButtonsWidth(o.Buttons, sty)
+	var placed []components.PlacedButton[cards.Control]
+	content := components.PanelContent{
+		Title:   title,
+		Dismiss: "ESC x",
+		Body: func(width, height int) string {
+			o.Width, o.Height = width, height
+			var body string
+			body, placed = cards.Render(card, o, sty)
+			return body
+		},
+		MinBodyWidth: buttonsWidth,
+	}
+	var view string
+	var origin image.Point // where the body starts
+	width := slot.Width - 2*dockedListPadding
+	switch {
+	case c.panel.Fits(slot.Width, slot.Height, content):
+		layout := c.panel.Layout(slot.Width, slot.Height, content)
+		// Centered by hand, as follow-ups are, so the hit areas are where it drew.
+		offset := image.Pt((slot.Width-lipgloss.Width(layout.View))/2, 0)
+		c.dismiss = layout.Dismiss.Add(offset)
+		origin = layout.Body.Min.Add(offset)
+		view = lipgloss.PlaceHorizontal(slot.Width, lipgloss.Left, lipgloss.NewStyle().MarginLeft(offset.X).Render(layout.View))
+	case slot.Height >= 2 && width >= buttonsWidth:
+		o.Width, o.Height = width, slot.Height-1
+		var body string
+		body, placed = cards.Render(card, o, sty)
+		lines := []string{ansi.Truncate(title, width, "…")}
+		if lipgloss.Height(body) <= o.Height {
+			lines = append(lines, body)
+		} else {
+			placed = nil
+		}
+		origin = image.Pt(dockedListPadding, 1)
+		view = lipgloss.NewStyle().Padding(0, dockedListPadding).Render(strings.Join(lines, "\n"))
+	case slot.Height >= 1 && width >= 1:
+		placed = nil
+		view = lipgloss.NewStyle().Padding(0, dockedListPadding).Render(ansi.Truncate(title, width, "…"))
+	}
+	for n := range placed {
+		placed[n].At = placed[n].At.Add(origin)
+	}
+	return view, placed
+}

@@ -323,6 +323,10 @@ func (m *Model) dispatch(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.applyEntitySearchResult(msg)
 		return m, nil
 
+	case entityCardMsg:
+		m.entityCard.apply(msg)
+		return m, nil
+
 	case fileSearchSnapshotMsg:
 		return m, m.applyFileSearchSnapshot(msg)
 
@@ -546,9 +550,9 @@ type pendingLinkClick struct {
 }
 
 // clickableLink reports whether a transcript link reacts to clicks: a live
-// widget action or a Datadog page.
+// widget action, an entity with a card, or a Datadog page.
 func (m *Model) clickableLink(hit chat.LinkHit) bool {
-	return hit.Action != chat.WidgetNone || datadogLink(m.linkPage(hit), m.engine.WebOrigin())
+	return hit.Action != chat.WidgetNone || hit.Ref.HasCard() || datadogLink(m.linkPage(hit), m.engine.WebOrigin())
 }
 
 // linkPage returns the page a click on hit opens: an entity tag's page,
@@ -613,6 +617,9 @@ func (m *Model) finishLinkClick(msg tea.MouseReleaseMsg) tea.Cmd {
 	hit, ok := m.list.LinkAt(msg.X, msg.Y)
 	if !ok || hit != p.hit || !m.clickableLink(hit) {
 		return cmd
+	}
+	if hit.Ref.HasCard() {
+		return tea.Batch(cmd, m.openEntityCard(hit))
 	}
 	if hit.Action != chat.WidgetNone {
 		action, page := m.widgets.click(hit)
@@ -868,9 +875,14 @@ func (m *Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.list.PageDown()
 			return m, nil
 		case "ctrl+x":
-			// A command prompt shows over an ask, so ctrl+x dismisses it first.
+			// A command prompt or an entity card shows over an ask, so ctrl+x
+			// dismisses it first: neither has tools to stop.
 			if m.commandPrompt != nil {
-				m.commandPrompt = nil // a command prompt has no tools to stop
+				m.commandPrompt = nil
+				return m, nil
+			}
+			if m.entityCard.open() {
+				m.closeEntityCard()
 				return m, nil
 			}
 			if m.shown != nil {
@@ -1147,7 +1159,8 @@ func (m *Model) relayout() {
 	m.reshow()
 	m.syncQueue()
 	m.editor.SetPlaceholder(m.promptPlaceholder())
-	previousQueue := m.frame.queue
+	m.entityCard.sendable = m.sendsNow()
+	previousQueue, previousPrompt := m.frame.queue, m.frame.prompt.Dy()
 	m.frame = m.layout()
 	if m.frame.queue != previousQueue {
 		m.editor.SetQueuePointer(-1, -1)
@@ -1155,6 +1168,11 @@ func (m *Model) relayout() {
 	}
 	m.editor.SetMenuHeight(m.frame.inputTop())
 	m.list.SetHeight(m.frame.transcript.Dy())
+	// Keep the clicked tag in view as the card grows, but leave the user's
+	// own scrolling alone.
+	if c := &m.entityCard; c.open() && m.frame.prompt.Dy() > previousPrompt {
+		m.list.Reveal(c.anchor.BlockID, c.anchor.Row)
+	}
 	m.list.SetHeader(m.headerView())
 	// Floating surfaces depend on the menu and transcript heights just set.
 	m.frame.followLabel, m.frame.follow = m.followTarget()

@@ -1049,6 +1049,24 @@ func (l *List) offsetRow() int {
 	return row + max(l.offsetLine, 0)
 }
 
+// Reveal scrolls down the least that shows row of block id's item, such as
+// the line a click landed on once a docked surface shrinks the viewport from
+// below. It never scrolls up: a row above the viewport is one the user
+// scrolled away from, or the tail the list follows moved past.
+func (l *List) Reveal(id agent.BlockID, row int) {
+	l.settle()
+	top := 0
+	for idx, item := range l.view {
+		if item.id == id && item.kind == itemBlock {
+			if target, last := top+row, l.offsetRow()+l.height-1; target > last {
+				l.ScrollBy(target - last)
+			}
+			return
+		}
+		top += l.itemHeight(idx) + l.gapAfter(idx)
+	}
+}
+
 // ScrollByChanged scrolls by lines and reports whether the viewport position
 // (or its follow state) changed. The existing ScrollBy remains the mutating
 // primitive for callers that do not need the result.
