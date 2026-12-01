@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -344,6 +345,32 @@ func TestSubscribe_StreamsTaskReplayMarkerAndLive(t *testing.T) {
 	}
 }
 
+// A snapshot request carries close_after_replay, so the stream ends at the
+// marker instead of staying open for live messages.
+func TestSubscribe_CloseAfterReplayEndsAtTheMarker(t *testing.T) {
+	const id = "0b6f1a52-2f2c-4c43-9a3e-1d2b3c4d5e6f"
+	marker := `{"data":{"type":"assistant-response","attributes":{"structured_message":{"role":"assistant","message_id":"replay_complete","content":{"type":"replay_complete","replay_kind":"full"}}}}}` + "\n\n"
+	c := testClient(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("close_after_replay") == "true" {
+			writeStream(t, w, textLine(id, "replayed"), marker)
+			return
+		}
+		writeStream(t, w, textLine(id, "replayed"), marker)
+		<-r.Context().Done()
+	})
+	var got []string
+	err := c.Subscribe(context.Background(), id, SubscribeOptions{CloseAfterReplay: true}, func(msg Message) error {
+		got = append(got, msg.Content.Type)
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("Subscribe: %v", err)
+	}
+	if want := []string{"markdown_fragment", "replay_complete"}; !slices.Equal(got, want) {
+		t.Errorf("messages = %q, want %q", got, want)
+	}
+}
+
 // A turn goes to its conversation's endpoint, named the same in the path and
 // the body. An id the path cannot carry unchanged never reaches the server.
 func TestSend_NamesTheConversationInPathAndBody(t *testing.T) {
@@ -543,6 +570,9 @@ func TestSend_IdleTimeout(t *testing.T) {
 	if errors.Is(err, ErrServer) {
 		t.Errorf("local idle timeout must not look like a server error: %v", err)
 	}
+	if !errors.Is(err, ErrStreamBroken) {
+		t.Errorf("an idle stream had started, so it must read as broken: %v", err)
+	}
 	if !strings.Contains(err.Error(), "no data received") {
 		t.Errorf("err = %q, want idle-timeout message", err)
 	}
@@ -562,6 +592,104 @@ func TestSend_CallerCancellation(t *testing.T) {
 	_, err := c.Send(ctx, "hi", SendOptions{ConversationID: testConversationID}, nil)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("expected context.Canceled, got %v", err)
+	}
+}
+
+// Only a stream that fails after the server began answering reads as
+// broken: a caller may follow such a turn, but must not follow one the server
+// refused or one the caller stopped.
+func TestSend_TellsABrokenStreamFromARefusal(t *testing.T) {
+	dropAfter := func(record string) http.HandlerFunc {
+		return func(w http.ResponseWriter, _ *http.Request) {
+			writeStream(t, w, textLine("conv-1", "first")+record)
+			conn, _, err := w.(http.Hijacker).Hijack()
+			if err != nil {
+				t.Errorf("hijack: %v", err)
+				return
+			}
+			if err := conn.Close(); err != nil {
+				t.Errorf("close: %v", err)
+			}
+		}
+	}
+	for _, test := range []struct {
+		name            string
+		handler         http.HandlerFunc
+		cancelOnLine    bool
+		wantBroken      bool
+		wantSyntaxError bool
+		wantStatus      int
+		wantRetryAfter  time.Duration
+	}{
+		{name: "connection drops mid-answer", handler: dropAfter(""), wantBroken: true},
+		{name: "connection drops mid-record", handler: dropAfter(`{"data":{"type":"assist`), wantBroken: true},
+		{
+			name: "malformed record",
+			handler: func(w http.ResponseWriter, _ *http.Request) {
+				writeStream(t, w, textLine("conv-1", "first")+"{not json}\n\n")
+			},
+			wantSyntaxError: true,
+		},
+		{name: "malformed record before a drop", handler: dropAfter("{not json}\n"), wantSyntaxError: true},
+		{
+			name: "refused before answering",
+			handler: func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Retry-After", "7")
+				w.WriteHeader(http.StatusServiceUnavailable)
+			},
+			wantStatus:     http.StatusServiceUnavailable,
+			wantRetryAfter: 7 * time.Second,
+		},
+		{
+			name: "in-band error",
+			handler: func(w http.ResponseWriter, _ *http.Request) {
+				writeStream(t, w, `{"errors":[{"status":"500","title":"Internal Server Error"}]}`+"\n\n")
+			},
+			wantStatus: http.StatusInternalServerError,
+		},
+		{
+			name: "caller stops",
+			handler: func(w http.ResponseWriter, r *http.Request) {
+				writeStream(t, w, textLine("conv-1", "first"))
+				<-r.Context().Done()
+			},
+			cancelOnLine: true,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			c := testClient(t, test.handler)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			_, err := c.Send(ctx, "hi", SendOptions{ConversationID: testConversationID}, func(AssistantResponse) error {
+				if test.cancelOnLine {
+					cancel()
+				}
+				return nil
+			})
+			if err == nil {
+				t.Fatal("Send succeeded, want an error")
+			}
+			if got := errors.Is(err, ErrStreamBroken); got != test.wantBroken {
+				t.Errorf("broken = %v, want %v: %v", got, test.wantBroken, err)
+			}
+			if test.cancelOnLine && !errors.Is(err, context.Canceled) {
+				t.Errorf("err = %v, want context.Canceled", err)
+			}
+			var syntaxErr *json.SyntaxError
+			if got := errors.As(err, &syntaxErr); got != test.wantSyntaxError {
+				t.Errorf("JSON syntax error = %v, want %v: %v", got, test.wantSyntaxError, err)
+			}
+			var apiErr *APIError
+			if test.wantStatus == 0 {
+				if errors.As(err, &apiErr) {
+					t.Errorf("err = %v, want no APIError", err)
+				}
+				return
+			}
+			if !errors.As(err, &apiErr) || apiErr.StatusCode != test.wantStatus || apiErr.RetryAfter != test.wantRetryAfter {
+				t.Fatalf("err = %#v, want status %d retry after %s", err, test.wantStatus, test.wantRetryAfter)
+			}
+		})
 	}
 }
 
@@ -1120,5 +1248,56 @@ func TestCurrentOrganizationID(t *testing.T) {
 				t.Fatalf("organization = %d, error = %v; want %d, error = %v", got, err, test.want, test.wantError)
 			}
 		})
+	}
+}
+
+// newTransport wraps http.DefaultTransport's DialContext rather than replacing
+// it, and treats keepalive tuning as best effort so an unsupported socket
+// option does not discard an established connection.
+func TestNewTransport_PreservesDialerAndKeepsConnWhenKeepaliveFails(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	accepted := make(chan struct{})
+	go func() {
+		defer close(accepted)
+		if srvConn, err := ln.Accept(); err == nil {
+			_ = srvConn.Close()
+		}
+	}()
+	t.Cleanup(func() {
+		_ = ln.Close()
+		<-accepted
+	})
+	raw, err := net.Dial("tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	// Closing the TCPConn makes SetKeepAliveConfig fail on every OS, exercising
+	// the best-effort path without relying on platform-specific syscalls.
+	if err := raw.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+	original := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = original })
+	custom := original.(*http.Transport).Clone()
+	var dialedAddr string
+	custom.DialContext = func(_ context.Context, _, addr string) (net.Conn, error) {
+		dialedAddr = addr
+		return raw, nil
+	}
+	http.DefaultTransport = custom
+
+	tr := newTransport()
+	got, err := tr.DialContext(context.Background(), "tcp", "example.invalid:443")
+	if err != nil {
+		t.Fatalf("DialContext returned error when keepalive config failed: %v", err)
+	}
+	if dialedAddr != "example.invalid:443" {
+		t.Errorf("dialed addr = %q, want %q", dialedAddr, "example.invalid:443")
+	}
+	if got != raw {
+		t.Errorf("DialContext conn = %v, want %v", got, raw)
 	}
 }
