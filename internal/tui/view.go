@@ -15,6 +15,7 @@ import (
 	"github.com/datadog-labs/bits-cli/internal/tui/chat"
 	"github.com/datadog-labs/bits-cli/internal/tui/components"
 	"github.com/datadog-labs/bits-cli/internal/tui/escape"
+	"github.com/datadog-labs/bits-cli/internal/tui/textwrap"
 )
 
 const (
@@ -473,34 +474,7 @@ func chatFooterText(path string, turbo bool, commands string, usage *assistant.U
 	if usage != nil {
 		details = append(details, compactTokenCount(usage.TokensUsed)+" used")
 	}
-	used := strings.Join(details, " · ")
-
-	switch {
-	case path == "":
-		return ansi.Truncate(used, width, "…")
-	case used == "":
-		return truncateLeft(path, width)
-	}
-
-	suffix := " · " + used
-	if ansi.StringWidth(suffix) >= width {
-		return ansi.Truncate(used, width, "…")
-	}
-	return truncateLeft(path, width-ansi.StringWidth(suffix)) + suffix
-}
-
-func truncateLeft(value string, width int) string {
-	if width <= 0 {
-		return ""
-	}
-	valueWidth := ansi.StringWidth(value)
-	if valueWidth <= width {
-		return value
-	}
-	if width == 1 {
-		return "…"
-	}
-	return ansi.TruncateLeft(value, valueWidth-width+1, "…")
+	return textwrap.Fit(width, path, " · ", strings.Join(details, " · "), textwrap.CutLeft)
 }
 
 func compactTokenCount(value int) string {

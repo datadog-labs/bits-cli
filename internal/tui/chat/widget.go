@@ -10,6 +10,7 @@ import (
 	"github.com/datadog-labs/bits-cli/internal/agent"
 	"github.com/datadog-labs/bits-cli/internal/tui/escape"
 	"github.com/datadog-labs/bits-cli/internal/tui/graphics"
+	"github.com/datadog-labs/bits-cli/internal/tui/textwrap"
 )
 
 // WidgetAction is what a click on a widget or its separate web link does.
@@ -91,9 +92,9 @@ func widgetHeader(v WidgetView, width int, c renderContext) string {
 		title = title.Foreground(c.sty.MarkdownLink)
 	}
 	suffix := widgetSuffix[v.Action]
-	room := max(1, width-len(widgetTitlePad)-lipgloss.Width(suffix))
+	name := title.Render(cmp.Or(escape.SingleLine(v.Title), "Datadog view"))
 	head := c.sty.WidgetBox.Render(widgetTitlePad) +
-		ansi.Truncate(title.Render(cmp.Or(escape.SingleLine(v.Title), "Datadog view")), room, "…") + title.Render(suffix)
+		textwrap.Fit(width-len(widgetTitlePad), name, "", title.Render(suffix), textwrap.CutRight)
 	if fill := width - lipgloss.Width(head); fill > 0 {
 		head += c.sty.WidgetBox.Render(strings.Repeat(" ", fill))
 	}
