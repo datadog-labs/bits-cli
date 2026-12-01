@@ -48,6 +48,9 @@ type Ref struct {
 	Kind Kind
 	// Key is the tag value: a service name, a team handle, a host name.
 	Key string
+	// ID is what Datadog's context and search call the entity when that is
+	// not Key, such as a team's UUID; "" from a tag, known once looked up.
+	ID string
 }
 
 // ParseTag reads a tag such as service:checkout-api. Values with spaces are

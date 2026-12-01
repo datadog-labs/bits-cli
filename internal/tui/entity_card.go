@@ -194,7 +194,9 @@ func (m *Model) pressEntityControl(ctl cards.Control) tea.Cmd {
 		}
 		return m.startTurn(m.engine.StartTurn, in)
 	case cards.Buttons:
-		tag := p.ref.Tag()
+		// The looked-up card names the entity by its tag even when the
+		// request did not.
+		tag := card.Ref.Tag()
 		switch actions(card)[ctl.Index] {
 		case entityCopyTag:
 			return tea.Batch(m.postNotice(notice(chat.NoticeInfo, nil, "Copied %s to clipboard.", tag)), tea.SetClipboard(tag))
@@ -210,7 +212,7 @@ func (m *Model) pressEntityControl(ctl cards.Control) tea.Cmd {
 func cardAttachment(card cards.Card) editor.Attachment {
 	return editor.Attachment{
 		Type:  card.Ref.Kind.Key(),
-		ID:    cmp.Or(card.ID, card.Ref.Key),
+		ID:    cmp.Or(card.Ref.ID, card.Ref.Key),
 		Label: cmp.Or(card.Name, card.Ref.Key),
 	}
 }

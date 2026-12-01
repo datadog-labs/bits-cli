@@ -43,7 +43,7 @@ func TestServiceCard(t *testing.T) {
 			status:  &Status{"critical", Alert},
 			signals: []Span{{Text: "2 service health monitors", Tone: Alert}, {Text: "3 monitors alerting", Tone: Alert}, {Text: "1 new issue", Tone: Warn}, {Text: "12% of requests erroring", Tone: Warn}, {Text: "3 brand new signal", Tone: Warn}, {Text: "2 query regressions", Tone: Warn}, {Text: "1 monitor warning", Tone: Warn}},
 			metrics: []Metric{{"1234", "req/s"}, {"<0.01%", "errors"}, {"812ms", "p95"}},
-			context: []Span{{Ref: Ref{Team, "checkout"}}, {Text: "web", Tone: Muted}, {Text: "tier 1", Tone: Muted}, {Text: "go", Tone: Muted}, {Text: "#checkout", Tone: Muted}},
+			context: []Span{{Ref: Ref{Kind: Team, Key: "checkout"}}, {Text: "web", Tone: Muted}, {Text: "tier 1", Tone: Muted}, {Text: "go", Tone: Muted}, {Text: "#checkout", Tone: Muted}},
 			prompts: []string{"Why is checkout-api critical?", "What changed in checkout-api in the last hour?"},
 		},
 		{
@@ -80,7 +80,7 @@ func TestServiceCard(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := tc.data.Card()
-			if c.Ref != (Ref{Service, tc.data.Service.Name}) || c.Page != c.Ref.Page() || c.Name != tc.cardName {
+			if c.Ref != (Ref{Kind: Service, Key: tc.data.Service.Name}) || c.Page != c.Ref.Page() || c.Name != tc.cardName {
 				t.Errorf("identity = %+v, %q, %q", c.Ref, c.Page, c.Name)
 			}
 			if (c.Status == nil) != (tc.status == nil) || c.Status != nil && *c.Status != *tc.status {

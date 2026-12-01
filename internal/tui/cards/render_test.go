@@ -17,11 +17,11 @@ var sty = styles.Default(true).Card
 // prompts (two): 9 rows tight, 13 with a blank row between its 5 blocks.
 // Blank rows go after links, prose, and the second prompt.
 var checkout = Card{
-	Ref:     Ref{Service, "checkout-api"},
+	Ref:     Ref{Kind: Service, Key: "checkout-api"},
 	Status:  &Status{Text: "critical", Tone: Alert},
 	Signals: []Span{{Text: "2 service health monitors", Tone: Alert}, {Text: "3 new issues", Tone: Warn}},
 	Metrics: []Metric{{"42.5", "req/s"}, {"1.8%", "errors"}, {"812ms", "p95"}},
-	Context: []Span{{Ref: Ref{Team, "checkout"}}, {Text: "web", Tone: Muted}, {Text: "tier 1", Tone: Muted}},
+	Context: []Span{{Ref: Ref{Kind: Team, Key: "checkout"}}, {Text: "web", Tone: Muted}, {Text: "tier 1", Tone: Muted}},
 	About:   "Checkout, carts, and payments.",
 	Links:   []assistant.Link{{Name: "Runbook", URL: "https://wiki.example/run"}, {Name: "Repo", URL: "git@example:shop"}},
 	Prompts: []string{"Why is checkout-api critical?", "What changed in checkout-api?"},
@@ -169,12 +169,12 @@ func TestRenderSelected(t *testing.T) {
 func TestRenderEscapesServerText(t *testing.T) {
 	evil := "\x1b[31mred\x1b]8;;https://evil\a"
 	c := Card{
-		Ref:     Ref{Service, "a" + evil},
+		Ref:     Ref{Kind: Service, Key: "a" + evil},
 		Name:    evil,
 		Status:  &Status{Text: evil, Tone: Warn},
 		Signals: []Span{{Text: evil}},
 		Metrics: []Metric{{evil, evil}},
-		Context: []Span{{Text: evil}, {Text: evil, Ref: Ref{Team, evil}}},
+		Context: []Span{{Text: evil}, {Text: evil, Ref: Ref{Kind: Team, Key: evil}}},
 		About:   evil,
 		Links:   []assistant.Link{{Name: evil, URL: "https://x"}},
 		Prompts: []string{evil},
@@ -193,8 +193,8 @@ func TestTitle(t *testing.T) {
 		want string
 	}{
 		{checkout, "service:checkout-api  ● critical"},
-		{Card{Ref: Ref{Team, "payments"}, Name: "Payments"}, "Payments team:payments"},
-		{Pending(Ref{Team, "payments"}), "team:payments  looking up…"},
+		{Card{Ref: Ref{Kind: Team, Key: "payments"}, Name: "Payments"}, "Payments team:payments"},
+		{Pending(Ref{Kind: Team, Key: "payments"}), "team:payments  looking up…"},
 	} {
 		if got := ansi.Strip(Title(tc.card, sty)); got != tc.want {
 			t.Errorf("Title = %q, want %q", got, tc.want)

@@ -21,7 +21,7 @@ func TestTeamCard(t *testing.T) {
 				Monitors: []assistant.MonitorCount{{Status: "Alert", Count: 2}, {Status: "No Data", Count: 4}},
 			},
 			want: Card{
-				Ref: Ref{Team, "payments"}, ID: "u/1", Name: "Payments", Page: "/teams/u%2F1/payments", About: "Money.",
+				Ref: Ref{Kind: Team, Key: "payments", ID: "u/1"}, Name: "Payments", Page: "/teams/u%2F1/payments", About: "Money.",
 				Signals: []Span{{Text: "2 monitors alerting", Tone: Alert}},
 				Context: []Span{{Text: "12 members", Tone: Muted}},
 			},
@@ -30,7 +30,7 @@ func TestTeamCard(t *testing.T) {
 			name: "bare",
 			data: TeamData{Team: assistant.Team{Name: "ops", Handle: "ops", Description: "Long.", UserCount: 1}, MonitorsErr: errors.New("boom")},
 			want: Card{
-				Ref: Ref{Team, "ops"}, About: "Long.",
+				Ref: Ref{Kind: Team, Key: "ops"}, About: "Long.",
 				Signals: []Span{{Text: "monitors could not load", Tone: Muted}},
 				Context: []Span{{Text: "1 member", Tone: Muted}},
 			},
@@ -38,7 +38,7 @@ func TestTeamCard(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := tc.data.Card()
-			if c.Ref != tc.want.Ref || c.ID != tc.want.ID || c.Name != tc.want.Name || c.Page != tc.want.Page || c.About != tc.want.About || c.Status != nil {
+			if c.Ref != tc.want.Ref || c.Name != tc.want.Name || c.Page != tc.want.Page || c.About != tc.want.About || c.Status != nil {
 				t.Errorf("card = %+v, want %+v", c, tc.want)
 			}
 			if !slices.Equal(c.Signals, tc.want.Signals) || !slices.Equal(c.Context, tc.want.Context) {
