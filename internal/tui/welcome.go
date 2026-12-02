@@ -72,7 +72,7 @@ func (m *Model) splashPanel() (string, int) {
 		isDark:    m.styles.IsDark,
 		graphics:  m.graphics.Support,
 		version:   m.version,
-		workspace: m.workspaceDisplayPath,
+		workspace: m.workspaceLabel(),
 		user:      m.currentUser,
 		site:      runtime.Backend.Site,
 		model:     runtime.Model,
@@ -153,7 +153,7 @@ func (m *Model) welcomeFacts(width int) string {
 		joinFacts(firstNonEmpty(m.currentUser.Name, m.currentUser.Handle, m.currentUser.Email),
 			strings.TrimSpace(m.currentUser.Organization), webHostOf(runtime.Backend.Site)),
 		joinFacts(runtime.Model, authenticationLabel(runtime.Backend.AuthenticationMode)),
-		m.workspaceDisplayPath,
+		m.workspaceLabel(),
 	} {
 		if value == "" {
 			continue

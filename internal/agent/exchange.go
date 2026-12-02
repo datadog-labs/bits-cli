@@ -115,8 +115,9 @@ func (x *roundsExchange) run(ctx context.Context, emit func(exchangeEvent) bool)
 }
 
 // send streams one request and returns the client calls it paused on. A
-// message flagged as an error fails the round once the stream ends, so its
-// trailing usage and conversation ID still arrive and its calls never run.
+// message flagged as an error is shown and fails the round once the stream
+// ends, so its trailing usage and conversation ID still arrive and its calls
+// never run.
 func (x *roundsExchange) send(ctx context.Context, message any, opts *assistant.SendOptions, emit func(exchangeEvent) bool) ([]ToolCall, error) {
 	var calls []ToolCall
 	var failure error
@@ -127,12 +128,7 @@ func (x *roundsExchange) send(ctx context.Context, message any, opts *assistant.
 			if msg.Content.Type == assistant.ContentClientToolCall {
 				calls = append(calls, toolCallOf(msg.Content))
 			}
-			if err := msg.Err(); err != nil {
-				failure = cmp.Or(failure, err)
-				// The server reuses the answer's message ID, so its text would
-				// read as part of the answer; the turn's error reports it.
-				msg.Content = assistant.Content{}
-			}
+			failure = cmp.Or(failure, msg.Err())
 			ev.message = &msg
 		}
 		if !emit(ev) {

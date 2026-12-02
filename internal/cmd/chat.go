@@ -11,12 +11,10 @@ import (
 	"github.com/datadog-labs/bits-cli/internal/agent"
 	"github.com/datadog-labs/bits-cli/internal/auth"
 	"github.com/datadog-labs/bits-cli/internal/tools"
-	exectool "github.com/datadog-labs/bits-cli/internal/tools/exec"
 	"github.com/datadog-labs/bits-cli/internal/tui"
 	loginui "github.com/datadog-labs/bits-cli/internal/tui/login"
 	"github.com/datadog-labs/bits-cli/internal/update"
 	"github.com/datadog-labs/bits-cli/internal/version"
-	"github.com/datadog-labs/bits-cli/internal/workspace"
 )
 
 func printLoggedOut(w io.Writer) error {
@@ -24,22 +22,17 @@ func printLoggedOut(w io.Writer) error {
 	return err
 }
 
-func runChat(parent context.Context, opts ChatOptions, stdout, stderr io.Writer) error {
+func runChat(parent context.Context, opts ChatOptions, stdout, stderr io.Writer) (err error) {
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	checker := update.New()
-	workspace, err := openCurrentWorkspace()
-	if err != nil {
-		return err
-	}
-	defer func() { _ = workspace.Close() }()
-	commands, err := newExecService(workspace)
+	local, err := openLocal(opts.DisableLocalAccess, ".")
 	if err != nil {
 		return err
 	}
 	// Commands may outlive the turn that started them, never the chat.
-	defer commands.Close()
-	root, err := startupModel(ctx, opts, workspace, commands, checker.Offer(ctx, !opts.NoUpdateCheck))
+	defer func() { err = errors.Join(err, local.Close()) }()
+	root, err := startupModel(ctx, opts, local, checker.Offer(ctx, !opts.NoUpdateCheck))
 	if err != nil {
 		return err
 	}
@@ -76,28 +69,36 @@ func runChat(parent context.Context, opts ChatOptions, stdout, stderr io.Writer)
 	// On a clean exit with an active conversation, surface how to get back to it.
 	// The conversation id is the server-side handle the Assistant API restores via
 	// --conversation; there is no local session store yet.
-	if err := printResumeHint(stdout, m.ConversationID()); err != nil {
+	opts.ConversationID = m.ConversationID()
+	if err := printResumeHint(stdout, opts); err != nil {
 		return err
 	}
 	return upgradeErr
 }
 
-// printResumeHint prints the resume line only for a backend-shaped conversation id.
-func printResumeHint(w io.Writer, conversationID string) error {
-	if !agent.ValidConversationID(conversationID) {
+// printResumeHint prints the command that resumes opts.ConversationID, only for
+// a backend-shaped id. The command keeps the options the conversation must not
+// lose: resuming with local access on would open the workspace in a
+// conversation the user meant to keep Datadog only.
+func printResumeHint(w io.Writer, opts ChatOptions) error {
+	if !agent.ValidConversationID(opts.ConversationID) {
 		return nil
 	}
-	_, err := fmt.Fprintf(w, "Resume this conversation with: bits --conversation %s\n", conversationID)
+	command := "bits --conversation " + opts.ConversationID
+	if opts.DisableLocalAccess {
+		command += " --" + disableLocalAccessFlag
+	}
+	_, err := fmt.Fprintf(w, "Resume this conversation with: %s\n", command)
 	return err
 }
 
-func startupModel(ctx context.Context, opts ChatOptions, workspace *workspace.Workspace, commands *exectool.ExecService, upgrade *update.Offer) (*tui.Model, error) {
-	return startupModelWithStore(ctx, opts, auth.DefaultStore(), workspace, commands, upgrade)
+func startupModel(ctx context.Context, opts ChatOptions, local localResources, upgrade *update.Offer) (*tui.Model, error) {
+	return startupModelWithStore(ctx, opts, auth.DefaultStore(), local, upgrade)
 }
 
-func startupModelWithStore(ctx context.Context, opts ChatOptions, store auth.CredentialStore, workspace *workspace.Workspace, commands *exectool.ExecService, upgrade *update.Offer) (*tui.Model, error) {
+func startupModelWithStore(ctx context.Context, opts ChatOptions, store auth.CredentialStore, local localResources, upgrade *update.Offer) (*tui.Model, error) {
 	toolUI := tools.NewUI()
-	clientTools := append(tools.NewClientTools(workspace, commands), tools.NewAskUserQuestionTool(toolUI), tools.NewHandoffTool())
+	clientTools := append(local.tools(), tools.NewAskUserQuestionTool(toolUI), tools.NewHandoffTool())
 	toolSet, err := agent.NewToolSet(clientTools...)
 	if err != nil {
 		return nil, err
@@ -110,9 +111,9 @@ func startupModelWithStore(ctx context.Context, opts ChatOptions, store auth.Cre
 		Visualization: widgets,
 		Tools:         toolSet,
 		ToolUI:        toolUI,
-		Commands:      commands,
+		Commands:      local.backgroundCommands(),
 		Version:       version.Build(),
-		Workspace:     workspace,
+		Workspace:     local.workspace,
 		Upgrade:       upgrade,
 		InitialPrompt: opts.InitialPrompt,
 		Logout: func(logoutCtx context.Context) (bool, error, error) {
@@ -127,7 +128,7 @@ func startupModelWithStore(ctx context.Context, opts ChatOptions, store auth.Cre
 		}
 		return engine, err
 	}
-	engine, err := bound(newEngine(ctx, opts, workspace, store))
+	engine, err := bound(newEngine(ctx, opts, local.workspace, store))
 	if err == nil {
 		return tui.New(engine, config), nil
 	}
@@ -152,6 +153,6 @@ func startupModelWithStore(ctx context.Context, opts ChatOptions, store auth.Cre
 		return loginErr
 	})
 	return tui.NewWithLogin(ctx, loginModel, func(factoryCtx context.Context) (*agent.Engine, error) {
-		return bound(newEngine(factoryCtx, opts, workspace, store))
+		return bound(newEngine(factoryCtx, opts, local.workspace, store))
 	}, config), nil
 }

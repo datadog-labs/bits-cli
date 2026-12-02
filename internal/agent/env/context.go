@@ -23,39 +23,50 @@ import (
 // localEnvironment is the model-facing description of the local machine. Its
 // XML encoding is the exact text sent to the assistant.
 type localEnvironment struct {
-	XMLName xml.Name  `xml:"local_environment"`
-	CWD     string    `xml:"cwd"`
-	Git     *localGit `xml:"git"`
-	Shell   string    `xml:"shell,omitempty"`
+	XMLName xml.Name `xml:"local_environment"`
+	// LocalAccess is on or off: it tells a resumed conversation whether the
+	// machine described by earlier blocks is still reachable.
+	LocalAccess string    `xml:"local_access"`
+	CWD         string    `xml:"cwd,omitempty"`
+	Git         *localGit `xml:"git"`
+	Shell       string    `xml:"shell,omitempty"`
 	// ShellVersion is the major.minor version of a PowerShell shell.
 	ShellVersion string `xml:"shell_version,omitempty"`
-	Platform     string `xml:"platform"`
+	Platform     string `xml:"platform,omitempty"`
 	// AppURL is the org's Datadog web origin, so links the model writes open
 	// on the user's site; it is empty when unknown.
 	AppURL string `xml:"datadog_app_url,omitempty"`
+	Note   string `xml:"note,omitempty"`
 }
+
+// noLocalAccessNote tells the model why it has no local tools and how the
+// user gets them back. A resumed conversation may hold instructions and skill
+// catalogs from a session with local access; nothing else supersedes them.
+const noLocalAccessNote = "No local files or commands. Earlier project instructions and local skills no longer apply. For local work, the user restarts Bits without --disable-local-access."
 
 type localGit struct {
 	Root   string `xml:"root"`
 	Branch string `xml:"branch,omitempty"`
 }
 
-// UserContext returns a renderer for the local environment, or nil without
-// a workspace. Each call observes current Git state without retaining delivery state.
+// UserContext returns a renderer for the local environment of ws, or for a
+// session without local access when ws is nil. Each call observes current Git
+// state without retaining delivery state.
 func UserContext(ws *workspace.Workspace, appURL string) func(context.Context) string {
-	if ws == nil {
-		return nil
-	}
 	return func(ctx context.Context) string {
 		return renderLocalEnvironment(ctx, ws, appURL)
 	}
 }
 
 func renderLocalEnvironment(ctx context.Context, ws *workspace.Workspace, appURL string) string {
+	if ws == nil {
+		return marshalLocalEnvironment(localEnvironment{LocalAccess: "off", AppURL: appURL, Note: noLocalAccessNote})
+	}
 	env := localEnvironment{
-		CWD:      ws.Path(),
-		Platform: runtime.GOOS + "/" + runtime.GOARCH,
-		AppURL:   appURL,
+		LocalAccess: "on",
+		CWD:         ws.Path(),
+		Platform:    runtime.GOOS + "/" + runtime.GOARCH,
+		AppURL:      appURL,
 	}
 	if shell := ws.DefaultShellPath(); shell != "" {
 		env.Shell = filepath.Base(shell)
@@ -68,6 +79,10 @@ func renderLocalEnvironment(ctx context.Context, ws *workspace.Workspace, appURL
 	if repository := ws.Repository(ctx); repository.State == workspace.RepositoryPresent {
 		env.Git = &localGit{Root: repository.Root, Branch: repository.Branch}
 	}
+	return marshalLocalEnvironment(env)
+}
+
+func marshalLocalEnvironment(env localEnvironment) string {
 	out, err := xml.MarshalIndent(env, "", "  ")
 	if err != nil {
 		return ""

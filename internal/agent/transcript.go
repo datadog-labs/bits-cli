@@ -156,6 +156,9 @@ func (t *Transcript) AppendMessage(msg assistant.Message) (Block, bool) {
 func (t *Transcript) fold(msg assistant.Message) (Block, bool) {
 	switch kind := msg.Content.Kind(); kind {
 	case assistant.KindText:
+		if msg.IsError {
+			return t.appendError(msg)
+		}
 		return t.appendMarkdown(msg)
 	case assistant.KindReasoning:
 		return t.appendReasoning(msg)
@@ -181,6 +184,16 @@ func (t *Transcript) fold(msg assistant.Message) (Block, bool) {
 		return Block{}, false
 	}
 	return Block{}, false
+}
+
+// appendError folds a message reporting that the turn failed into a block of
+// its own, apart from the answer.
+func (t *Transcript) appendError(msg assistant.Message) (Block, bool) {
+	if _, ok := t.index[BlockIDOf(msg)]; !ok && (msg.Content.Markdown == nil || msg.Content.Markdown.Content == "") {
+		// An error without text still shows that the turn failed.
+		msg.Content.Markdown = &assistant.MarkdownPayload{Content: msg.Err().Error()}
+	}
+	return t.appendMarkdown(msg)
 }
 
 // appendMarkdown appends a streamed answer-text fragment. Fragments sharing an
@@ -209,6 +222,7 @@ func (t *Transcript) appendMarkdown(msg assistant.Message) (Block, bool) {
 		MessageID: msg.MessageID,
 		AgentID:   msg.AgentID,
 		CreatedAt: msg.CreatedAt,
+		Error:     msg.IsError,
 		Markdown:  &assistant.MarkdownPayload{Content: acc.String()},
 	}
 	if b.Role == assistant.RoleUser {

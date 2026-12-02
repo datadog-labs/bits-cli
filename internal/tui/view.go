@@ -434,11 +434,23 @@ func (m *Model) lowerPaneText() (width, indent int) {
 	return width, min(m.editor.ContentOffset(), max(0, width-1))
 }
 
+// noWorkspaceLabel stands in for the workspace path when the session has no
+// local access.
+const noWorkspaceLabel = "No workspace"
+
+// workspaceLabel names the session's workspace in the chat chrome.
+func (m *Model) workspaceLabel() string {
+	if m.workspaceDisplayPath == "" {
+		return noWorkspaceLabel
+	}
+	return m.workspaceDisplayPath
+}
+
 // chatFooter renders low-attention workspace and context usage metadata below
 // the editor.
 func (m *Model) chatFooter() string {
 	width, indent := m.lowerPaneText()
-	text := chatFooterText(m.workspaceDisplayPath, m.turbo(), m.backgroundCommands.label(), m.state.Usage, max(1, width-indent))
+	text := chatFooterText(m.workspaceLabel(), m.turbo(), m.backgroundCommands.label(), m.state.Usage, max(1, width-indent))
 	if m.quitConfirm.armed {
 		text = ansi.Truncate(quitConfirmHint, max(1, width-indent), "…")
 	}

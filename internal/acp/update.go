@@ -105,7 +105,8 @@ func (m *mirror) updates(state agent.State) []acp.SessionUpdate {
 			card = func(seen bool) acp.SessionUpdate { return toolUpdate(m.root, acp.ToolCallId(name), block, seen) }
 		case block.Widget != nil, block.App != nil, block.Dashboard != nil, block.Memory != nil:
 			card = func(seen bool) acp.SessionUpdate { return shownUpdate(acp.ToolCallId(name), block, seen) }
-		case block.Kind == assistant.KindText && block.Markdown != nil:
+		case block.Kind == assistant.KindText && block.Markdown != nil && !block.Error:
+			// A failed turn reports its error as the prompt's outcome.
 			out = append(out, text(&next, id, block, block.Markdown.Content, seen)...)
 		case block.Kind == assistant.KindProgress && block.Progress != nil:
 			// A background task's update reads as a message of its own, as

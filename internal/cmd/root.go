@@ -25,8 +25,10 @@ type ChatOptions struct {
 	AuthMode        auth.Mode
 	Site            string
 	PermissionsMode agent.PermissionsMode
-	NoUpdateCheck   bool
-	InitialPrompt   string
+	// DisableLocalAccess opens no workspace, so the session reaches only Datadog.
+	DisableLocalAccess bool
+	NoUpdateCheck      bool
+	InitialPrompt      string
 }
 
 // Execute builds a fresh command tree for args and runs it with ctx, writing
@@ -75,6 +77,9 @@ func newRootCommand(invoked *bool, stdout, stderr io.Writer) *cobra.Command {
 			if err := validateSiteSelection(mode, opts.Site, command.Flags().Changed("site")); err != nil {
 				return err
 			}
+			if err := validateLocalAccess(opts); err != nil {
+				return err
+			}
 			opts.AuthMode = mode
 			opts.PermissionsMode = permissions
 			if model, ok := os.LookupEnv("BITS_ASSISTANT_MODEL"); ok {
@@ -98,6 +103,7 @@ func newRootCommand(invoked *bool, stdout, stderr io.Writer) *cobra.Command {
 	root.Flags().StringArrayVar(&opts.SkillPaths, "skill", nil, "additional skill directory to discover (repeatable)")
 	root.Flags().StringVar(&authMode, "auth", string(auth.ModeAuto), "authentication mode: auto or api-key")
 	root.Flags().StringVar(&permissionsMode, "permissions", string(agent.ModeManual), "permissions mode: manual or skip-permissions")
+	root.Flags().BoolVar(&opts.DisableLocalAccess, disableLocalAccessFlag, false, disableLocalAccessUsage)
 	root.Flags().BoolVar(&turbo, "turbo", false, "start in turbo mode: faster responses that cost more")
 	root.Flags().StringVar(&opts.Site, "site", "", "Datadog API site for api-key authentication")
 	root.Flags().StringVar(

@@ -15,6 +15,7 @@ type handoffBackend struct {
 	history   []assistant.Message
 	responses []assistant.ClientToolResponse
 	tools     []assistant.ClientTool
+	context   string
 	sends     int
 }
 
@@ -29,6 +30,7 @@ func (b *handoffBackend) ConversationHistory(context.Context, assistant.Conversa
 func (b *handoffBackend) Send(_ context.Context, message any, opts assistant.SendOptions, emit func(assistant.AssistantResponse) error) (string, error) {
 	b.sends++
 	b.tools = opts.ClientTools
+	b.context = opts.CustomUserContext
 	b.responses, _ = message.([]assistant.ClientToolResponse)
 	var response assistant.AssistantResponse
 	response.Data.Attributes.StructuredMessage = assistant.AssistantMessage("local", assistant.TextContent("Reading the repository."))

@@ -15,7 +15,6 @@ import (
 	"github.com/datadog-labs/bits-cli/internal/auth"
 	"github.com/datadog-labs/bits-cli/internal/tools"
 	"github.com/datadog-labs/bits-cli/internal/version"
-	"github.com/datadog-labs/bits-cli/internal/workspace"
 )
 
 // loginFlag makes `bits acp` sign in and exit: an editor runs it in a
@@ -107,26 +106,17 @@ func acpError(err error) error {
 // openACPSession builds an editor session's workspace, commands, tools and
 // engine at cwd, as the chat builds them at the working directory.
 func openACPSession(ctx context.Context, b agent.Backend, opts ChatOptions, conversationID, cwd string, ui *tools.UI, log *slog.Logger) (acp.Env, error) {
-	ws, err := workspace.Open(cwd)
+	local, err := openLocal(opts.DisableLocalAccess, cwd)
 	if err != nil {
 		return acp.Env{}, err
 	}
-	closeWorkspace := func() {
-		if err := ws.Close(); err != nil {
+	// The session is over only once no command it started is running.
+	release := func() {
+		if err := local.Close(); err != nil {
 			log.Warn("close workspace", "path", cwd, "err", err)
 		}
 	}
-	commands, err := newExecService(ws)
-	if err != nil {
-		closeWorkspace()
-		return acp.Env{}, err
-	}
-	release := func() {
-		// The session is over only once no command it started is running.
-		commands.Close()
-		closeWorkspace()
-	}
-	list := tools.NewClientTools(ws, commands)
+	list := local.tools()
 	if ui != nil {
 		list = append(list, tools.NewAskUserQuestionTool(ui))
 	}
@@ -136,12 +126,12 @@ func openACPSession(ctx context.Context, b agent.Backend, opts ChatOptions, conv
 		return acp.Env{}, err
 	}
 	opts.ConversationID = conversationID
-	config, err := engineConfig(opts, ws)
+	config, err := engineConfig(opts, local.workspace)
 	if err != nil {
 		release()
 		return acp.Env{}, err
 	}
-	engine, err := newEngineOn(ctx, b, config, ws)
+	engine, err := newEngineOn(ctx, b, config, local.workspace)
 	if err != nil {
 		release()
 		return acp.Env{}, err

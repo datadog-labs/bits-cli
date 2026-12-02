@@ -1,0 +1,108 @@
+package cmd
+
+import (
+	"context"
+	"io"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/datadog-labs/bits-cli/internal/agent"
+	"github.com/datadog-labs/bits-cli/internal/agent/fake"
+	"github.com/datadog-labs/bits-cli/internal/assistant"
+	"github.com/datadog-labs/bits-cli/internal/tools/spec"
+)
+
+// recordingBackend keeps every request the engine sends the fake.
+type recordingBackend struct {
+	*fake.Fake
+	sent []assistant.SendOptions
+}
+
+func (b *recordingBackend) Send(ctx context.Context, message any, opts assistant.SendOptions, fn func(assistant.AssistantResponse) error) (string, error) {
+	b.sent = append(b.sent, opts)
+	return b.Fake.Send(ctx, message, opts, fn)
+}
+
+// What the backend receives is what leaves the machine: with no local access,
+// a session at a directory holding instructions and skills sends no client
+// tools and no context drawn from that directory, only that access is off.
+func TestLocalAccessDecidesWhatTheBackendReceives(t *testing.T) {
+	dir := t.TempDir()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	for path, content := range map[string]string{
+		"AGENTS.md":                      "Use tabs.",
+		".agents/skills/deploy/SKILL.md": "---\nname: deploy\ndescription: Ship it\n---\nbody",
+	} {
+		path = filepath.Join(dir, path)
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		access   string // what the model is told
+		disabled bool
+		tools    []string
+		local    bool
+	}{
+		{"on", false, []string{spec.ReadFile, spec.ListFiles, spec.GrepFiles, spec.WriteFile, spec.EditFile, spec.ExecCommand, spec.WaitCommand, spec.StopCommand}, true},
+		{"off", true, nil, false},
+	} {
+		t.Run(tc.access, func(t *testing.T) {
+			backend := &recordingBackend{Fake: fake.New()}
+			opts := ChatOptions{PermissionsMode: agent.ModeDeny, DisableLocalAccess: tc.disabled}
+			local, err := openLocal(tc.disabled, dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() {
+				if err := local.Close(); err != nil {
+					t.Error(err)
+				}
+			}()
+			toolSet, err := agent.NewToolSet(local.tools()...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			config, err := engineConfig(opts, local.workspace)
+			if err != nil {
+				t.Fatal(err)
+			}
+			engine, err := newEngineOn(context.Background(), backend, config, local.workspace)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer engine.Close()
+			run := RunOptions{Prompt: `say("ok")`, Delivery: "adeep"}
+			if err := runEngineTurn(context.Background(), engine, agent.TurnInput{Tools: toolSet}, run, io.Discard); err != nil {
+				t.Fatal(err)
+			}
+			if len(backend.sent) != 1 {
+				t.Fatalf("requests = %d, want 1", len(backend.sent))
+			}
+			sent := backend.sent[0]
+			var names []string
+			for _, tool := range sent.ClientTools {
+				names = append(names, tool.Name)
+			}
+			if !slices.Equal(names, tc.tools) {
+				t.Errorf("client tools = %q, want %q", names, tc.tools)
+			}
+			if want := "<local_access>" + tc.access + "</local_access>"; !strings.Contains(sent.CustomUserContext, want) {
+				t.Errorf("context lacks %s:\n%s", want, sent.CustomUserContext)
+			}
+			for _, local := range []string{"Use tabs.", "deploy", dir} {
+				if got := strings.Contains(sent.CustomUserContext, local); got != tc.local {
+					t.Errorf("context has %q = %v, want %v:\n%s", local, got, tc.local, sent.CustomUserContext)
+				}
+			}
+		})
+	}
+}

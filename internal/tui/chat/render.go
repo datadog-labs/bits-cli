@@ -89,6 +89,9 @@ func (r *blockRenderer) renderText(it agent.Block, width int, sty Styles) string
 	if it.Role == assistant.RoleUser {
 		return renderUser(text, it.Context, width, sty)
 	}
+	if it.Error {
+		return renderNotice(Notice{Level: NoticeError, Text: text}, width, sty)
+	}
 	return r.markdown.Render(text, width, sty.Markdown)
 }
 

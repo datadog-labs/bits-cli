@@ -230,6 +230,17 @@ func TestFrameAtClassifiesEveryRow(t *testing.T) {
 	}
 }
 
+// Without local access the footer names the missing workspace instead of
+// dropping the slot.
+func TestChatFooterWithoutWorkspace(t *testing.T) {
+	m := newShell()
+	m.mode = ModeChat
+	m.resize(80, 24)
+	if footer := ansi.Strip(m.chatFooter()); !strings.Contains(footer, noWorkspaceLabel) {
+		t.Fatalf("footer = %q, want %q", footer, noWorkspaceLabel)
+	}
+}
+
 // TestChatFooterUsesSecondaryText pins the row below the composer to the
 // readable text level rather than the texture level.
 func TestChatFooterUsesSecondaryText(t *testing.T) {

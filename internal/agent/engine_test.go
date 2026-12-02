@@ -1399,9 +1399,9 @@ func TestTurnFailsOnServerErrorMessage(t *testing.T) {
 		wantErr  string // empty for a completed turn
 		want     []string
 	}{
-		{name: "error after partial answer", messages: []string{answer, flagged, usage}, wantErr: "Token rate limit exceeded.", want: []string{"partial"}},
-		{name: "error without text", messages: []string{strings.Replace(flagged, "Token rate limit exceeded.", "", 1)}, wantErr: "the assistant ended the turn with an error"},
-		{name: "error with a client call", messages: []string{call, flagged}, wantErr: "Token rate limit exceeded.", want: []string{"clock"}},
+		{name: "error after partial answer", messages: []string{answer, flagged, usage}, wantErr: "Token rate limit exceeded.", want: []string{"partial", "error:Token rate limit exceeded."}},
+		{name: "error without text", messages: []string{strings.Replace(flagged, "Token rate limit exceeded.", "", 1)}, wantErr: "the assistant ended the turn with an error", want: []string{"error:the assistant ended the turn with an error"}},
+		{name: "error with a client call", messages: []string{call, flagged}, wantErr: "Token rate limit exceeded.", want: []string{"clock", "error:Token rate limit exceeded."}},
 		{name: "answer mentioning an error", messages: []string{unflagged}, want: []string{"The error rate is 2%."}},
 		{name: "tool error", messages: []string{toolCall, toolError, answer}, want: []string{"search", "partial"}},
 	} {
@@ -1450,6 +1450,8 @@ func TestTurnFailsOnServerErrorMessage(t *testing.T) {
 			var got []string
 			for _, b := range state.Blocks[1:] {
 				switch {
+				case b.Error:
+					got = append(got, "error:"+b.Markdown.Content)
 				case b.Markdown != nil:
 					got = append(got, b.Markdown.Content)
 				case b.Tool != nil:

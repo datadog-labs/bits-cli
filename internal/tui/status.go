@@ -139,6 +139,7 @@ func (m *Model) statusRuntime() statusview.Runtime {
 		Model:               runtime.Model,
 		PermissionsMode:     permissionsMode,
 		Turbo:               m.turbo(),
+		LocalAccessOff:      m.workspace == nil,
 		Phase:               phaseName(m.chatPhase),
 		Connectivity:        m.statusConnectivity(),
 		Usage:               m.state.Usage,
