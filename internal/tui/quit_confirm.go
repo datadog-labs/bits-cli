@@ -26,6 +26,10 @@ func (m *Model) handleCtrlC() tea.Cmd {
 	case m.cancellable():
 		cmd = m.interruptOperation()
 	}
+	if m.composerHasDraft() || m.cancellable() {
+		m.quitConfirm.armed = false
+		return cmd
+	}
 	m.quitConfirm.armed = true
 	m.quitConfirm.token++
 	token := m.quitConfirm.token

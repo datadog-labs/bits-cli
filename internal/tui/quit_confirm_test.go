@@ -134,9 +134,15 @@ func TestCtrlCDraftThenTurnThenQuit(t *testing.T) {
 	if m.editor.Value() != "" || cancelled || isQuitCmd(cmd) {
 		t.Fatal("first ctrl+c must only clear the draft")
 	}
+	if m.quitConfirm.armed || strings.Contains(m.chatFooter(), quitConfirmHint) {
+		t.Fatal("exit hint shown while the next ctrl+c only interrupts the turn")
+	}
 	_, cmd = m.Update(ctrlC)
 	if !cancelled || isQuitCmd(cmd) {
 		t.Fatal("second ctrl+c must only interrupt the turn")
+	}
+	if !m.quitConfirm.armed || !strings.Contains(m.chatFooter(), quitConfirmHint) {
+		t.Fatalf("footer = %q, want exit hint once the next ctrl+c quits", m.chatFooter())
 	}
 	_, cmd = m.Update(ctrlC)
 	if !isQuitCmd(cmd) {
