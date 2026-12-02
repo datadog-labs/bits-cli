@@ -251,6 +251,7 @@ func (*Fake) LookupIncident(ctx context.Context, id string) (assistant.Incident,
 		PublicID: 42, Title: "Checkout errors", Severity: "SEV-2", State: "active", Category: "live",
 		Created: time.Now().Add(-2 * time.Hour), CustomerImpacted: true,
 		Services: []string{"checkout-api"}, Teams: []string{"checkout"},
+		Channels: []assistant.Link{{Name: "#incident-42", URL: "https://example.com/slack/incident-42"}},
 	}, nil
 }
 

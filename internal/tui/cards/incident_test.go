@@ -23,6 +23,7 @@ func TestIncidentCard(t *testing.T) {
 				Created: now.Add(-2 * time.Hour), CustomerImpacted: true,
 				// A field holds what people typed: only a name a tag could hold opens a card.
 				Services: []string{"checkout-api", "Checkout API"}, Teams: []string{"checkout"},
+				Channels: []assistant.Link{{Name: "#incident-42", URL: "https://slack.com/app_redirect?channel=C1"}},
 			},
 			want: Card{
 				Ref: Ref{Kind: Incident, Key: "42"}, Name: "Checkout errors", Page: "/incidents/42",
@@ -33,6 +34,7 @@ func TestIncidentCard(t *testing.T) {
 					{Ref: Ref{Kind: Team, Key: "checkout"}},
 					{Text: "declared 2h ago", Tone: Muted},
 				},
+				Links:   []assistant.Link{{Name: "#incident-42", URL: "https://slack.com/app_redirect?channel=C1"}},
 				Prompts: prompts,
 			},
 		},

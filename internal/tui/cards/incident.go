@@ -25,7 +25,7 @@ var incidentTones = map[string]Tone{"live": Alert, "resolved": OK, "completed": 
 // incidentCard builds the card of in as of now.
 func incidentCard(in assistant.Incident, now time.Time) Card {
 	ref := Ref{Kind: Incident, Key: strconv.FormatInt(in.PublicID, 10)}
-	c := Card{Ref: ref, Name: in.Title, Page: ref.Page()}
+	c := Card{Ref: ref, Name: in.Title, Page: ref.Page(), Links: in.Channels}
 	var status []string
 	// UNKNOWN is the severity of an incident nobody has rated.
 	if in.Severity != "" && in.Severity != "UNKNOWN" {

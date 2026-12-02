@@ -19,7 +19,7 @@ import (
 // Link is a labeled URL an entity points to, such as a runbook or a repo.
 type Link struct {
 	Name string `json:"name"`
-	Type string `json:"type"` // the catalog's link type (repo, doc, runbook…); "" for team links
+	Type string `json:"type"` // the catalog's link type (repo, doc, runbook…); "" for team and incident links
 	URL  string `json:"url"`
 }
 
@@ -318,10 +318,12 @@ type Incident struct {
 	CustomerImpacted bool
 	// Services are service names, Teams team handles.
 	Services, Teams []string
+	// Channels link the Slack channels the incident is run in.
+	Channels []Link
 }
 
 // LookupIncident fetches the incident whose public id, the number its page
-// shows, is id.
+// shows, is id, and the Slack channels of its integrations.
 func (c *Client) LookupIncident(ctx context.Context, id string) (Incident, error) {
 	type values struct {
 		Value []string `json:"value"`
@@ -344,15 +346,38 @@ func (c *Client) LookupIncident(ctx context.Context, id string) (Incident, error
 				} `json:"fields"`
 			} `json:"attributes"`
 		} `json:"data"`
+		Included []struct {
+			Type       string `json:"type"`
+			Attributes struct {
+				// Each integration's metadata has its own shape: a Slack
+				// one lists channels.
+				Metadata struct {
+					Channels []struct {
+						Name string `json:"channel_name"`
+						URL  string `json:"redirect_url"`
+					} `json:"channels"`
+				} `json:"metadata"`
+			} `json:"attributes"`
+		} `json:"included"`
 	}
-	if err := c.getJSON(ctx, "/api/v2/incidents/"+url.PathEscape(id), nil, &document); err != nil {
+	query := url.Values{"include": {"integrations"}}
+	if err := c.getJSON(ctx, "/api/v2/incidents/"+url.PathEscape(id), query, &document); err != nil {
 		return Incident{}, fmt.Errorf("look up incident %s: %w", id, err)
 	}
 	a := document.Data.Attributes
-	return Incident{
+	out := Incident{
 		PublicID: a.PublicID, Title: a.Title, Severity: a.Severity, State: a.State, Category: a.Fields.Category.Value,
 		Created: a.Created, CustomerImpacted: a.CustomerImpacted, Services: a.Fields.Services.Value, Teams: a.Fields.Teams.Value,
-	}, nil
+	}
+	for _, included := range document.Included {
+		if included.Type != "incident_integrations" {
+			continue
+		}
+		for _, ch := range included.Attributes.Metadata.Channels {
+			out.Channels = append(out.Channels, Link{Name: ch.Name, URL: ch.URL})
+		}
+	}
+	return out, nil
 }
 
 // getJSON GETs path with query and decodes the JSON response into dst.

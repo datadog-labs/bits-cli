@@ -239,11 +239,19 @@ func TestLookupIncident(t *testing.T) {
 				"severity": {"type": "dropdown", "value": "SEV-2"},
 				"state_category": {"type": "dropdown", "value": "live"},
 				"services": {"type": "autocomplete", "value": ["checkout-api", "web-store"]},
-				"teams": {"type": "autocomplete", "value": ["checkout"]}}}}}`,
+				"teams": {"type": "autocomplete", "value": ["checkout"]}}}},
+			"included": [
+				{"type": "incident_integrations", "attributes": {"integration_type": 1, "metadata": {"channels": [
+					{"channel_id": "C0CN", "channel_name": "#incident-20995", "redirect_url": "https://slack.com/app_redirect?channel=C0CN"}]}}},
+				{"type": "incident_integrations", "attributes": {"integration_type": 2, "metadata": {"meetings": [
+					{"join_url": "https://zoom.example/j/1"}]}}},
+				{"type": "users", "attributes": {"metadata": {"channels": [{"channel_name": "#not-an-integration"}]}}}
+			]}`,
 			want: Incident{
 				PublicID: 20995, Title: "Checkout errors", Severity: "SEV-2", State: "active", Category: "live",
 				Created: time.Date(2026, 12, 2, 8, 20, 8, 233681000, time.UTC), CustomerImpacted: true,
 				Services: []string{"checkout-api", "web-store"}, Teams: []string{"checkout"},
+				Channels: []Link{{Name: "#incident-20995", URL: "https://slack.com/app_redirect?channel=C0CN"}},
 			},
 		},
 		{
@@ -255,7 +263,7 @@ func TestLookupIncident(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := testClient(t, func(w http.ResponseWriter, r *http.Request) {
-				if r.Method != http.MethodGet || r.URL.Path != "/api/v2/incidents/20995" || r.URL.RawQuery != "" {
+				if r.Method != http.MethodGet || r.URL.Path != "/api/v2/incidents/20995" || r.URL.RawQuery != "include=integrations" {
 					t.Errorf("request = %s %s", r.Method, r.URL)
 				}
 				w.WriteHeader(tc.status)
