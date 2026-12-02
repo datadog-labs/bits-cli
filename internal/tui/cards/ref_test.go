@@ -15,6 +15,12 @@ func TestParseTag(t *testing.T) {
 		{"team:payments", Ref{Kind: Team, Key: "payments"}, true, "", true},
 		{"host:i-0a4f", Ref{Kind: Host, Key: "i-0a4f"}, true, "/infrastructure?host=i-0a4f", false},
 		{"host:a:b&c", Ref{Kind: Host, Key: "a:b&c"}, true, "/infrastructure?host=a%3Ab%26c", false},
+		{"monitor:12345", Ref{Kind: Monitor, Key: "12345"}, true, "/monitors/12345", true},
+		{"incident:42", Ref{Kind: Incident, Key: "42"}, true, "/incidents/42", true},
+		{"monitor:latency", Ref{}, false, "", false}, // a monitor is keyed by its number
+		{"incident:-1", Ref{}, false, "", false},
+		{"monitor:007", Ref{}, false, "", false}, // monitor:7 is the one tag of that monitor
+		{"monitor:0", Ref{}, false, "", false},
 		{"env:prod", Ref{}, false, "", false}, // no entity: no card
 		{"service:", Ref{}, false, "", false},
 		{"service: x", Ref{}, false, "", false},

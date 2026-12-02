@@ -2,6 +2,8 @@ package cards
 
 import (
 	"errors"
+	"strconv"
+	"time"
 
 	"github.com/datadog-labs/bits-cli/internal/assistant"
 )
@@ -91,4 +93,17 @@ func Failed(ref Ref, err error) Card {
 		status = &Status{Text: missing, Tone: Muted}
 	}
 	return Card{Ref: ref, Status: status, Page: ref.Page()}
+}
+
+// elapsed is d in its largest whole unit: "40s", "14m", "5h", "3d".
+func elapsed(d time.Duration) string {
+	switch {
+	case d < time.Minute:
+		return strconv.Itoa(max(0, int(d.Seconds()))) + "s"
+	case d < time.Hour:
+		return strconv.Itoa(int(d.Minutes())) + "m"
+	case d < 48*time.Hour:
+		return strconv.Itoa(int(d.Hours())) + "h"
+	}
+	return strconv.Itoa(int(d.Hours()/24)) + "d"
 }

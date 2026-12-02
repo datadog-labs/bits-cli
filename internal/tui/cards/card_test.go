@@ -17,6 +17,8 @@ func TestFailed(t *testing.T) {
 	}{
 		{Ref{Kind: Service, Key: "x"}, notFound, Status{"not in the Software Catalog", Muted}},
 		{Ref{Kind: Team, Key: "x"}, notFound, Status{"no Datadog team has this handle", Muted}},
+		{Ref{Kind: Monitor, Key: "1"}, notFound, Status{"no monitor has this id", Muted}},
+		{Ref{Kind: Incident, Key: "1"}, notFound, Status{"no incident has this id", Muted}},
 		{Ref{Kind: Host, Key: "x"}, notFound, Status{"could not look up", Warn}},
 		{Ref{Kind: Service, Key: "x"}, errors.New("timeout"), Status{"could not look up", Warn}},
 	} {

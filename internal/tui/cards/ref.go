@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/url"
+	"strconv"
 	"strings"
 	"unicode"
 
@@ -17,6 +18,8 @@ const (
 	Service Kind = iota
 	Team
 	Host
+	Monitor
+	Incident
 )
 
 // kinds is indexed by Kind. The server's prompt asks the model to write
@@ -24,11 +27,12 @@ const (
 // key. page is the entity's web route built from the tag alone, nil when the
 // route needs a lookup. missing says what a lookup that found nothing means:
 // a tag can name a service the catalog lacks, and a catalog owner can be text
-// that is no team.
+// that is no team. numeric kinds are keyed by a number.
 var kinds = [...]struct {
 	key     string
 	page    func(key string) string
 	missing string
+	numeric bool
 }{
 	Service: {key: "service", missing: "not in the Software Catalog", page: func(name string) string {
 		return "/apm/entity/" + url.PathEscape("service:"+name)
@@ -37,6 +41,12 @@ var kinds = [...]struct {
 	Team: {key: "team", missing: "no Datadog team has this handle"},
 	Host: {key: "host", page: func(name string) string {
 		return "/infrastructure?" + url.Values{"host": {name}}.Encode()
+	}},
+	Monitor: {key: "monitor", missing: "no monitor has this id", numeric: true, page: func(id string) string {
+		return "/monitors/" + id
+	}},
+	Incident: {key: "incident", missing: "no incident has this id", numeric: true, page: func(id string) string {
+		return "/incidents/" + id
 	}},
 }
 
@@ -57,15 +67,29 @@ type Ref struct {
 // prose in code, not tags.
 func ParseTag(tag string) (Ref, bool) {
 	key, value, ok := strings.Cut(tag, ":")
-	if !ok || value == "" || strings.ContainsFunc(value, unicode.IsSpace) {
+	if !ok {
 		return Ref{}, false
 	}
 	for kind, k := range kinds {
 		if k.key == key {
-			return Ref{Kind: Kind(kind), Key: value}, true
+			return parseKey(Kind(kind), value)
 		}
 	}
 	return Ref{}, false
+}
+
+// parseKey returns the entity of kind keyed by key, or false when key cannot
+// name one. A number is written one way, so one entity has one Ref.
+func parseKey(kind Kind, key string) (Ref, bool) {
+	if key == "" || strings.ContainsFunc(key, unicode.IsSpace) {
+		return Ref{}, false
+	}
+	if kinds[kind].numeric {
+		if n, err := strconv.ParseUint(key, 10, 63); err != nil || strconv.FormatUint(n, 10) != key || n == 0 {
+			return Ref{}, false
+		}
+	}
+	return Ref{Kind: kind, Key: key}, true
 }
 
 // Tag returns the entity as the assistant writes it.
@@ -80,6 +104,10 @@ func (k Kind) lookup() func(context.Context, *agent.Engine, string) (Card, error
 		return lookupService
 	case Team:
 		return lookupTeam
+	case Monitor:
+		return lookupMonitor
+	case Incident:
+		return lookupIncident
 	case Host:
 	}
 	return nil
