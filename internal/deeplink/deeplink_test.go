@@ -32,7 +32,7 @@ var parseCases = []struct {
 	{"uppercase scheme and host", "DATADOG-BITS-CLI://OPEN?conversation=" + id, nil},
 	{"root path", "datadog-bits-cli://open/?conversation=" + id, nil},
 	{"percent-encoded id", "datadog-bits-cli://open?conversation=" + strings.ReplaceAll(id, "-", "%2D"), nil},
-	{"ignored params", "datadog-bits-cli://open?q=hello&conversation=" + id + "&repo=x", nil},
+	{"ignored params", "datadog-bits-cli://open?q=hello&conversation=" + id + "&branch=x", nil},
 
 	{"https", "https://open?conversation=" + id, errInvalidLink},
 	{"unparsable URL", "datadog-bits-cli://op%zzen?conversation=" + id, errInvalidLink},
@@ -142,6 +142,67 @@ func TestParseCwd(t *testing.T) {
 	}
 }
 
+var repoCases = []struct {
+	name string
+	raw  string
+	// want is the parsed Repo; empty means Parse rejects raw with
+	// errInvalidRepo.
+	want string
+}{
+	{"slug", repoLink("acme/widgets"), "acme/widgets"},
+	{"mixed case", repoLink("DataDog/Bits-CLI"), "datadog/bits-cli"},
+	{"shortest", repoLink("a/b"), "a/b"},
+	{"dots and underscores", repoLink("acme/my_repo.v2"), "acme/my_repo.v2"},
+	{"dot github", repoLink("acme/.github"), "acme/.github"},
+	{"trailing hyphen owner", repoLink("acme-/widgets"), "acme-/widgets"},
+	{"longest owner", repoLink(strings.Repeat("a", 39) + "/n"), strings.Repeat("a", 39) + "/n"},
+	{"longest name", repoLink("o/" + strings.Repeat("n", 100)), "o/" + strings.Repeat("n", 100)},
+	{"slash unescaped", "datadog-bits-cli://open?conversation=" + id + "&repo=acme/widgets", "acme/widgets"},
+
+	{"empty", repoLink(""), ""},
+	{"no slash", repoLink("widgets"), ""},
+	{"two slashes", repoLink("acme/widgets/x"), ""},
+	{"empty owner", repoLink("/widgets"), ""},
+	{"empty name", repoLink("acme/"), ""},
+	{"double slash", repoLink("acme//widgets"), ""},
+	{"leading hyphen owner", repoLink("-acme/widgets"), ""},
+	{"underscore owner", repoLink("ac_me/widgets"), ""},
+	{"dot owner", repoLink("ac.me/widgets"), ""},
+	{"owner too long", repoLink(strings.Repeat("a", 40) + "/n"), ""},
+	{"name too long", repoLink("o/" + strings.Repeat("n", 101)), ""},
+	{"dot name", repoLink("acme/."), ""},
+	{"parent name", repoLink("acme/.."), ""},
+	{"encoded parent name", "datadog-bits-cli://open?conversation=" + id + "&repo=acme%2F%2E%2E", ""},
+	{"space", repoLink("acme/wid gets"), ""},
+	{"backslash", repoLink(`acme\widgets`), ""},
+	{"non-ASCII", repoLink("acmé/widgets"), ""},
+	{"zero-width space", repoLink("acme/wid\u200bgets"), ""},
+	{"percent-encoded control", repoLink("acme/wid\x1bgets"), ""},
+	{"duplicate", repoLink("acme/widgets") + "&repo=acme%2Fwidgets", ""},
+	{"duplicate empty", repoLink("acme/widgets") + "&repo=", ""},
+}
+
+func repoLink(repo string) string {
+	return "datadog-bits-cli://open?conversation=" + id + "&repo=" + url.QueryEscape(repo)
+}
+
+func TestParseRepo(t *testing.T) {
+	for _, tc := range repoCases {
+		t.Run(tc.name, func(t *testing.T) {
+			link, err := Parse(tc.raw)
+			if tc.want == "" {
+				if !errors.Is(err, errInvalidRepo) || err.Error() != "invalid repo" {
+					t.Fatalf("Parse(%q) = %+v, %v; want errInvalidRepo", tc.raw, link, err)
+				}
+				return
+			}
+			if err != nil || link != (Link{Conversation: id, Repo: tc.want}) {
+				t.Fatalf("Parse(%q) = %+v, %v; want repo %q", tc.raw, link, err, tc.want)
+			}
+		})
+	}
+}
+
 func TestBuild(t *testing.T) {
 	cases := []struct {
 		link Link
@@ -149,6 +210,8 @@ func TestBuild(t *testing.T) {
 	}{
 		{Link{Conversation: id}, "datadog-bits-cli://open?conversation=" + id},
 		{Link{Conversation: id, Cwd: root + "my work"}, "datadog-bits-cli://open?conversation=" + id + "&cwd=" + escapedRoot + "my+work"},
+		{Link{Conversation: id, Repo: "acme/widgets"}, "datadog-bits-cli://open?conversation=" + id + "&repo=acme%2Fwidgets"},
+		{Link{Conversation: id, Cwd: root + "w", Repo: "acme/widgets"}, "datadog-bits-cli://open?conversation=" + id + "&cwd=" + escapedRoot + "w&repo=acme%2Fwidgets"},
 	}
 	for _, tc := range cases {
 		if got := Build(tc.link); got != tc.want {
@@ -163,6 +226,9 @@ func FuzzParse(f *testing.F) {
 	}
 	for _, tc := range cwdCases {
 		f.Add(cwdLink(tc.cwd))
+	}
+	for _, tc := range repoCases {
+		f.Add(tc.raw)
 	}
 	f.Fuzz(func(t *testing.T, raw string) {
 		link, err := Parse(raw)

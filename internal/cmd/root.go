@@ -29,7 +29,9 @@ type ChatOptions struct {
 	// DisableLocalAccess opens no workspace, so the session reaches only Datadog.
 	DisableLocalAccess bool
 	NoUpdateCheck      bool
-	InitialPrompt      string
+	// NoDeepLinks stops remembering clones for repo links.
+	NoDeepLinks   bool
+	InitialPrompt string
 	// StartupNotice is shown in the transcript once the chat is ready; zero
 	// shows nothing.
 	StartupNotice chat.Notice
@@ -123,6 +125,7 @@ func withEnvironment(opts ChatOptions) ChatOptions {
 		opts.InferenceMode = inferenceMode
 	}
 	opts.NoUpdateCheck = os.Getenv("BITS_NO_UPDATE_CHECK") == "1"
+	opts.NoDeepLinks = os.Getenv("BITS_NO_DEEP_LINKS") == "1"
 	return opts
 }
 

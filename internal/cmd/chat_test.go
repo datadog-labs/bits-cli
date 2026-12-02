@@ -4,6 +4,10 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -12,9 +16,11 @@ import (
 
 	"github.com/datadog-labs/bits-cli/internal/agent"
 	"github.com/datadog-labs/bits-cli/internal/auth"
+	"github.com/datadog-labs/bits-cli/internal/deeplink"
 	"github.com/datadog-labs/bits-cli/internal/site"
 	exectool "github.com/datadog-labs/bits-cli/internal/tools/exec"
 	"github.com/datadog-labs/bits-cli/internal/workspace"
+	"github.com/gofrs/flock"
 )
 
 func TestPrintLoggedOutUsesOneSuccessMessage(t *testing.T) {
@@ -241,6 +247,118 @@ func TestPrintResumeHintOnlyForValidConversationID(t *testing.T) {
 		}
 		if out.Len() != 0 {
 			t.Fatalf("%s: hint = %q, want no output", name, out.String())
+		}
+	}
+}
+
+func TestRememberCheckout(t *testing.T) {
+	cases := []struct {
+		name        string
+		noDeepLinks bool
+		// folder is where the chat starts, relative to base; empty means no
+		// workspace.
+		folder string
+		// locked holds the index lock, as another chat recording would.
+		locked bool
+		// want are the clones of acme/widgets recorded, relative to base.
+		want []string
+	}{
+		{name: "opted out", noDeepLinks: true, folder: "widgets"},
+		{name: "no workspace"},
+		{name: "clone", folder: "widgets", want: []string{"widgets"}},
+		{name: "not a clone", folder: "plain"},
+		// The record skips a busy lock, so it never holds up exit: this row
+		// hangs, not fails, if it starts waiting.
+		{name: "lock held", folder: "widgets", locked: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			base, err := filepath.EvalSymlinks(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			config := filepath.Join(base, "config")
+			t.Setenv("BITS_CONFIG_DIR", config)
+			makeGitHubClone(t, filepath.Join(base, "widgets"), "git@github.com:acme/widgets.git")
+			if err := os.Mkdir(filepath.Join(base, "plain"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if tc.locked {
+				if err := os.Mkdir(config, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				lock := flock.New(filepath.Join(config, "repos.json.lock"))
+				if err := lock.Lock(); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() {
+					if err := lock.Unlock(); err != nil {
+						t.Error(err)
+					}
+				})
+			}
+			var ws *workspace.Workspace
+			if tc.folder != "" {
+				ws, err = workspace.Open(filepath.Join(base, tc.folder))
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() {
+					if err := ws.Close(); err != nil {
+						t.Error(err)
+					}
+				})
+			}
+
+			done := rememberCheckout(ChatOptions{NoDeepLinks: tc.noDeepLinks}, ws)
+			if err := awaitRemember(done, nil); err != nil {
+				t.Fatal(err)
+			}
+			got, err := deeplink.Clones("acme/widgets")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var want []string
+			for _, rel := range tc.want {
+				want = append(want, filepath.Join(base, rel))
+			}
+			if !slices.Equal(got, want) {
+				t.Fatalf("clones = %q, want %q", got, want)
+			}
+			if tc.want == nil {
+				if _, err := os.Stat(filepath.Join(config, "repos.json")); !errors.Is(err, fs.ErrNotExist) {
+					t.Fatalf("index stat = %v, want no index", err)
+				}
+			}
+		})
+	}
+}
+
+func TestAwaitRemember(t *testing.T) {
+	failed := errors.New("disk full")
+	expired := make(chan time.Time)
+	close(expired)
+	ready := func(err error) <-chan error {
+		done := make(chan error, 1)
+		done <- err
+		return done
+	}
+	cases := []struct {
+		name    string
+		done    <-chan error
+		timeout <-chan time.Time
+		want    error
+	}{
+		// A nil timeout never fires, so these rows hang, not fail, if
+		// awaitRemember stops returning on its own.
+		{name: "nothing recorded", done: nil, timeout: nil, want: nil},
+		{name: "recorded", done: ready(nil), timeout: nil, want: nil},
+		{name: "failed", done: ready(failed), timeout: nil, want: failed},
+		{name: "abandoned after the timeout", done: make(chan error), timeout: expired, want: nil},
+	}
+	for _, tc := range cases {
+		if got := awaitRemember(tc.done, tc.timeout); !errors.Is(got, tc.want) || (got == nil) != (tc.want == nil) {
+			t.Errorf("%s: awaitRemember = %v, want %v", tc.name, got, tc.want)
 		}
 	}
 }
