@@ -30,10 +30,10 @@ var parseCases = []struct {
 	{"fragment", "datadog-bits-cli://open?conversation=" + id + "#a", "fragment"},
 	{"bare fragment", "datadog-bits-cli://open?conversation=" + id + "#", "fragment"},
 	{"missing conversation", "datadog-bits-cli://open", "exactly one"},
-	{"empty conversation", "datadog-bits-cli://open?conversation=", "lowercase UUID"},
+	{"empty conversation", "datadog-bits-cli://open?conversation=", "invalid conversation id"},
 	{"duplicate conversation", "datadog-bits-cli://open?conversation=" + id + "&conversation=" + id, "exactly one"},
-	{"uppercase id", "datadog-bits-cli://open?conversation=" + strings.ToUpper(id), "lowercase UUID"},
-	{"padded id", "datadog-bits-cli://open?conversation=%20" + id + "%20", "lowercase UUID"},
+	{"uppercase id", "datadog-bits-cli://open?conversation=" + strings.ToUpper(id), "invalid conversation id"},
+	{"padded id", "datadog-bits-cli://open?conversation=%20" + id + "%20", "invalid conversation id"},
 	{"semicolon separator", "datadog-bits-cli://open?conversation=" + id + ";q=x", "query is malformed"},
 	{"bad escape", "datadog-bits-cli://open?conversation=" + id + "&q=%zz", "query is malformed"},
 	{"escape", "datadog-bits-cli://open?conversation=" + id + "\x1b", "control characters"},
@@ -41,7 +41,7 @@ var parseCases = []struct {
 	{"bidi override in ignored param", "datadog-bits-cli://open?conversation=" + id + "&q=\u202e", "control characters"},
 	{"bidi isolate", "datadog-bits-cli://open\u2066?conversation=" + id, "control characters"},
 	{"invalid UTF-8", "datadog-bits-cli://open?conversation=" + id + "&q=\xff", "UTF-8"},
-	{"percent-encoded control", "datadog-bits-cli://open?conversation=%1b" + id, "lowercase UUID"},
+	{"percent-encoded control", "datadog-bits-cli://open?conversation=%1b" + id, "invalid conversation id"},
 }
 
 func TestParse(t *testing.T) {

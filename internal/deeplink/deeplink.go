@@ -71,7 +71,7 @@ func Parse(raw string) (Link, error) {
 		return Link{}, fmt.Errorf("link needs exactly one conversation parameter, got %d", len(ids))
 	}
 	if !agent.ValidConversationID(ids[0]) {
-		return Link{}, fmt.Errorf("conversation %q is not a lowercase UUID", ids[0])
+		return Link{}, errors.New("invalid conversation id")
 	}
 	return Link{Conversation: ids[0]}, nil
 }
