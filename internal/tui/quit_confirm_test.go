@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/datadog-labs/bits-cli/internal/agent"
 )
 
 var ctrlC = tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl}
@@ -191,5 +192,33 @@ func TestCtrlCClearingPastedDraftRearms(t *testing.T) {
 	_, cmd = m.Update(ctrlC)
 	if !isQuitCmd(cmd) {
 		t.Fatal("ctrl+c after clearing did not quit")
+	}
+}
+
+func TestCtrlCStopsTheTurnInTheConversation(t *testing.T) {
+	backend := &stoppableConversationBackend{cancellableConversationBackend: newCancellableConversationBackend()}
+	m := New(agent.New(backend, agent.Config{}))
+	setConversationInput(m, "prompt")
+	_, _ = m.submit()
+	waitSignal(t, backend.sendStarted)
+
+	_, cmd := m.Update(ctrlC)
+	runSkippingTicks(t, cmd)
+	drainConversationRemote(t, m)
+
+	if got := backend.stops.Load(); got != 1 || backend.cancelled.Load() != 1 {
+		t.Fatalf("stop requests = %d, closed requests = %d, want 1 each", got, backend.cancelled.Load())
+	}
+}
+
+func runSkippingTicks(t *testing.T, cmd tea.Cmd) {
+	t.Helper()
+	if cmd == nil || isTickCmd(cmd) {
+		return
+	}
+	if batch, ok := runConversationCmd(t, cmd).(tea.BatchMsg); ok {
+		for _, c := range batch {
+			runSkippingTicks(t, c)
+		}
 	}
 }

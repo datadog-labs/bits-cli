@@ -24,7 +24,7 @@ func (m *Model) handleCtrlC() tea.Cmd {
 		m.editor.Reset()
 		cmd = m.stopCompletionSearches()
 	case m.cancellable():
-		m.cancelOperation()
+		cmd = m.interruptOperation()
 	}
 	m.quitConfirm.armed = true
 	m.quitConfirm.token++

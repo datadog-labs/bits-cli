@@ -965,22 +965,7 @@ func (m *Model) editKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.openExitCard()
 			return m, nil
 		}
-		// Only Esc stops the turn; quitting or switching conversations leaves it running.
-		var stop tea.Cmd
-		if m.cancellable() && m.op.kind == opTurn {
-			engine, run := m.engine, m.op.run
-			stop = func() tea.Msg {
-				ctx, cancel := context.WithTimeout(context.Background(), stopTimeout)
-				defer cancel()
-				if err := engine.StopConversation(ctx, run); err != nil {
-					// A failed stop shows nothing: the turn already stopped here.
-					return nil
-				}
-				return nil
-			}
-		}
-		m.cancelOperation() // interrupt the running turn
-		return m, stop
+		return m, m.interruptOperation()
 	case "enter":
 		return m.submit()
 	case "ctrl+d":
