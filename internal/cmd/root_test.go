@@ -29,6 +29,7 @@ func TestMain(m *testing.M) {
 	for key, value := range map[string]string{
 		"BITS_CONFIG_DIR":      dir,
 		"BITS_FAKE_BACKEND":    "1",
+		"BITS_NO_DEEP_LINKS":   "1",
 		"BITS_NO_UPDATE_CHECK": "1",
 		"BROWSER":              "/bin/false",
 		"DD_API_KEY":           "",
@@ -155,6 +156,31 @@ func TestRootPromptArgs(t *testing.T) {
 		}
 		if (err != nil) != tc.wantErr {
 			t.Errorf("%q: err = %v, want error %t", tc.args, err, tc.wantErr)
+		}
+	}
+}
+
+func TestWithEnvironmentNoDeepLinks(t *testing.T) {
+	cases := []struct {
+		value string
+		set   bool
+		want  bool
+	}{
+		{"1", true, true},
+		{"0", true, false},
+		{"true", true, false},
+		{"", true, false},
+		{"", false, false},
+	}
+	for _, tc := range cases {
+		t.Setenv("BITS_NO_DEEP_LINKS", tc.value)
+		if !tc.set {
+			if err := os.Unsetenv("BITS_NO_DEEP_LINKS"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got := withEnvironment(ChatOptions{}).NoDeepLinks; got != tc.want {
+			t.Errorf("BITS_NO_DEEP_LINKS=%q (set %v): NoDeepLinks = %v, want %v", tc.value, tc.set, got, tc.want)
 		}
 	}
 }

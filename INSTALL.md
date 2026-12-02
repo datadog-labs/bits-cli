@@ -67,6 +67,16 @@ installation root; `XDG_DATA_HOME`, `LOCALAPPDATA`, and `BITS_VERSION` do not
 move or pin it. Homebrew installations update with `brew upgrade`, once the
 formula has the release.
 
+## Links from Datadog
+
+On Linux, after your first message in an interactive chat, Bits writes
+`${XDG_DATA_HOME:-~/.local/share}/applications/datadog-bits-cli-url-handler.desktop`
+and makes it the default handler for `datadog-bits-cli://` links with
+`xdg-mime`. It does this again only when the path of `bits` or the handler
+changes, or when the last attempt failed or found no `xdg-mime`; it reports a
+failure once. A `bits` path containing `%` cannot be registered. Prerelease and
+development builds do not register. Set `BITS_NO_DEEP_LINKS=1` to skip it.
+
 ## Verify the installer
 
 The commands run the scripts in
@@ -88,6 +98,8 @@ release workflow, run `gh attestation verify` on it, as
 ```sh
 rm ~/.local/bin/bits
 rm -rf "${XDG_DATA_HOME:-$HOME/.local/share}/bits"
+rm -f "${XDG_DATA_HOME:-$HOME/.local/share}/applications/datadog-bits-cli-url-handler.desktop"
+rm -f ~/.bits-cli/deeplink.json ~/.bits-cli/deeplink.json.lock
 ```
 
 If that `bits` directory is a symlink, also remove its target.

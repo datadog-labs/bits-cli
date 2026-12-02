@@ -28,6 +28,7 @@ type ChatOptions struct {
 	// DisableLocalAccess opens no workspace, so the session reaches only Datadog.
 	DisableLocalAccess bool
 	NoUpdateCheck      bool
+	NoDeepLinks        bool
 	InitialPrompt      string
 }
 
@@ -119,6 +120,7 @@ func withEnvironment(opts ChatOptions) ChatOptions {
 		opts.InferenceMode = inferenceMode
 	}
 	opts.NoUpdateCheck = os.Getenv("BITS_NO_UPDATE_CHECK") == "1"
+	opts.NoDeepLinks = os.Getenv("BITS_NO_DEEP_LINKS") == "1"
 	return opts
 }
 
