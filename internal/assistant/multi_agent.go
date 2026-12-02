@@ -47,6 +47,7 @@ type multiAgentRun struct {
 	messageIDs         map[string]string
 	requestedTools     map[multiAgentToolKey]multiAgentToolRequested
 	pendingTools       map[string]multiAgentToolCorrelation
+	clientTools        map[string]string // tool name of each call handed to the client, by local id
 	toolsMu            sync.Mutex
 	toolIDs            map[multiAgentToolKey]string
 	unbatchedToolIDs   map[multiAgentToolKey]string
@@ -405,7 +406,7 @@ func (c *MultiAgentClient) handleEvent(
 	}
 	message := func(content Content) Message {
 		messageID := run.messageIDs[envelope.AgentID]
-		if content.Type == ContentWidgetDef || content.Type == ContentDashboard {
+		if content.Type == ContentDashboard || content.Type == ContentWidgetDef {
 			// Standalone payloads must not replace siblings from the same model response.
 			messageID = fmt.Sprintf("%s:%s:%d", run.id, envelope.AgentID, envelope.Sequence)
 		} else if messageID == "" {
@@ -509,6 +510,10 @@ func (c *MultiAgentClient) handleEvent(
 			}
 			run.toolsMu.Unlock()
 			run.toolIDs[key] = localToolCallID
+			if run.clientTools == nil {
+				run.clientTools = make(map[string]string)
+			}
+			run.clientTools[localToolCallID] = request.ToolName
 			tool := request
 			input, err := adaptMultiAgentToolInput(tool.ToolName, tool.ToolInput, toolCallID, localToolCallID)
 			if err != nil {
@@ -555,6 +560,11 @@ func (c *MultiAgentClient) handleEvent(
 		}
 		// Display content is presentation only; keep the full locally recorded output.
 		content := ToolResultContent(localToolCallID, event.ToolName, ToolStatus(event.Status), "")
+		// An approval gate shares its server call's id; only the name tells
+		// the approved server call's completion from a client tool's.
+		if name, ok := run.clientTools[localToolCallID]; ok && name == event.ToolName {
+			content.Type = ContentClientToolResponse
+		}
 		content.Tool.Title = event.DisplayTitle
 		if event.DisplayContent != "" {
 			content.Tool.Detail = &MarkdownPayload{Content: event.DisplayContent}
@@ -584,14 +594,14 @@ func (c *MultiAgentClient) handleEvent(
 		}}
 		return false, emit(usageMessage)
 	case "content.widget_generated":
-		// widget_type repeats the definition's type; its title is inside.
+		// NOTE: Remove live widget delivery after multi-agent app rollout and rollback coverage.
 		var event struct {
-			WidgetContent WidgetDefinition `json:"widget_content"`
+			WidgetContent json.RawMessage `json:"widget_content"`
 		}
 		if err := json.Unmarshal(envelope.Event, &event); err != nil {
 			return false, err
 		}
-		content := Content{Type: ContentWidgetDef, Widget: &WidgetPayload{WidgetDef: &event.WidgetContent}}
+		content := Content{Type: ContentWidgetDef, Widget: decodeLegacyWidget(event.WidgetContent, "")}
 		return false, emit(message(content))
 	case "content.dashboard_generated":
 		var event struct {

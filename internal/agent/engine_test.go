@@ -4,21 +4,26 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/datadog-labs/bits-cli/internal/assistant"
 )
 
 // scriptBackend is the test backend: Send i streams rounds[i], if any, and
-// every request is recorded. It returns the request's conversation ID, or
-// convID for a new conversation.
+// every request is recorded. It returns the request's conversation ID.
 type scriptBackend struct {
 	rounds [][]assistant.Message
-	convID string
+	// title, when set, follows the final round as a title-only line.
+	title string
 	// After streaming the final round, Send closes started and, when hold is
 	// set, waits for hold to close or the request to be cancelled.
 	started chan struct{}
@@ -37,9 +42,6 @@ func (b *scriptBackend) Send(ctx context.Context, message any, opts assistant.Se
 	b.sent = append(b.sent, message)
 	n := len(b.sent)
 	id := opts.ConversationID
-	if id == "" {
-		id = b.convID
-	}
 	if n <= len(b.rounds) {
 		for _, m := range b.rounds[n-1] {
 			var response assistant.AssistantResponse
@@ -47,6 +49,13 @@ func (b *scriptBackend) Send(ctx context.Context, message any, opts assistant.Se
 			if err := emit(response); err != nil {
 				return id, err
 			}
+		}
+	}
+	if b.title != "" && n >= len(b.rounds) {
+		var response assistant.AssistantResponse
+		response.Data.Attributes.ConversationTitle = b.title
+		if err := emit(response); err != nil {
+			return id, err
 		}
 	}
 	held := false
@@ -103,11 +112,7 @@ func (b *scriptBackend) responses() [][]assistant.ClientToolResponse {
 func (b *scriptBackend) userMessages(conversationID string) []string {
 	var messages []string
 	for i, message := range b.sent {
-		id := b.opts[i].ConversationID
-		if id == "" {
-			id = b.convID
-		}
-		if text, ok := message.(string); ok && id == conversationID {
+		if text, ok := message.(string); ok && b.opts[i].ConversationID == conversationID {
 			messages = append(messages, text)
 		}
 	}
@@ -168,7 +173,7 @@ func TestContextIsSentOnlyWithTheUserMessage(t *testing.T) {
 }
 
 func TestUserContextIsSentOnlyWhenTheConversationLacksIt(t *testing.T) {
-	backend := &scriptBackend{rounds: toolRounds("read"), convID: "conversation-1"}
+	backend := &scriptBackend{rounds: toolRounds("read")}
 	tools, err := NewToolSet(Tool{
 		Definition: assistant.ClientTool{Name: "read"},
 		Handler: func(context.Context, ToolCall) (ToolResult, error) {
@@ -547,35 +552,39 @@ func TestTurnEmitsEventSequence(t *testing.T) {
 	usage := assistant.AssistantMessage("m1", assistant.TextContent(""))
 	usage.Results = &assistant.Results{Usage: &assistant.Usage{TokensUsed: 5}}
 	b := &scriptBackend{
-		convID: "conv-1",
 		rounds: [][]assistant.Message{{textMsg("m1", "Hello"), textMsg("m1", " world"), usage}},
 	}
 	e := New(b, Config{})
 
 	evs := coalesced(drain(t, e, TurnInput{Message: "hi"}))
-	want := []EventKind{EventState, EventState, EventUsage, EventConversation, EventState, EventDone}
+	want := []EventKind{EventState, EventConversation, EventState, EventState, EventUsage, EventConversation, EventState, EventDone}
 	if got := kinds(evs); !reflect.DeepEqual(got, want) {
 		t.Fatalf("event kinds = %v, want %v", got, want)
 	}
-	if evs[0].Round != 0 || evs[1].Round != 1 {
-		t.Fatalf("transcript rounds = %d, %d; want the local echo outside any send, then round 1", evs[0].Round, evs[1].Round)
+	// The local echo and the new conversation's id come outside any send, so
+	// no surface takes them for the backend's answer.
+	if evs[0].Round != 0 || evs[1].Round != 0 || evs[2].Round != 0 || evs[3].Round != 1 {
+		t.Fatalf("rounds = %d, %d, %d, %d; want the local echo and id outside any send, then round 1", evs[0].Round, evs[1].Round, evs[2].Round, evs[3].Round)
 	}
-	blocks := evs[1].State.Blocks
+	blocks := evs[3].State.Blocks
 	if len(blocks) == 0 || blocks[len(blocks)-1].Markdown == nil || blocks[len(blocks)-1].Markdown.Content != "Hello world" {
 		t.Fatalf("final text blocks = %+v", blocks)
 	}
 	if blocks[len(blocks)-1].Complete {
 		t.Fatal("streaming transcript snapshot unexpectedly marked the answer complete")
 	}
-	if evs[3].ConvID != "conv-1" {
-		t.Fatalf("conv id = %q, want conv-1", evs[3].ConvID)
+	// A new conversation's id is known before the backend responds, and the
+	// response confirms it.
+	id := evs[1].ConvID
+	if !ValidConversationID(id) || b.opts[0].ConversationID != id || evs[5].ConvID != id {
+		t.Fatalf("conv ids = %q then %q, sent %q", id, evs[5].ConvID, b.opts[0].ConversationID)
 	}
-	final := evs[4].State
+	final := evs[6].State
 	if len(final.Blocks) == 0 || !final.Blocks[len(final.Blocks)-1].Complete {
 		t.Fatalf("final transcript = %+v, want completed answer", final.Blocks)
 	}
-	if final.ConversationID != "conv-1" || final.Usage == nil || final.Usage.TokensUsed != 5 {
-		t.Fatalf("final state = conversation %q, usage %+v; want conv-1 and the reported usage", final.ConversationID, final.Usage)
+	if final.ConversationID != id || final.Usage == nil || final.Usage.TokensUsed != 5 {
+		t.Fatalf("final state = conversation %q, usage %+v; want %s and the reported usage", final.ConversationID, final.Usage, id)
 	}
 }
 
@@ -595,27 +604,27 @@ func TestBlocksRecordTheRunThatLastChangedThem(t *testing.T) {
 	}
 }
 
-func TestTurnRetainsConversationIDDiscoveredBeforeBackendError(t *testing.T) {
+func TestTurnRetainsConversationIDAfterBackendError(t *testing.T) {
 	backendErr := errors.New("stream failed")
 	e := New(&scriptBackend{
-		convID: "created-before-error",
 		err:    backendErr,
 		rounds: [][]assistant.Message{{textMsg("m1", "partial")}},
 	}, Config{})
 
 	events := coalesced(drain(t, e, TurnInput{Message: "question"}))
-	wantKinds := []EventKind{EventState, EventState, EventConversation, EventState, EventError}
+	wantKinds := []EventKind{EventState, EventConversation, EventState, EventState, EventConversation, EventState, EventError}
 	if got := kinds(events); !reflect.DeepEqual(got, wantKinds) {
 		t.Fatalf("event kinds = %v, want %v", got, wantKinds)
 	}
-	if events[2].ConvID != "created-before-error" || !errors.Is(events[4].Err, backendErr) || !events[4].BackendFailure {
-		t.Fatalf("terminal events = %+v", events[2:])
+	id := events[1].ConvID
+	if !ValidConversationID(id) || events[4].ConvID != id || !errors.Is(events[6].Err, backendErr) || !events[6].BackendFailure {
+		t.Fatalf("terminal events = %+v", events[1:])
 	}
-	final := events[3].State.Blocks
+	final := events[5].State.Blocks
 	if len(final) == 0 || !final[len(final)-1].Complete {
 		t.Fatalf("final transcript snapshot = %+v, want completed answer", final)
 	}
-	if got := e.State().ConversationID; got != "created-before-error" {
+	if got := e.State().ConversationID; got != id {
 		t.Fatalf("conversation ID = %q", got)
 	}
 	blocks := e.State().Blocks
@@ -625,7 +634,7 @@ func TestTurnRetainsConversationIDDiscoveredBeforeBackendError(t *testing.T) {
 }
 
 func TestNewConversationIsLazyAndRetainsClientConfiguration(t *testing.T) {
-	backend := &scriptBackend{convID: "new-conversation-1"}
+	backend := &scriptBackend{title: "Old prompt"}
 	opts := Config{
 		ConversationID: "old-conversation",
 		Model:          "retained-model",
@@ -635,6 +644,9 @@ func TestNewConversationIsLazyAndRetainsClientConfiguration(t *testing.T) {
 	e := New(backend, opts)
 
 	_ = drain(t, e, TurnInput{Message: "old prompt"})
+	if state := e.State(); state.Title != "Old prompt" || len(state.Blocks) != 1 {
+		t.Fatalf("title = %q, blocks = %+v; want the streamed title outside the transcript", state.Title, state.Blocks)
+	}
 	callsBeforeReset := len(backend.opts)
 	if err := e.NewConversation(); err != nil {
 		t.Fatal(err)
@@ -642,8 +654,8 @@ func TestNewConversationIsLazyAndRetainsClientConfiguration(t *testing.T) {
 	if len(backend.opts) != callsBeforeReset {
 		t.Fatal("NewConversation made a backend request")
 	}
-	if got := e.State().ConversationID; got != "" {
-		t.Fatalf("conversation id after reset = %q, want empty", got)
+	if got := e.State(); got.ConversationID != "" || got.Title != "" {
+		t.Fatalf("conversation after reset = %q titled %q, want neither", got.ConversationID, got.Title)
 	}
 	if got := e.PreviousConversationID(); got != "old-conversation" {
 		t.Fatalf("previous conversation id = %q, want old-conversation", got)
@@ -653,10 +665,11 @@ func TestNewConversationIsLazyAndRetainsClientConfiguration(t *testing.T) {
 	}
 
 	_ = drain(t, e, TurnInput{Message: "new prompt"})
-	if got := e.State().ConversationID; got != "new-conversation-1" {
-		t.Fatalf("new conversation id = %q", got)
+	newID := e.State().ConversationID
+	if !ValidConversationID(newID) || newID == "old-conversation" {
+		t.Fatalf("new conversation id = %q, want a fresh client id", newID)
 	}
-	if got := backend.opts[len(backend.opts)-1]; got.ConversationID != "" ||
+	if got := backend.opts[len(backend.opts)-1]; got.ConversationID != newID ||
 		len(got.MessageHistory) != 0 || got.Model != opts.Model ||
 		got.DebugTag != opts.DebugTag {
 		t.Fatalf("first new request options = %+v; process-wide configuration was not retained", got)
@@ -664,7 +677,7 @@ func TestNewConversationIsLazyAndRetainsClientConfiguration(t *testing.T) {
 	if got := backend.userMessages("old-conversation"); !reflect.DeepEqual(got, []string{"old prompt"}) {
 		t.Fatalf("prior conversation was mutated: %v", got)
 	}
-	if got := backend.userMessages("new-conversation-1"); !reflect.DeepEqual(got, []string{"new prompt"}) {
+	if got := backend.userMessages(newID); !reflect.DeepEqual(got, []string{"new prompt"}) {
 		t.Fatalf("new conversation messages = %v", got)
 	}
 }
@@ -672,7 +685,7 @@ func TestNewConversationIsLazyAndRetainsClientConfiguration(t *testing.T) {
 // A cancelled turn's last state carries the conversation the backend assigned,
 // and a new conversation publishes its empty state outside any run.
 func TestNewConversationRetainsIDDiscoveredDuringCancellation(t *testing.T) {
-	backend := &scriptBackend{convID: "created-before-cancel", started: make(chan struct{}), hold: make(chan struct{})}
+	backend := &scriptBackend{started: make(chan struct{}), hold: make(chan struct{})}
 	e := New(backend, Config{})
 	events, unsubscribe := e.Subscribe()
 	defer unsubscribe()
@@ -693,13 +706,13 @@ func TestNewConversationRetainsIDDiscoveredDuringCancellation(t *testing.T) {
 		}
 	}
 
-	if last.ConversationID != "created-before-cancel" {
-		t.Fatalf("conversation id after cancellation = %q", last.ConversationID)
+	if !ValidConversationID(last.ConversationID) || last.ConversationID != backend.opts[0].ConversationID {
+		t.Fatalf("conversation id after cancellation = %q, want the one sent", last.ConversationID)
 	}
 	if err := e.NewConversation(); err != nil {
 		t.Fatal(err)
 	}
-	if got := e.PreviousConversationID(); got != "created-before-cancel" {
+	if got := e.PreviousConversationID(); got != last.ConversationID {
 		t.Fatalf("previous conversation id after reset = %q", got)
 	}
 	if ev := <-events; ev.Kind != EventState || ev.Run != 0 || ev.State.ConversationID != "" || len(ev.State.Blocks) != 0 {
@@ -762,6 +775,345 @@ func TestTurnCancellationSettlesUnfinishedTools(t *testing.T) {
 	}
 }
 
+type stopBackend struct {
+	scriptBackend
+	stopHold chan struct{}
+	mu       sync.Mutex
+	stops    []string
+	sends    int
+	sending  int
+	// overtook is set when a stop went out while a prompt was being sent.
+	overtook bool
+}
+
+func (b *stopBackend) Send(ctx context.Context, message any, opts assistant.SendOptions, emit func(assistant.AssistantResponse) error) (string, error) {
+	b.mu.Lock()
+	b.sends++
+	b.sending++
+	b.mu.Unlock()
+	defer func() {
+		b.mu.Lock()
+		b.sending--
+		b.mu.Unlock()
+	}()
+	return b.scriptBackend.Send(ctx, message, opts, emit)
+}
+
+func (b *stopBackend) Stop(_ context.Context, conversationID string) error {
+	if b.stopHold != nil {
+		<-b.stopHold
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.stops = append(b.stops, conversationID)
+	b.overtook = b.overtook || b.sending > 0
+	return nil
+}
+
+func (b *stopBackend) sent() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.sends
+}
+
+func (b *stopBackend) stopped() []string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return slices.Clone(b.stops)
+}
+
+type duplexStopBackend struct{ *stopBackend }
+
+func (b duplexStopBackend) Stream(ctx context.Context, message string, opts assistant.SendOptions, fn func(assistant.AssistantResponse) error) error {
+	_, err := b.Send(ctx, message, opts, fn)
+	return err
+}
+
+func (duplexStopBackend) SubmitToolResults(context.Context, []assistant.ClientToolResponse) error {
+	return nil
+}
+
+// fallbackStopBackend sends every turn through the regular API.
+type fallbackStopBackend struct{ duplexStopBackend }
+
+func (fallbackStopBackend) CanStream(string, assistant.SendOptions) bool { return false }
+
+func TestStopConversationStopsOnlyASentTurn(t *testing.T) {
+	answer := [][]assistant.Message{{textMsg("answer", "partial")}}
+	for _, tc := range []struct {
+		name   string
+		rounds [][]assistant.Message
+		// wrap, if set, serves the turns through a multi-agent client.
+		wrap  func(*stopBackend) Backend
+		stop  func(e *Engine, run RunID) error
+		stops int
+	}{
+		{name: "after the first answer", rounds: answer, stop: (*Engine).stopNow, stops: 1},
+		{name: "before the first answer", stop: (*Engine).stopNow, stops: 1},
+		{name: "cancelled only", rounds: answer, stop: func(*Engine, RunID) error { return nil }},
+		{name: "an earlier run", rounds: answer, stop: func(e *Engine, run RunID) error { return e.stopNow(run - 1) }},
+		{name: "multi-agent stream", rounds: answer, wrap: func(b *stopBackend) Backend { return duplexStopBackend{b} }, stop: (*Engine).stopNow},
+		{
+			name: "regular turn on the multi-agent client", rounds: answer, stop: (*Engine).stopNow, stops: 1,
+			wrap: func(b *stopBackend) Backend { return fallbackStopBackend{duplexStopBackend{b}} },
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				backend := &stopBackend{}
+				backend.rounds = [][]assistant.Message{nil}
+				var b Backend = backend
+				if tc.wrap != nil {
+					b = tc.wrap(backend)
+				}
+				e := New(b, Config{ConversationID: "conversation"})
+				defer e.Close()
+				drain(t, e, TurnInput{Message: "earlier"})
+				backend.rounds = append(backend.rounds, tc.rounds...)
+				backend.started, backend.hold = make(chan struct{}), make(chan struct{})
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				events, unsubscribe := e.Subscribe()
+				defer unsubscribe()
+				run, err := e.StartTurn(ctx, TurnInput{Message: "long answer"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				<-backend.started
+				stopped := make(chan error, 1)
+				go func() { stopped <- tc.stop(e, run) }()
+				synctest.Wait()
+				cancel()
+				if err := <-stopped; err != nil {
+					t.Fatal(err)
+				}
+				for range Follow(events, run) {
+				}
+
+				var want []string
+				for range tc.stops {
+					want = append(want, e.State().ConversationID)
+				}
+				if got := backend.stopped(); !slices.Equal(got, want) || backend.overtook {
+					t.Fatalf("stops = %q, overtaking the prompt: %t, want %q after it", got, backend.overtook, want)
+				}
+			})
+		})
+	}
+}
+
+// mixedStopBackend streams every prompt but "first" as a multi-agent stream.
+type mixedStopBackend struct {
+	mu        sync.Mutex
+	stops     int
+	sendStart chan struct{}
+	release   chan struct{}
+	streaming chan struct{}
+}
+
+func (b *mixedStopBackend) Send(ctx context.Context, _ any, opts assistant.SendOptions, emit func(assistant.AssistantResponse) error) (string, error) {
+	var r assistant.AssistantResponse
+	r.Data.Attributes.StructuredMessage = textMsg("a1", "first answer")
+	if err := emit(r); err != nil {
+		return opts.ConversationID, err
+	}
+	close(b.sendStart)
+	select {
+	case <-b.release:
+	case <-ctx.Done():
+		return opts.ConversationID, ctx.Err()
+	}
+	return opts.ConversationID, nil
+}
+
+func (b *mixedStopBackend) Stream(ctx context.Context, _ string, _ assistant.SendOptions, _ func(assistant.AssistantResponse) error) error {
+	close(b.streaming)
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+func (*mixedStopBackend) SubmitToolResults(context.Context, []assistant.ClientToolResponse) error {
+	return nil
+}
+
+func (*mixedStopBackend) CanStream(message string, _ assistant.SendOptions) bool {
+	return message != "first"
+}
+
+func (b *mixedStopBackend) Stop(context.Context, string) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.stops++
+	return nil
+}
+
+func TestStopConversationSkipsAStreamAfterARegularTurnInTheRun(t *testing.T) {
+	b := &mixedStopBackend{sendStart: make(chan struct{}), release: make(chan struct{}), streaming: make(chan struct{})}
+	e := New(b, Config{ConversationID: "conversation"})
+	defer e.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	events, unsubscribe := e.Subscribe()
+	defer unsubscribe()
+	run, err := e.StartTurn(ctx, TurnInput{Message: "first"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-b.sendStart
+	if _, err := e.Queue(TurnInput{Message: "second"}); err != nil {
+		t.Fatal(err)
+	}
+	close(b.release)
+	<-b.streaming
+	stopped := make(chan error, 1)
+	go func() { stopped <- e.stopNow(run) }()
+	cancel()
+	if err := <-stopped; err != nil {
+		t.Fatal(err)
+	}
+	for range Follow(events, run) {
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.stops != 0 {
+		t.Fatalf("stops = %d during the run's multi-agent stream, want 0", b.stops)
+	}
+}
+
+// A stop's retry could also stop the next prompt in the conversation.
+func TestNextPromptWaitsForAStopInFlight(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		newConversation bool
+		sendsWhileStop  int
+	}{
+		{name: "same conversation", sendsWhileStop: 1},
+		{name: "another conversation", newConversation: true, sendsWhileStop: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				backend := &stopBackend{stopHold: make(chan struct{})}
+				backend.started, backend.hold = make(chan struct{}), make(chan struct{})
+				e := New(backend, Config{ConversationID: "conversation"})
+				defer e.Close()
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				first, err := e.StartTurn(ctx, TurnInput{Message: "stopped"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				<-backend.started
+				stopped := make(chan error, 1)
+				go func() { stopped <- e.stopNow(first) }()
+				cancel()
+				synctest.Wait()
+				if tc.newConversation {
+					if err := e.NewConversation(); err != nil {
+						t.Fatal(err)
+					}
+				}
+
+				next, cancelNext := context.WithCancel(context.Background())
+				defer cancelNext()
+				if _, err := e.StartTurn(next, TurnInput{Message: "next"}); err != nil {
+					t.Fatal(err)
+				}
+				synctest.Wait()
+				if got := backend.sent(); got != tc.sendsWhileStop {
+					t.Fatalf("sends while the stop is in flight = %d, want %d", got, tc.sendsWhileStop)
+				}
+				close(backend.stopHold)
+				if err := <-stopped; err != nil {
+					t.Fatal(err)
+				}
+				synctest.Wait()
+				if got := backend.sent(); got != 2 {
+					t.Fatalf("sends after the stop = %d, want 2", got)
+				}
+				if got := backend.stopped(); !slices.Equal(got, []string{"conversation"}) {
+					t.Fatalf("stops = %q, want only the first conversation's", got)
+				}
+				cancelNext()
+				if tc.newConversation {
+					synctest.Wait()
+					later, cancelLater := context.WithCancel(context.Background())
+					defer cancelLater()
+					if _, err := e.StartTurn(later, TurnInput{Message: "later"}); err != nil {
+						t.Fatal(err)
+					}
+					synctest.Wait()
+					if got := backend.sent(); got != 3 {
+						t.Fatalf("sends of a later prompt there = %d, want 3", got)
+					}
+					cancelLater()
+				}
+			})
+		})
+	}
+}
+
+func (e *Engine) stopNow(run RunID) error { return e.StopConversation(context.Background(), run) }
+
+// Esc while the prompt is prepared keeps it from going out at all, and a
+// stop for the earlier run must not stop it.
+func TestStopConversationWhilePreparingHoldsThePrompt(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		backend := &stopBackend{}
+		backend.rounds = [][]assistant.Message{nil}
+		preparing, prepared := make(chan struct{}), make(chan struct{})
+		release := sync.OnceFunc(func() { close(prepared) })
+		turns := 0
+		e := New(backend, Config{
+			ConversationID: "conversation",
+			UserContext: func(context.Context) string {
+				if turns++; turns == 2 {
+					close(preparing)
+					<-prepared
+				}
+				return ""
+			},
+		})
+		defer e.Close()
+		defer release()
+		drain(t, e, TurnInput{Message: "earlier"})
+		backend.started, backend.hold = make(chan struct{}), make(chan struct{})
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		events, unsubscribe := e.Subscribe()
+		defer unsubscribe()
+		run, err := e.StartTurn(ctx, TurnInput{Message: "long answer"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		<-preparing
+		if err := e.stopNow(run - 1); err != nil || len(backend.stopped()) != 0 {
+			t.Fatalf("stop of the earlier run = %v with stops %q, want none", err, backend.stopped())
+		}
+		expired, expire := context.WithCancel(context.Background())
+		expire()
+		if err := e.StopConversation(expired, run); !errors.Is(err, context.Canceled) || len(backend.stopped()) != 0 {
+			t.Fatalf("stop while the run runs = %v with stops %q, want it to wait", err, backend.stopped())
+		}
+		stopped := make(chan error, 1)
+		go func() { stopped <- e.stopNow(run) }()
+		synctest.Wait()
+		release()
+		synctest.Wait()
+		if got := backend.sent(); got != 1 {
+			t.Fatalf("sends = %d, want only the earlier prompt", got)
+		}
+		cancel()
+		if err := <-stopped; err != nil {
+			t.Fatal(err)
+		}
+		for range Follow(events, run) {
+		}
+		if got := backend.stopped(); backend.sent() != 1 || len(got) != 0 {
+			t.Fatalf("sends = %d, stops = %q, want neither for this prompt", backend.sent(), got)
+		}
+	})
+}
+
 // A turn cancelled while preparing its request never reaches the backend: its
 // final snapshot is outside any send, so consumers see no backend round.
 func TestTurnCancelledBeforeSendPublishesOutsideAnyRound(t *testing.T) {
@@ -787,7 +1139,7 @@ func TestTurnCancelledBeforeSendPublishesOutsideAnyRound(t *testing.T) {
 // A subscription sees every run's events, as following each run does. Ending
 // a subscription closes it even if its consumer stopped reading.
 func TestSubscribeSpansRuns(t *testing.T) {
-	e := New(&scriptBackend{convID: "conversation-1", rounds: [][]assistant.Message{
+	e := New(&scriptBackend{rounds: [][]assistant.Message{
 		{assistant.AssistantMessage("one", assistant.TextContent("first"))},
 		{assistant.AssistantMessage("two", assistant.TextContent("second"))},
 	}}, Config{})
@@ -841,8 +1193,8 @@ func TestRestoreEmitsSingleSnapshot(t *testing.T) {
 		t.Fatalf("events = %v, want one EventState, then EventDone", kinds(evs))
 	}
 	blocks := evs[0].State.Blocks
-	if len(blocks) != 3 || blocks[0].Kind != assistant.KindText || blocks[1].Kind != assistant.KindText || blocks[2].Kind != assistant.KindUnknown {
-		t.Fatalf("restored blocks = %+v, want text/text/unknown without technical markers", blocks)
+	if len(blocks) != 2 || blocks[0].Kind != assistant.KindText || blocks[1].Kind != assistant.KindText {
+		t.Fatalf("restored blocks = %+v, want text/text without markers or unknown content", blocks)
 	}
 }
 
@@ -919,6 +1271,92 @@ func (b *currentUserBackend) CurrentUser(context.Context) (assistant.CurrentUser
 	return b.user, b.err
 }
 
+// A prompt queued behind a turn starts a turn of its own, with the mode set
+// by then.
+func TestSetInferenceModeReachesAQueuedPrompt(t *testing.T) {
+	backend := &scriptBackend{started: make(chan struct{}), hold: make(chan struct{})}
+	engine := New(backend, Config{})
+	t.Cleanup(engine.Close)
+	events, stop := engine.Subscribe()
+	defer stop()
+	run, err := engine.StartTurn(t.Context(), TurnInput{Message: "one"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-backend.started
+	if _, err := engine.Queue(TurnInput{Message: "two"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := engine.SetInferenceMode("deep"); err != nil {
+		t.Fatal(err)
+	}
+	close(backend.hold)
+	for range Follow(events, run) {
+	}
+	var modes []string
+	for _, opts := range backend.opts {
+		modes = append(modes, opts.InferenceMode)
+	}
+	if want := []string{"", "deep"}; !slices.Equal(modes, want) {
+		t.Fatalf("inference modes sent = %q, want %q", modes, want)
+	}
+}
+
+func TestSetInferenceModeAppliesToLaterTurns(t *testing.T) {
+	backend := &scriptBackend{rounds: gateRounds(deleteGate)}
+	engine := New(backend, Config{Model: "model-a"})
+	t.Cleanup(engine.Close)
+	// Set while the turn waits between its rounds, the mode reaches the next
+	// turn, and Status reads it back.
+	drain(t, engine, TurnInput{Message: "delete", Tools: writeTools(t, true, written)},
+		decideGates(t, func(id string) bool {
+			return engine.SetInferenceMode("deep") == nil && engine.Decide(id, ApprovalAllowOnce) == nil
+		}))
+	drain(t, engine, TurnInput{Message: "next"})
+	var modes []string
+	for _, opts := range backend.opts {
+		modes = append(modes, opts.InferenceMode)
+		if opts.Model != "model-a" {
+			t.Fatalf("model = %q", opts.Model)
+		}
+	}
+	if want := []string{"", "", "deep"}; !slices.Equal(modes, want) {
+		t.Fatalf("inference modes sent = %q, want %q", modes, want)
+	}
+	if got := engine.State().InferenceMode; got != "deep" {
+		t.Fatalf("state inference mode = %q, want deep", got)
+	}
+}
+
+// A change publishes the state, so a subscriber shows the mode without asking.
+// Setting the current mode again publishes nothing: the next change is the
+// very next version.
+func TestSetInferenceModePublishesAChange(t *testing.T) {
+	engine := New(&scriptBackend{}, Config{})
+	t.Cleanup(engine.Close)
+	events, stop := engine.Subscribe()
+	defer stop()
+	var version uint64
+	for _, step := range []struct {
+		set  []string
+		want string
+	}{
+		{set: []string{"fast"}, want: "fast"},
+		{set: []string{"fast", ""}, want: ""},
+	} {
+		for _, mode := range step.set {
+			if err := engine.SetInferenceMode(mode); err != nil {
+				t.Fatal(err)
+			}
+		}
+		ev := <-events
+		if ev.Kind != EventState || ev.State.InferenceMode != step.want || ev.State.Version != version+1 {
+			t.Fatalf("after setting %q: event = %+v, want mode %q at version %d", step.set, ev, step.want, version+1)
+		}
+		version = ev.State.Version
+	}
+}
+
 func TestEngineCurrentUserUsesOptionalBackendCapability(t *testing.T) {
 	want := assistant.CurrentUser{Name: "Bits User", Organization: "Bits Staging"}
 	backend := &currentUserBackend{user: want}
@@ -939,5 +1377,97 @@ func TestEngineCurrentUserRejectsUnsupportedBackend(t *testing.T) {
 	_, err := engine.CurrentUser(context.Background())
 	if !errors.Is(err, ErrCurrentUserUnsupported) {
 		t.Fatalf("current user error = %v, want ErrCurrentUserUnsupported", err)
+	}
+}
+
+// An is_error message on a successful stream fails the turn with its text,
+// keeps the answer streamed before it, and stops the turn's client calls. A
+// tool error or the word "error" in an answer is still a completed turn.
+func TestTurnFailsOnServerErrorMessage(t *testing.T) {
+	const (
+		answer    = `{"role":"assistant","message_id":"m1","content":{"type":"markdown_fragment","content":"partial"}}`
+		flagged   = `{"role":"assistant","message_id":"m1","is_error":true,"content":{"type":"markdown_fragment","content":"Token rate limit exceeded."}}`
+		usage     = `{"role":"assistant","message_id":"m1","content":{"type":"markdown_fragment","content":""},"results":{"usage":{"tokens_used":7}}}`
+		unflagged = `{"role":"assistant","message_id":"m1","is_error":false,"content":{"type":"markdown_fragment","content":"The error rate is 2%."}}`
+		toolCall  = `{"role":"assistant","message_id":"t1","content":{"type":"tool_call","tool_call_id":"t1","metadata":{"name":"search","input":"{}"}}}`
+		toolError = `{"role":"assistant","message_id":"t2","content":{"type":"tool_response","tool_call_id":"t1","status":"error","metadata":{"name":"search","output":"boom"}}}`
+		call      = `{"role":"assistant","message_id":"c1","content":{"type":"client_tool_call","tool_call_id":"c1","metadata":{"name":"clock","input":"{}"}}}`
+	)
+	for _, test := range []struct {
+		name     string
+		messages []string
+		wantErr  string // empty for a completed turn
+		want     []string
+	}{
+		{name: "error after partial answer", messages: []string{answer, flagged, usage}, wantErr: "Token rate limit exceeded.", want: []string{"partial"}},
+		{name: "error without text", messages: []string{strings.Replace(flagged, "Token rate limit exceeded.", "", 1)}, wantErr: "the assistant ended the turn with an error"},
+		{name: "error with a client call", messages: []string{call, flagged}, wantErr: "Token rate limit exceeded.", want: []string{"clock"}},
+		{name: "answer mentioning an error", messages: []string{unflagged}, want: []string{"The error rate is 2%."}},
+		{name: "tool error", messages: []string{toolCall, toolError, answer}, want: []string{"search", "partial"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			requests := 0
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests++
+				w.Header().Set("Content-Type", "text/event-stream")
+				for _, m := range test.messages {
+					if _, err := fmt.Fprintf(w, `{"data":{"type":"assistant-response","attributes":{"conversation_id":"conv","structured_message":%s}}}`+"\n\n", m); err != nil {
+						t.Error(err)
+					}
+				}
+			}))
+			defer server.Close()
+			ran := false
+			tools, err := NewToolSet(Tool{
+				Definition: assistant.ClientTool{Name: "clock"},
+				Handler: func(context.Context, ToolCall) (ToolResult, error) {
+					ran = true
+					return ToolResult{Output: "noon"}, nil
+				},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			e := New(&assistant.Client{BaseURL: server.URL, HTTPClient: server.Client()}, Config{PermissionsMode: ModeSkipPermissions})
+			defer e.Close()
+
+			events := drain(t, e, TurnInput{Message: "hi", Tools: tools})
+			end := events[len(events)-1]
+			if test.wantErr == "" {
+				if end.Kind != EventDone {
+					t.Fatalf("terminal event = %v (%v), want done", end.Kind, end.Err)
+				}
+			} else if end.Kind != EventError || end.Err == nil || end.Err.Error() != test.wantErr || end.BackendFailure {
+				t.Fatalf("terminal event = %+v, want a turn error %q", end, test.wantErr)
+			}
+			if slices.ContainsFunc(events[:len(events)-1], Event.Terminal) {
+				t.Fatalf("events = %v, want one terminal event", kinds(events))
+			}
+			if ran || requests != 1 {
+				t.Fatalf("tool ran = %v after %d requests, want one request and no local call", ran, requests)
+			}
+			state := e.State()
+			var got []string
+			for _, b := range state.Blocks[1:] {
+				switch {
+				case b.Markdown != nil:
+					got = append(got, b.Markdown.Content)
+				case b.Tool != nil:
+					got = append(got, b.Tool.Name)
+				}
+				if !b.Complete {
+					t.Errorf("block %s is still streaming", b.ID)
+				}
+			}
+			if !slices.Equal(got, test.want) {
+				t.Fatalf("transcript = %q, want %q", got, test.want)
+			}
+			if state.ConversationID != "conv" {
+				t.Fatalf("conversation = %q, want conv", state.ConversationID)
+			}
+			if slices.Contains(test.messages, usage) && (state.Usage == nil || state.Usage.TokensUsed != 7) {
+				t.Fatalf("usage = %+v, want the usage that followed the error", state.Usage)
+			}
+		})
 	}
 }

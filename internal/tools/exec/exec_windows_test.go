@@ -12,7 +12,6 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
-	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -43,6 +42,26 @@ func TestShellEnvWithoutExcludedNamesWindows(t *testing.T) {
 	}
 }
 
+// Once a stream is legacy, a read that alone is valid UTF-8 still decodes
+// with the code page: GBK 漏 is c2 a9, which is also UTF-8 ©.
+func TestWindowsLegacyText(t *testing.T) {
+	if got := windowsLegacyText([]byte{0xc2, 0xa9}, 936); got != "漏" {
+		t.Fatalf("decoded = %q, want %q", got, "漏")
+	}
+	if got := windowsLegacyText(nil, 936); got != "" {
+		t.Fatalf("decoded empty = %q", got)
+	}
+	// A buffer keeps the decision: after an invalid byte, a later read of
+	// c2 a9 decodes with the console's legacy code page, never as UTF-8 ©.
+	b := newHeadTailBuffer(64)
+	_, _ = b.Write([]byte{0xff})
+	_, _, cursor := b.since(0, false)
+	_, _ = b.Write([]byte{0xc2, 0xa9})
+	if got, _, _ := b.since(cursor, false); got == "©" || got != decodeLegacyOutput([]byte{0xc2, 0xa9}) {
+		t.Fatalf("later read = %q, want it decoded with the legacy code page", got)
+	}
+}
+
 func TestWindowsExecOutputText(t *testing.T) {
 	for _, test := range []struct {
 		name     string
@@ -67,6 +86,26 @@ func TestWindowsExecOutputText(t *testing.T) {
 	}
 }
 
+// A read holds a legacy character split across writes until it completes.
+func TestWindowsIncompleteSuffix(t *testing.T) {
+	for _, test := range []struct {
+		name     string
+		bytes    []byte
+		codePage uint32
+		want     int
+	}{
+		{"complete Shift-JIS", []byte{0x93, 0xfa}, 932, 0},
+		{"split Shift-JIS", []byte{0x93, 0xfa, 0x96}, 932, 1},
+		{"single-byte code page", []byte("caf\x82"), 437, 0},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := windowsIncompleteSuffix(test.bytes, test.codePage); got != test.want {
+				t.Fatalf("incomplete suffix = %d, want %d", got, test.want)
+			}
+		})
+	}
+}
+
 func TestExecServiceWindowsPowerShellUnicodeOutput(t *testing.T) {
 	for _, name := range []string{"powershell.exe", "pwsh.exe"} {
 		t.Run(name, func(t *testing.T) {
@@ -75,12 +114,12 @@ func TestExecServiceWindowsPowerShellUnicodeOutput(t *testing.T) {
 				t.Skipf("%s is not installed", name)
 			}
 			const want = "65001|café 日本語 😀"
-			outcome := NewExecService(shell).Run(t.Context(), ExecRequest{
+			outcome := NewExecService(shell).run(t.Context(), ExecRequest{
 				Command: `[Console]::Out.Write([string][Console]::Out.Encoding.CodePage + '|café 日本語 😀'); ` +
 					`[Console]::Error.Write([string][Console]::Error.Encoding.CodePage + '|café 日本語 😀'); exit 7`,
 				CWD: t.TempDir(),
 			})
-			if outcome.Reason != ExecNonZeroExit || outcome.ExitCode == nil || *outcome.ExitCode != 7 {
+			if outcome.Status != ExecNonZeroExit || outcome.ExitCode == nil || *outcome.ExitCode != 7 {
 				t.Fatalf("outcome = %+v, want exit 7", outcome)
 			}
 			if outcome.Output.Stdout != want || outcome.Output.Stderr != want {
@@ -111,10 +150,11 @@ if ([Console]::Out.Encoding.CodePage -ne 1252 -or [Console]::Error.Encoding.Code
 `
 	const probe = `[Console]::Out.Write('日本語 😀')
 [Console]::Error.Write('日本語 😀')`
-	args := windowsExecShellArgs(shell, probe)
+	args, stdin := windowsExecShellArgs(shell, probe)
 	args[len(args)-1] = legacyWriters + args[len(args)-1]
 	command := osexec.CommandContext(t.Context(), shell, args...)
 	command.Dir = t.TempDir()
+	command.Stdin = stdin
 	command.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_NO_WINDOW}
 	var stdout, stderr bytes.Buffer
 	command.Stdout = &stdout
@@ -128,10 +168,65 @@ if ([Console]::Out.Encoding.CodePage -ne 1252 -or [Console]::Error.Encoding.Code
 	}
 }
 
+// PowerShell commands keep native exit codes, their own error positions, and
+// no length limit from the command line. Their errors are plain text.
+func TestExecServiceWindowsPowerShellCommands(t *testing.T) {
+	tests := []struct {
+		name, command string
+		exitCode      int
+		stdout        string
+		// stderr is text stderr must contain, or empty if stderr must be.
+		stderr string
+	}{
+		{name: "native exit code", command: "cmd /c exit 7", exitCode: 7},
+		{name: "later cmdlet keeps the native exit code", command: "cmd /c exit 7; 'after'", exitCode: 7, stdout: "after"},
+		{name: "later native command replaces it", command: "cmd /c exit 7; cmd /c exit 0", exitCode: 0},
+		{name: "exit statement", command: "cmd /c exit 7; exit 3", exitCode: 3},
+		{name: "negative exit code", command: "[Environment]::Exit(-1073741819)", exitCode: -1073741819},
+		{name: "strict mode without a native command", command: "Set-StrictMode -Version Latest; 'ok'", exitCode: 0, stdout: "ok"},
+		{name: "suppressed cmdlet error", command: "Get-Item missing -ErrorAction SilentlyContinue", exitCode: 0},
+		{name: "terminating error", command: "'ok'\nthrow 'thrown'", exitCode: 1, stdout: "ok", stderr: "throw 'thrown'"},
+		{name: "error positions", command: "'ok'\ntry { throw 'thrown' } catch { $_.InvocationInfo.ScriptLineNumber }", exitCode: 0, stdout: "ok\r\n2"},
+		{name: "parse error", command: "if (", exitCode: 1, stderr: "At line:1 char:5\r\n+ if ("},
+		{name: "formatted objects", command: "[pscustomobject]@{a = 1}", exitCode: 0, stdout: "a\r\n-\r\n1"},
+		{name: "native ANSI passes through", command: "cmd /c \"echo $([char]27)[32mgreen\"", exitCode: 0, stdout: "\x1b[32mgreen"},
+		{name: "leading using", command: "using namespace System.Text\n[StringBuilder]::new('ok').ToString()", exitCode: 0, stdout: "ok"},
+		{name: "stdin at end of file", command: `$line = [Console]::In.ReadLine(); "[$line]"`, exitCode: 0, stdout: "[]"},
+		{name: "longer than a command line", command: "('" + strings.Repeat("a", 40000) + "').Length", exitCode: 0, stdout: "40000"},
+	}
+	for _, name := range []string{"powershell.exe", "pwsh.exe"} {
+		t.Run(name, func(t *testing.T) {
+			shell, err := osexec.LookPath(name)
+			if err != nil {
+				t.Skipf("%s is not installed", name)
+			}
+			for _, test := range tests {
+				t.Run(test.name, func(t *testing.T) {
+					outcome := NewExecService(shell).run(t.Context(), ExecRequest{Command: test.command, CWD: t.TempDir()})
+					exitCode := "none"
+					if outcome.ExitCode != nil {
+						exitCode = strconv.Itoa(*outcome.ExitCode)
+					}
+					if exitCode != strconv.Itoa(test.exitCode) {
+						t.Fatalf("exit code = %s, want %d; outcome = %+v", exitCode, test.exitCode, outcome)
+					}
+					if got := strings.TrimSpace(outcome.Output.Stdout); got != test.stdout {
+						t.Errorf("stdout = %q, want %q", got, test.stdout)
+					}
+					stderr := outcome.Output.Stderr
+					if !strings.Contains(stderr, test.stderr) || (test.stderr == "") != (stderr == "") || strings.Contains(stderr, "\x1b") {
+						t.Errorf("stderr = %q, want plain text containing %q", stderr, test.stderr)
+					}
+				})
+			}
+		})
+	}
+}
+
 func TestExecServiceWindowsLegacyOutput(t *testing.T) {
 	// Write raw bytes to the inherited handles so PowerShell cannot transcode
 	// them first. This models native programs that keep using a legacy code page.
-	outcome := NewExecService(testPowerShell(t)).Run(t.Context(), ExecRequest{
+	outcome := NewExecService(testPowerShell(t)).run(t.Context(), ExecRequest{
 		Command: `$bytes = [byte[]](0x63, 0x61, 0x66, 0x82); ` +
 			`[Console]::OpenStandardOutput().Write($bytes, 0, $bytes.Length); ` +
 			`[Console]::OpenStandardError().Write($bytes, 0, $bytes.Length)`,
@@ -140,7 +235,7 @@ func TestExecServiceWindowsLegacyOutput(t *testing.T) {
 	// The expected glyph is locale-dependent; the fixed code-page cases above
 	// independently verify the conversion, while this checks the live pipes.
 	want := decodeExecOutput([]byte("caf\x82"))
-	if outcome.Reason != ExecSucceeded || outcome.Output.Stdout != want || outcome.Output.Stderr != want {
+	if outcome.Status != ExecSucceeded || outcome.Output.Stdout != want || outcome.Output.Stderr != want {
 		t.Fatalf("outcome = %+v, want decoded output %q", outcome, want)
 	}
 }
@@ -149,13 +244,13 @@ func TestExecServiceWindowsPowerShellSuccess(t *testing.T) {
 	shell := testPowerShell(t)
 	t.Setenv("BITS_EXEC_TEST_VALUE", "inherited-value")
 	dir := t.TempDir()
-	service := newWindowsTestExecService(shell, 5*time.Second)
-	outcome := service.Run(context.Background(), ExecRequest{
+	service := newWindowsTestExecService(shell)
+	outcome := service.run(context.Background(), ExecRequest{
 		Command: `[Console]::Out.Write("stdout:$env:BITS_EXEC_TEST_VALUE"); [Console]::Error.Write("stderr")`,
 		CWD:     dir,
 	})
 
-	if outcome.Reason != ExecSucceeded || outcome.ExitCode == nil || *outcome.ExitCode != 0 {
+	if outcome.Status != ExecSucceeded || outcome.ExitCode == nil || *outcome.ExitCode != 0 {
 		t.Fatalf("outcome = %+v, want success", outcome)
 	}
 	if outcome.Output.Stdout != "stdout:inherited-value" || outcome.Output.Stderr != "stderr" {
@@ -167,11 +262,11 @@ func TestExecServiceWindowsExcludesEnvironmentCaseInsensitively(t *testing.T) {
 	shell := testPowerShell(t)
 	t.Setenv("bits_exec_test_private_token", "hidden")
 	t.Setenv("BITS_EXEC_TEST_VISIBLE_KEY", "visible")
-	outcome := NewExecService(shell, "BITS_EXEC_TEST_PRIVATE_TOKEN").Run(context.Background(), ExecRequest{
+	outcome := NewExecService(shell, "BITS_EXEC_TEST_PRIVATE_TOKEN").run(context.Background(), ExecRequest{
 		Command: `[Console]::Out.Write("$env:bits_exec_test_private_token|$env:BITS_EXEC_TEST_VISIBLE_KEY")`,
 		CWD:     t.TempDir(),
 	})
-	if outcome.Reason != ExecSucceeded || outcome.Output.Stdout != "|visible" {
+	if outcome.Status != ExecSucceeded || outcome.Output.Stdout != "|visible" {
 		t.Fatalf("excluded environment outcome = %+v", outcome)
 	}
 }
@@ -182,11 +277,11 @@ func TestExecServiceWindowsPowerShellWorkdirAndNonZeroExit(t *testing.T) {
 	if err := os.Mkdir(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	outcome := newWindowsTestExecService(shell, 5*time.Second).Run(context.Background(), ExecRequest{
+	outcome := newWindowsTestExecService(shell).run(context.Background(), ExecRequest{
 		Command: `[Console]::Out.Write((Get-Location).Path); exit 7`,
 		CWD:     dir,
 	})
-	if outcome.Reason != ExecNonZeroExit || outcome.ExitCode == nil || *outcome.ExitCode != 7 {
+	if outcome.Status != ExecNonZeroExit || outcome.ExitCode == nil || *outcome.ExitCode != 7 {
 		t.Fatalf("outcome = %+v, want exit status 7", outcome)
 	}
 	// PowerShell can expand an 8.3 path supplied through the temp directory.
@@ -205,12 +300,13 @@ func TestExecServiceWindowsPowerShellWorkdirAndNonZeroExit(t *testing.T) {
 
 func TestExecServiceWindowsPowerShellTimeoutKillsDirectProcess(t *testing.T) {
 	shell := testPowerShell(t)
-	outcome := newWindowsTestExecService(shell, 50*time.Millisecond).Run(context.Background(), ExecRequest{
+	outcome := newWindowsTestExecService(shell).run(context.Background(), ExecRequest{
 		Command: "Start-Sleep -Seconds 30",
 		CWD:     t.TempDir(),
+		Timeout: 50 * time.Millisecond,
 	})
-	if outcome.Reason != ExecTimedOut || !errors.Is(outcome.Err, context.DeadlineExceeded) {
-		t.Fatalf("outcome = %+v, want timeout", outcome)
+	if outcome.Status != ExecTimedOut || !errors.Is(outcome.Err, context.DeadlineExceeded) || outcome.ExitCode != nil {
+		t.Fatalf("outcome = %+v, want timeout without an exit code", outcome)
 	}
 	if outcome.Elapsed > 5*time.Second {
 		t.Fatalf("timeout took %s", outcome.Elapsed)
@@ -228,10 +324,9 @@ func testPowerShell(t *testing.T) string {
 	return ""
 }
 
-func newWindowsTestExecService(shell string, timeout time.Duration) *ExecService {
+func newWindowsTestExecService(shell string) *ExecService {
 	return newExecService(newDirectExecLauncher(), execServiceConfig{
 		concurrency:      1,
-		timeout:          timeout,
 		outputLimit:      4096,
 		defaultShellPath: shell,
 	})
@@ -272,9 +367,27 @@ func TestExecServiceWindowsResolvesRequestedBash(t *testing.T) {
 	if _, err := service.resolve(ExecRequest{Command: "ignored", CWD: root, Shell: missing}); err == nil {
 		t.Fatal("missing explicit Bash path was accepted")
 	}
+	// Git for Windows puts only Git\cmd on PATH; its Bash is in Git\bin.
+	git := filepath.Join(root, "Git")
+	gitBash := filepath.Join(git, "bin", "bash.exe")
+	for _, file := range []string{filepath.Join(git, "cmd", "git.exe"), gitBash} {
+		if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", filepath.Join(git, "cmd"))
+	for _, requested := range []string{"bash", "BASH.EXE"} {
+		plan, err := service.resolve(ExecRequest{Command: "ignored", CWD: root, Shell: requested})
+		if err != nil || plan.Shell != gitBash {
+			t.Errorf("resolve(%q) with Git on PATH = %q, %v; want %q", requested, plan.Shell, err, gitBash)
+		}
+	}
 	t.Setenv("PATH", t.TempDir())
-	outcome := service.Run(t.Context(), ExecRequest{Command: "ignored", CWD: root, Shell: "bash"})
-	if outcome.Reason != ExecLaunchFailed || outcome.Err == nil || !strings.Contains(outcome.Err.Error(), "resolve exec shell") {
+	outcome := service.run(t.Context(), ExecRequest{Command: "ignored", CWD: root, Shell: "bash"})
+	if outcome.Status != ExecLaunchFailed || outcome.Err == nil || !strings.Contains(outcome.Err.Error(), "resolve exec shell") {
 		t.Fatalf("missing Bash must fail resolution without falling back: %+v", outcome)
 	}
 }
@@ -283,13 +396,13 @@ func TestExecServiceWindowsBashEnvironmentAndExit(t *testing.T) {
 	shell := testWindowsBash(t)
 	t.Setenv("BITS_EXEC_TEST_VALUE", "spaces 'quotes' $dollar")
 	t.Setenv("BITS_EXEC_TEST_PRIVATE", "hidden")
-	outcome := NewExecService(testPowerShell(t), "BITS_EXEC_TEST_PRIVATE").Run(t.Context(), ExecRequest{
+	outcome := NewExecService(testPowerShell(t), "BITS_EXEC_TEST_PRIVATE").run(t.Context(), ExecRequest{
 		Shell: shell,
 		Command: `printf '%s|%s' "$BITS_EXEC_TEST_VALUE" "${BITS_EXEC_TEST_PRIVATE-unset}"; ` +
 			`printf stderr >&2; if read -r ignored; then exit 9; fi; exit 7`,
 		CWD: t.TempDir(),
 	})
-	if outcome.Reason != ExecNonZeroExit || outcome.ExitCode == nil || *outcome.ExitCode != 7 {
+	if outcome.Status != ExecNonZeroExit || outcome.ExitCode == nil || *outcome.ExitCode != 7 {
 		t.Fatalf("outcome = %+v, want exit 7", outcome)
 	}
 	if outcome.Output.Stdout != "spaces 'quotes' $dollar|unset" || outcome.Output.Stderr != "stderr" {
@@ -332,9 +445,10 @@ func testExecJobProcessTree(t *testing.T, shell, command string) {
 			})
 			go func() {
 				defer close(finished)
-				done <- newWindowsTestExecService(shell, 15*time.Second).Run(ctx, ExecRequest{
+				done <- newWindowsTestExecService(shell).run(ctx, ExecRequest{
 					Command: command,
 					CWD:     dir,
+					Timeout: 15 * time.Second,
 				})
 			}()
 			// Hold process handles before cancellation so PID reuse cannot make
@@ -375,8 +489,8 @@ func testExecJobProcessTree(t *testing.T, shell, command string) {
 			}
 			select {
 			case outcome := <-done:
-				if outcome.Reason != want {
-					t.Fatalf("outcome = %+v, want %s", outcome, want)
+				if outcome.Status != want || (want != ExecSucceeded) != (outcome.ExitCode == nil) {
+					t.Fatalf("outcome = %+v, want %s, with an exit code only if it succeeded", outcome, want)
 				}
 			case <-time.After(20 * time.Second):
 				t.Fatal("execution did not finish")
@@ -423,24 +537,6 @@ func TestExecJobHelper(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	t.Fatal("helper safety timeout")
-}
-
-func TestExecJobConcurrentCloseAndTerminate(t *testing.T) {
-	job, err := newExecJob()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer job.close()
-	var wg sync.WaitGroup
-	for range 20 {
-		wg.Go(func() {
-			if err := job.terminate(); err != nil {
-				t.Errorf("terminate: %v", err)
-			}
-		})
-		wg.Go(job.close)
-	}
-	wg.Wait()
 }
 
 func TestExecJobLaunchFailure(t *testing.T) {

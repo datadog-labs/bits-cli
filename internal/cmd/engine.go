@@ -4,9 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
+	"path"
 	"strings"
-	"time"
 
 	"github.com/datadog-labs/bits-cli/internal/agent"
 	"github.com/datadog-labs/bits-cli/internal/agent/env"
@@ -14,7 +15,7 @@ import (
 	"github.com/datadog-labs/bits-cli/internal/assistant"
 	"github.com/datadog-labs/bits-cli/internal/auth"
 	"github.com/datadog-labs/bits-cli/internal/browser"
-	"github.com/datadog-labs/bits-cli/internal/tools"
+	exectool "github.com/datadog-labs/bits-cli/internal/tools/exec"
 	"github.com/datadog-labs/bits-cli/internal/workspace"
 )
 
@@ -36,6 +37,10 @@ const EnvExecExcludeEnv = "BITS_EXEC_EXCLUDE_ENV"
 // is delivered. It uses the same name=value syntax as EnvCustomHeaders.
 const EnvRequiredResponseHeader = "BITS_REQUIRED_RESPONSE_HEADER"
 
+// EnvProfile overrides the assistant profile, for development: the server
+// sends some content, such as MCP apps, to the web_ui profile only.
+const EnvProfile = "BITS_PROFILE"
+
 // ErrLoginRequired marks an OAuth state that an interactive caller may replace
 // by starting login. Noninteractive callers should surface the wrapped error
 // with guidance to run `bits login`.
@@ -50,42 +55,66 @@ type ClientOptions struct {
 	APISite string
 }
 
-// newEngine constructs an engine backed by either the explicit fake backend or
-// an authenticated Assistant client. Explicit API-key mode takes precedence
-// over the fake backend so an invalid automation invocation cannot silently
-// become a demo session.
+// conversationFromArg reads --conversation, which takes an ID or a link whose
+// last path segment is one, such as the link /share copies.
+func conversationFromArg(arg string) string {
+	if u, err := url.Parse(strings.TrimSpace(arg)); err == nil && u.Scheme != "" {
+		if id := path.Base(u.Path); agent.ValidConversationID(id) {
+			return id
+		}
+	}
+	return arg
+}
+
+// newEngine constructs an engine for workspace on the backend opts selects.
+// Its configuration is checked first, before authenticating, as
+// NewAuthenticatedClient checks its own.
 func newEngine(ctx context.Context, opts ChatOptions, workspace *workspace.Workspace, store auth.CredentialStore) (*agent.Engine, error) {
+	config, err := engineConfig(opts, workspace)
+	if err != nil {
+		return nil, err
+	}
+	b, err := newBackend(ctx, opts, store)
+	if err != nil {
+		return nil, err
+	}
+	return newEngineOn(ctx, b, config, workspace)
+}
+
+// engineConfig is the engine configuration opts and workspace select, apart
+// from what depends on the backend.
+func engineConfig(opts ChatOptions, workspace *workspace.Workspace) (agent.Config, error) {
 	config := agent.Config{
-		ConversationID: opts.ConversationID, PermissionsMode: opts.PermissionsMode,
+		ConversationID: conversationFromArg(opts.ConversationID), PermissionsMode: opts.PermissionsMode,
 		Model: opts.Model, InferenceMode: opts.InferenceMode,
+		Profile: assistant.Profile(os.Getenv(EnvProfile)),
 	}
 	if workspace != nil {
 		config.ProjectInstructions = env.NewInstructions(workspace.Path())
-		config.ClientSkills = env.NewSkills(workspace.Path(), opts.SkillPaths)
-		config.UserContext = env.UserContext(workspace)
+		skillDirs, err := env.SkillDirs(workspace.Path(), opts.SkillPaths)
+		if err != nil {
+			return agent.Config{}, fmt.Errorf("--skill: %w", err)
+		}
+		config.ClientSkills = env.NewSkills(workspace.Path(), skillDirs)
 	}
+	return config, nil
+}
 
+// newBackend returns either the explicit fake backend or an authenticated
+// Assistant client. Explicit API-key mode takes precedence over the fake
+// backend so an invalid automation invocation cannot silently become a demo
+// session.
+func newBackend(ctx context.Context, opts ChatOptions, store auth.CredentialStore) (agent.Backend, error) {
 	switch opts.AuthMode {
 	case auth.ModeAuto:
 		if os.Getenv("BITS_FAKE_BACKEND") == "1" {
-			backend := fake.New()
-			// The fake also takes a script for --conversation: it becomes the
-			// first turn of a conversation an earlier session left behind.
-			if script := config.ConversationID; script != "" && !agent.ValidConversationID(script) {
-				id, err := backend.PushConversation(ctx, "", script)
-				if err != nil {
-					return nil, fmt.Errorf("fake --conversation script: %w", err)
-				}
-				config.ConversationID = id
-			}
-			return agent.New(backend, config), nil
+			return fake.New(), nil
 		}
 	case auth.ModeAPIKey:
 		// Continue below; API-key mode must validate its explicit credentials.
 	default:
 		return nil, fmt.Errorf("unsupported authentication mode %q", opts.AuthMode)
 	}
-
 	client, err := NewAuthenticatedClient(ctx, clientOptions(opts, store))
 	if err != nil {
 		if opts.AuthMode == auth.ModeAPIKey {
@@ -93,35 +122,54 @@ func newEngine(ctx context.Context, opts ChatOptions, workspace *workspace.Works
 		}
 		return nil, err
 	}
-	var backend agent.Backend = client
-	if useSubagents(ctx, client) {
-		backend = assistant.NewMultiAgentClient(client)
+	if useSubagents() {
+		return assistant.NewMultiAgentClient(client), nil
 	}
-	return agent.New(backend, config), nil
+	return client, nil
 }
 
-func useSubagents(ctx context.Context, client *assistant.Client) bool {
-	if os.Getenv("BITS_USE_EXPERIMENTAL_SUBAGENTS") == "1" {
-		return true
+// newEngineOn constructs an engine for workspace on b, from config.
+func newEngineOn(ctx context.Context, b agent.Backend, config agent.Config, workspace *workspace.Workspace) (*agent.Engine, error) {
+	// The fake reports no web origin, so its context links nowhere.
+	var webOrigin string
+	if status, ok := b.(agent.StatusBackend); ok {
+		webOrigin = status.BackendStatus().WebOrigin
 	}
-	// Bound the optional identity lookup so an unavailable profile service
-	// does not prevent using the regular Assistant endpoint.
-	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
-	defer cancel()
-	orgID, err := client.CurrentOrganizationID(ctx)
-	return err == nil && orgID == 2
+	config.UserContext = env.UserContext(workspace, webOrigin)
+	// The fake also takes a script for --conversation: it becomes the first
+	// turn of a conversation an earlier session left behind. An id opens an
+	// empty one, so scripts can show that real conversation's saved apps.
+	if f, ok := b.(*fake.Fake); ok {
+		switch script := config.ConversationID; {
+		case agent.ValidConversationID(script):
+			f.AdoptConversation(script)
+		case script != "":
+			id, err := f.PushConversation(ctx, "", script)
+			if err != nil {
+				return nil, fmt.Errorf("fake --conversation script: %w", err)
+			}
+			config.ConversationID = id
+		}
+	}
+	return agent.New(b, config), nil
 }
 
-func configuredClientTools(ws *workspace.Workspace) ([]agent.Tool, error) {
+func useSubagents() bool {
+	return os.Getenv("BITS_USE_EXPERIMENTAL_SUBAGENTS") == "1"
+}
+
+// newExecService returns the service that runs every command of this
+// process. The caller closes it on exit to stop commands still running.
+func newExecService(ws *workspace.Workspace) (*exectool.ExecService, error) {
 	raw := os.Getenv(EnvExecExcludeEnv)
 	if raw == "" {
-		return tools.NewClientTools(ws), nil
+		return exectool.NewExecService(ws.DefaultShellPath()), nil
 	}
 	names, err := parseExecExcludedNames(raw)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", EnvExecExcludeEnv, err)
 	}
-	return tools.NewClientTools(ws, append(names, EnvExecExcludeEnv)...), nil
+	return exectool.NewExecService(ws.DefaultShellPath(), append(names, EnvExecExcludeEnv)...), nil
 }
 
 func parseExecExcludedNames(raw string) ([]string, error) {
@@ -205,14 +253,7 @@ func newClientForMode(ctx context.Context, opts ClientOptions) (*assistant.Clien
 		return assistant.NewAPIKeyClient(normalizedSite, opts.APIKey, opts.AppKey)
 
 	case auth.ModeAuto:
-		if opts.Store == nil {
-			return nil, fmt.Errorf("OAuth credential store is required")
-		}
-		session, err := opts.Store.Load()
-		if err != nil {
-			return nil, classifyOAuthError(err)
-		}
-		source, err := auth.NewSource(session, opts.Store, nil)
+		source, err := auth.NewSource(ctx, opts.Store, nil)
 		if err != nil {
 			// A site-configuration failure (for example a staging login whose
 			// BITS_STAGING_* variables are missing or no longer match) is
@@ -221,9 +262,7 @@ func newClientForMode(ctx context.Context, opts ClientOptions) (*assistant.Clien
 			if errors.Is(err, auth.ErrSiteConfiguration) {
 				return nil, fmt.Errorf("cannot use stored OAuth session; restore the matching site configuration or run `bits login`: %w", err)
 			}
-			// The stored session can also be unusable for structural reasons, so
-			// never advise deleting credentials here.
-			return nil, fmt.Errorf("%w: cannot use stored OAuth session; run `bits login`: %w: %w", ErrLoginRequired, auth.ErrSessionCorrupt, err)
+			return nil, classifyOAuthError(err)
 		}
 		// Validate the grant before handing the client to a surface. This is a
 		// local check for a fresh token and performs the existing safe refresh

@@ -2,6 +2,7 @@ package chat
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -9,6 +10,7 @@ import (
 
 	"github.com/datadog-labs/bits-cli/internal/agent"
 	"github.com/datadog-labs/bits-cli/internal/assistant"
+	"github.com/datadog-labs/bits-cli/internal/browser"
 	"github.com/datadog-labs/bits-cli/internal/filediff"
 	"github.com/datadog-labs/bits-cli/internal/tools/spec"
 	"github.com/datadog-labs/bits-cli/internal/tui/components"
@@ -44,6 +46,16 @@ func disclosableToolBlock(key string) agent.Block {
 	// Generic client tools isolate disclosure tests from server grouping.
 	block.Tool.IsClientSide = true
 	return block
+}
+
+// openGroups opens every closed tool group, as a click on its header does, for
+// tests about the calls inside it.
+func openGroups(l *List) {
+	for _, it := range buildPresentationWithNotices(l.header, l.items, l.notices) {
+		if it.kind == itemToolGroup && it.group.closed && !l.expanded(it.id) {
+			l.ToggleDisclosure(it.id)
+		}
+	}
 }
 
 // listWithTool returns a sized list holding one tool block with output.
@@ -173,11 +185,12 @@ func TestInspectionGroupingKeepsChildrenAndStopsAtText(t *testing.T) {
 	list.SetWidth(100)
 	list.SetHeight(20)
 	list.SetItems(blocks)
+	openGroups(list)
 	if got := len(list.view); got != 6 {
 		t.Fatalf("presentation item count = %d, want 6", got)
 	}
 	plain := ansi.Strip(list.Render())
-	for _, want := range []string{sty.StatusSpinner.Frame(0) + " Files · 3 calls · 1 running", "Read a.go", "Reading b.go", "between", sty.Accordion.Collapsed + " Search ToolBlock in internal"} {
+	for _, want := range []string{sty.StatusSpinner.Frame(0) + "  " + sty.Accordion.Expanded + " Files · 3 calls · 1 running", "Read a.go", "Reading b.go", "between", sty.Accordion.Collapsed + " Search ToolBlock in internal"} {
 		if !strings.Contains(plain, want) {
 			t.Errorf("group rendering missing %q:\n%s", want, plain)
 		}
@@ -225,7 +238,8 @@ func TestReasoningStacksWithToolPresentation(t *testing.T) {
 	list := NewList()
 	list.SetItems([]agent.Block{
 		{ID: agent.BlockID{Scope: agent.ScopeMessage, Key: "thinking", Kind: assistant.KindReasoning}, Kind: assistant.KindReasoning, Complete: true, Thinking: &assistant.ThinkingPayload{Content: "plan"}},
-		inspectBlock("read", "read_file", `{"path":"README.md"}`, agent.ToolSuccess, "contents"),
+		// An ungrouped call: a groupable one would put the reasoning in its group.
+		disclosableToolBlock("run"),
 		{ID: agent.BlockID{Scope: agent.ScopeMessage, Key: "answer", Kind: assistant.KindText}, Kind: assistant.KindText, Markdown: &assistant.MarkdownPayload{Content: "answer"}},
 	})
 
@@ -284,6 +298,53 @@ func TestReasoningExpandsToItsThinkingText(t *testing.T) {
 	}
 }
 
+func TestMemoriesOpenToStepsAndEachStepToItsText(t *testing.T) {
+	list := NewList()
+	list.SetStyles(DefaultStyles(true))
+	list.SetWidth(80)
+	list.SetHeight(12)
+	list.SetLinks(browser.Links{Origin: "https://acme.datadoghq.eu"})
+	list.SetItems([]agent.Block{{
+		ID:   agent.BlockID{Scope: agent.ScopeMessage, Key: "memory-1", Kind: assistant.KindMemory},
+		Kind: assistant.KindMemory, Role: assistant.RoleAssistant, Complete: true,
+		Memory: &assistant.MemoryContextPayload{Memories: []assistant.RetrievedMemory{
+			{MemoryID: "m1", Title: "Checkout runbook", Preview: "Use the **primary** DB pool, see [runbook](/notebook/1)."},
+			{MemoryID: "m2", Title: "Oncall", Preview: "Page the payments team."},
+		}},
+	}})
+	view := func() string {
+		rows := make([]string, len(list.view))
+		for i := range list.view {
+			rows[i] = strings.Join(list.renderItem(i), "\n")
+		}
+		return ansi.Strip(strings.Join(rows, "\n"))
+	}
+
+	if got := view(); !strings.Contains(got, list.sty.Accordion.Collapsed+" 2 memories found") || strings.Contains(got, "runbook") {
+		t.Fatalf("memories did not start collapsed on their count:\n%s", got)
+	}
+
+	list.ToggleDisclosure(list.view[0].id)
+	steps := view()
+	for _, want := range []string{list.sty.Accordion.Collapsed + " Checkout runbook", list.sty.Accordion.Collapsed + " Oncall"} {
+		if !strings.Contains(steps, want) {
+			t.Fatalf("opened memories missing step %q:\n%s", want, steps)
+		}
+	}
+	if strings.Contains(steps, "pool") {
+		t.Fatalf("steps opened with their text:\n%s", steps)
+	}
+
+	list.ToggleDisclosure(list.view[1].id)
+	opened := view()
+	if !strings.Contains(opened, "Use the primary DB pool, see runbook.") || strings.Contains(opened, "**") || strings.Contains(opened, "payments") {
+		t.Fatalf("first step did not open alone to its markdown:\n%s", opened)
+	}
+	if raw := strings.Join(list.renderItem(1), "\n"); !strings.Contains(raw, "https://acme.datadoghq.eu/notebook/1") {
+		t.Fatalf("step link did not follow the web origin: %q", raw)
+	}
+}
+
 func TestReasoningGroupStaysActiveWhileMemberStreams(t *testing.T) {
 	list := NewList()
 	list.SetRunning(true)
@@ -295,8 +356,9 @@ func TestReasoningGroupStaysActiveWhileMemberStreams(t *testing.T) {
 		{ID: agent.BlockID{Scope: agent.ScopeMessage, Key: "thinking-2", Kind: assistant.KindReasoning}, Kind: assistant.KindReasoning, Complete: false, Thinking: &assistant.ThinkingPayload{Content: "second"}},
 	})
 
+	// The newest thinking is the run's live intent, so it labels the row.
 	plain := ansi.Strip(list.Render())
-	if !strings.Contains(plain, "Reasoning.") || strings.Contains(plain, "✓ Reasoning") {
+	if !strings.Contains(plain, list.sty.StatusSpinner.Frame(0)) || !strings.Contains(plain, "second") || strings.Contains(plain, "✓") {
 		t.Fatalf("active reasoning group = %q", plain)
 	}
 	if !list.HasAnimated() {
@@ -360,18 +422,18 @@ func TestToolMarginsCollapseAcrossAdjacentItems(t *testing.T) {
 	}
 }
 
-// Failed calls remain visible beneath their shared group header.
+// Failed calls show their outcome beneath an opened group header.
 func TestInspectionGroupRowsCarryTheirOwnOutcome(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		header string
 		blocks []agent.Block
 	}{
-		{"mixed", "✗ Files · 2 calls · 1 failed", []agent.Block{
+		{"mixed", "Files · 2 calls · 1 failed", []agent.Block{
 			inspectBlock("1", "read_file", `{"path":"README.md"}`, agent.ToolSuccess, "readme body"),
 			inspectBlock("2", "read_file", `{"path":"missing.md"}`, agent.ToolError, "open missing.md: no such file"),
 		}},
-		{"all failed", "✗ Files · 2 calls · 2 failed", []agent.Block{
+		{"all failed", "Files · 2 calls · 2 failed", []agent.Block{
 			inspectBlock("1", "read_file", `{"path":"one"}`, agent.ToolError, "first error\nwith detail"),
 			inspectBlock("2", "read_file", `{"path":"two"}`, agent.ToolError, "second error"),
 		}},
@@ -382,9 +444,11 @@ func TestInspectionGroupRowsCarryTheirOwnOutcome(t *testing.T) {
 			list.SetWidth(80)
 			list.SetHeight(12)
 			list.SetItems(tc.blocks)
+			openGroups(list)
 			plain := ansi.Strip(list.Render())
-			if !strings.Contains(plain, tc.header) {
-				t.Fatalf("group header is not %q:\n%s", tc.header, plain)
+			// The open-row glyph differs by OS, so it comes from the styles.
+			if header := "✗  " + list.sty.Accordion.Expanded + " " + tc.header; !strings.Contains(plain, header) {
+				t.Fatalf("group header is not %q:\n%s", header, plain)
 			}
 			for _, block := range tc.blocks {
 				if block.Tool.Status != agent.ToolError {
@@ -409,6 +473,7 @@ func TestInspectionGroupRowsCarryTheirOwnOutcome(t *testing.T) {
 			inspectBlock("3", "read_file", `{"path":"c.go"}`, agent.ToolError, strings.Repeat("very long error ", 10)),
 			inspectBlock("4", "read_file", `{"path":"d.go"}`, agent.ToolError, ""),
 		})
+		openGroups(list)
 		lines := strings.Split(strings.TrimRight(list.Document(), "\n"), "\n")
 		plain := ansi.Strip(strings.Join(lines, "\n"))
 		for _, want := range []string{"Read a.go · denied", "Read b.go · stopped", "very long error", "failed"} {
@@ -435,6 +500,7 @@ func TestInspectionGroupCacheInvalidatesWhenMemberIsAdded(t *testing.T) {
 	}
 
 	list.SetItems([]agent.Block{first, second})
+	openGroups(list)
 	if got := ansi.Strip(list.Render()); !strings.Contains(got, "Read one") || !strings.Contains(got, "Read two") {
 		t.Fatalf("group cache retained stale members: %q", got)
 	}
@@ -684,6 +750,7 @@ func TestNothingToExpandDrawsNoGutter(t *testing.T) {
 	}{
 		{"question tool", question},
 		{"reasoning without text", reasoning},
+		{"redacted reasoning", agent.Block{ID: reasoning.ID, Kind: assistant.KindReasoning, Complete: true, Thinking: &assistant.ThinkingPayload{Content: "[redacted]", Redacted: true}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			list := NewList()
@@ -1077,6 +1144,7 @@ func TestServerStackKeepsIndependentDisclosureOnCompletion(t *testing.T) {
 	second.Tool.Title = "Fetched metric"
 	second.Tool.IsClientSide = false
 	list.SetItems([]agent.Block{first, second})
+	openGroups(list)
 	if len(list.view) != 3 || list.gapAfter(0) != 0 {
 		t.Fatal("server calls should stack tightly under a shared header")
 	}
@@ -1108,10 +1176,11 @@ func TestToolGroupsKeepReasoningAndChildDisclosure(t *testing.T) {
 		name          string
 		first, second spec.Identity
 		input         string
+		closed        bool
 	}{
-		{"Analyzing", spec.Identity{Name: "search_datadog_dashboards"}, spec.Identity{Name: "fetch_one"}, `{}`},
-		{"Files", spec.ClientReadFile, spec.ClientReadFile, `{"path":"a.go"}`},
-		{"Edits", spec.ClientEditFile, spec.ClientWriteFile, `{"path":"a.go"}`},
+		{"Analyzing", spec.Identity{Name: "search_datadog_dashboards"}, spec.Identity{Name: "fetch_one"}, `{}`, true},
+		{"Files", spec.ClientReadFile, spec.ClientReadFile, `{"path":"a.go"}`, true},
+		{"Edits", spec.ClientEditFile, spec.ClientWriteFile, `{"path":"a.go"}`, false},
 	} {
 		t.Run(family.name, func(t *testing.T) {
 			list := NewList()
@@ -1131,14 +1200,16 @@ func TestToolGroupsKeepReasoningAndChildDisclosure(t *testing.T) {
 			leading.ID.Key = "leading-skill"
 			blocks := []agent.Block{leading, first, reasoning, skill, second}
 			list.SetItems(blocks)
+			if _, ok := list.AccordionAt(0); ok != family.closed {
+				t.Fatalf("group header collapsible = %v, want %v", ok, family.closed)
+			}
+			openGroups(list)
 			if len(list.view) != 6 || list.view[0].kind != itemToolGroup || !list.expanded(first.ID) {
 				t.Fatal("group lost its children or existing disclosure")
 			}
-			if _, ok := list.AccordionAt(0); ok {
-				t.Fatal("group header must not be collapsible")
-			}
 			got := ansi.Strip(list.Document())
-			for _, want := range []string{family.name, "Reasoning", "first output", "Loaded skill logs"} {
+			// The unfinished reasoning is the run's live intent, so its text labels it.
+			for _, want := range []string{family.name, "working it out", "first output", "Loaded skill logs"} {
 				if !strings.Contains(got, want) {
 					t.Fatalf("missing %q:\n%s", want, got)
 				}
@@ -1168,8 +1239,9 @@ func TestToolGroupsKeepReasoningAndChildDisclosure(t *testing.T) {
 				t.Fatalf("reasoning did not expand:\n%s", got)
 			}
 			list.ToggleAllDisclosure()
-			if len(list.view) != 6 {
-				t.Fatal("collapsing details must not hide group children")
+			// Collapsing everything closes groups too; the live reasoning stays.
+			if want := map[bool]int{false: 6, true: 2}[family.closed]; len(list.view) != want {
+				t.Fatalf("collapsed view has %d items, want %d", len(list.view), want)
 			}
 			for _, width := range []int{1, 8, 40} {
 				list.SetWidth(width)
@@ -1177,6 +1249,101 @@ func TestToolGroupsKeepReasoningAndChildDisclosure(t *testing.T) {
 					if ansi.StringWidth(row) > width {
 						t.Fatalf("row exceeds %d cells: %q", width, row)
 					}
+				}
+			}
+		})
+	}
+}
+
+// A closed group shows only its work in progress: running calls and the run's
+// newest reasoning, which carries the model's intent as its label.
+func TestClosedGroupShowsWorkInProgress(t *testing.T) {
+	thinking := func(key, text string, redacted bool) agent.Block {
+		return agent.Block{ID: agent.BlockID{Scope: agent.ScopeMessage, Key: key, Kind: assistant.KindReasoning}, Kind: assistant.KindReasoning, Complete: true, Thinking: &assistant.ThinkingPayload{Content: text, Redacted: redacted}}
+	}
+	server := func(key, title string, status agent.ToolStatus) agent.Block {
+		return agent.Block{ID: agent.BlockID{Scope: agent.ScopeTool, Key: key}, Kind: assistant.KindToolCall, Tool: &agent.ToolBlock{Name: "search_datadog_" + key, Input: `{}`, Title: title, Status: status}}
+	}
+	edit := func(key string, status agent.ToolStatus) agent.Block {
+		return agent.Block{ID: agent.BlockID{Scope: agent.ScopeTool, Key: key}, Kind: assistant.KindToolCall, Tool: &agent.ToolBlock{Name: spec.EditFile, IsClientSide: true, Input: `{"path":"` + key + `.go"}`, Status: status}}
+	}
+	answer := agent.Block{ID: agent.BlockID{Scope: agent.ScopeMessage, Key: "answer", Kind: assistant.KindText}, Role: assistant.RoleAssistant, Kind: assistant.KindText, Markdown: &assistant.MarkdownPayload{Content: "the answer"}}
+	memory := agent.Block{ID: agent.BlockID{Scope: agent.ScopeMessage, Key: "memory", Kind: assistant.KindMemory}, Role: assistant.RoleAssistant, Kind: assistant.KindMemory, Complete: true, Memory: &assistant.MemoryContextPayload{Memories: []assistant.RetrievedMemory{{MemoryID: "m1", Title: "Runbook", Preview: "Use the primary pool."}}}}
+	burst := []agent.Block{
+		thinking("t1", "Let me search the logs.", false),
+		server("logs", "Searched logs", agent.ToolSuccess),
+		thinking("t2", "Errors spike at 07:02.\nNext I will check monitors.", false),
+		server("monitors", "Searching monitors", agent.ToolRunning),
+	}
+	for _, tc := range []struct {
+		name         string
+		blocks       []agent.Block
+		running      bool
+		act          func(*List)
+		want, hidden []string
+	}{
+		{
+			name: "running", blocks: burst, running: true,
+			want:   []string{"Analyzing · 2 calls · 1 running", "Errors spike at 07:02. Next I will check monitors.", "Searching monitors"},
+			hidden: []string{"Let me search the logs.", "Searched logs", "Reasoning"},
+		},
+		{
+			name: "run ended", blocks: burst, running: true, act: func(l *List) { l.SetRunning(false) },
+			want:   []string{"Analyzing · 2 calls"},
+			hidden: []string{"Errors spike", "Reasoning", "Searching monitors"},
+		},
+		// A row that stays visible must not keep the intent from its cached render.
+		{
+			name: "run ended before an ungrouped call", blocks: []agent.Block{thinking("t1", "Let me run the tests.", false), disclosableToolBlock("run")}, running: true, act: func(l *List) { l.SetRunning(false) },
+			want:   []string{"Reasoning"},
+			hidden: []string{"Let me run the tests."},
+		},
+		{
+			name: "opened", blocks: burst, running: true, act: openGroups,
+			want:   []string{"Reasoning", "Searched logs", "Errors spike at 07:02. Next I will check monitors.", "Searching monitors"},
+			hidden: []string{"Let me search the logs."},
+		},
+		{
+			name: "answer after reasoning", blocks: append(slices.Clone(burst[:3]), answer), running: true,
+			want:   []string{"Analyzed · 1 call", "the answer"},
+			hidden: []string{"Errors spike", "Reasoning"},
+		},
+		// The backend adds memories while the model works; the model has not moved on.
+		{
+			name: "memories after reasoning", blocks: []agent.Block{thinking("t1", "Checking the pool size.", false), memory}, running: true,
+			want:   []string{"Checking the pool size.", "1 memory found"},
+			hidden: []string{"Reasoning"},
+		},
+		{
+			name: "redacted newest reasoning", blocks: []agent.Block{burst[0], burst[1], thinking("t2", "[redacted]", true), burst[3]}, running: true,
+			want:   []string{"Searching monitors"},
+			hidden: []string{"Let me search the logs.", "[redacted]", "Reasoning"},
+		},
+		{
+			name: "edits stay open", blocks: []agent.Block{edit("a", agent.ToolSuccess), thinking("t1", "Now the test.", false), edit("b", agent.ToolRunning)}, running: true,
+			want: []string{"Edits · 2 changes across 2 files", "Edited a.go", "Now the test.", "Editing b.go"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			list := NewList()
+			list.SetStyles(DefaultStyles(true))
+			list.SetWidth(100)
+			list.SetHeight(40)
+			list.SetRunning(tc.running)
+			list.SetItems(tc.blocks)
+			_ = list.Document() // fill the render cache before acting
+			if tc.act != nil {
+				tc.act(list)
+			}
+			got := ansi.Strip(list.Document())
+			for _, want := range tc.want {
+				if !strings.Contains(got, want) {
+					t.Errorf("missing %q:\n%s", want, got)
+				}
+			}
+			for _, hidden := range tc.hidden {
+				if strings.Contains(got, hidden) {
+					t.Errorf("shows %q:\n%s", hidden, got)
 				}
 			}
 		})
@@ -1202,6 +1369,9 @@ func TestServerGroupingBoundaries(t *testing.T) {
 		{"web catalog alias", agent.ToolBlock{Name: "mcp_datadog_search_datadog_metrics"}, true},
 		{"code explorer", agent.ToolBlock{Name: "mcp_code-explorer_View"}, true},
 		{"server mutation", agent.ToolBlock{Name: "update_monitor"}, true},
+		{"catalog search", agent.ToolBlock{Name: "search_datadog_sdk", Input: `{"code":"return 1;"}`}, true},
+		{"code execution", agent.ToolBlock{Name: "execute_code", Input: `{"code":"return 1;"}`}, true},
+		{"streaming code", agent.ToolBlock{Name: "execute_code", InputPartial: `{"code":"ret`, Status: agent.ToolRunning}, true},
 		{"client", agent.ToolBlock{Name: spec.ReadFile, IsClientSide: true}, false},
 		{"namespace", agent.ToolBlock{Name: "search_datadog_logs", Namespace: new("other")}, true},
 		{"approval", agent.ToolBlock{Name: "search_datadog_logs", Status: agent.ToolAwaitingApproval}, false},
@@ -1220,6 +1390,60 @@ func TestServerGroupingBoundaries(t *testing.T) {
 	}
 }
 
+func TestFollowUpSuggestionsAreUnlisted(t *testing.T) {
+	first := disclosableToolBlock("first")
+	first.Tool.Name, first.Tool.Namespace, first.Tool.IsClientSide = "search_datadog_logs", nil, false
+	suggest := agent.Block{ID: agent.BlockID{Scope: agent.ScopeTool, Key: "suggest"}, Kind: assistant.KindToolCall, Tool: &agent.ToolBlock{Name: spec.ServerSuggestFollowUps.Name, Input: `{"prompts":["Check my monitors"]}`, Status: agent.ToolSuccess}}
+	last := disclosableToolBlock("last")
+	last.Tool.Name, last.Tool.Namespace, last.Tool.IsClientSide = "search_datadog_docs", nil, false
+	blocks := []agent.Block{first, suggest, last}
+
+	list := NewList()
+	list.SetStyles(DefaultStyles(true))
+	list.SetWidth(100)
+	list.SetHeight(20)
+	list.SetItems(blocks)
+	openGroups(list)
+	// The calls around it still form one group: a header and its two rows.
+	if got := len(list.view); got != 3 {
+		t.Fatalf("got %d items, want 3", got)
+	}
+	if plain := ansi.Strip(list.Render()); strings.Contains(plain, "follow") || strings.Contains(plain, "Check my monitors") {
+		t.Fatalf("transcript lists the suggestions:\n%s", plain)
+	}
+	if blocks[1].ID != suggest.ID {
+		t.Fatal("unlisting changed the caller's blocks")
+	}
+}
+
+func TestLeadingReasoningJoinsTheGroupOfItsCall(t *testing.T) {
+	reasoning := agent.Block{ID: agent.BlockID{Scope: agent.ScopeMessage, Key: "thinking", Kind: assistant.KindReasoning}, Kind: assistant.KindReasoning, Complete: true, Thinking: &assistant.ThinkingPayload{Content: "plan"}}
+	server := func(status agent.ToolStatus) agent.Block {
+		return agent.Block{ID: agent.BlockID{Scope: agent.ScopeTool, Key: "call"}, Kind: assistant.KindToolCall, Tool: &agent.ToolBlock{Name: "search_datadog_logs", Input: `{}`, Status: status}}
+	}
+	answer := agent.Block{ID: agent.BlockID{Scope: agent.ScopeMessage, Key: "answer", Kind: assistant.KindText}, Kind: assistant.KindText, Markdown: &assistant.MarkdownPayload{Content: "answer"}}
+	for _, tc := range []struct {
+		name string
+		next agent.Block
+		want []itemKind
+	}{
+		{"groupable call", server(agent.ToolRunning), []itemKind{itemToolGroup, itemReasoning, itemTool}},
+		{"call awaiting approval", server(agent.ToolAwaitingApproval), []itemKind{itemReasoning, itemTool}},
+		{"ungrouped call", disclosableToolBlock("run"), []itemKind{itemReasoning, itemTool}},
+		{"answer", answer, []itemKind{itemReasoning, itemBlock}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var got []itemKind
+			for _, it := range buildPresentation("", []agent.Block{reasoning, tc.next}) {
+				got = append(got, it.kind)
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("kinds = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 // A widget's operations outlive its turn, so its spinner must run while no
 // run is active. Like an accordion, its whole block takes clicks and hovers,
 // and nothing is written to the terminal as a hyperlink.
@@ -1229,11 +1453,11 @@ func TestWidgetViewAnimatesAfterTurnAndIsClickable(t *testing.T) {
 	list.SetStyles(DefaultStyles(true))
 	list.SetWidth(60)
 	list.SetHeight(20)
-	list.SetItems([]agent.Block{{ID: id, Kind: assistant.KindWidget, Complete: true, Widget: &assistant.WidgetPayload{Title: "CPU"}}})
+	list.SetItems([]agent.Block{{ID: id, Kind: assistant.KindApp, Complete: true, App: &assistant.AppPayload{}}})
 	list.SetRunning(false)
 
 	view := WidgetView{Image: graphics.Image{Columns: 40, Rows: 8}, Loading: "Rendering", Action: WidgetOpen}
-	list.SetWidgetView(id, view)
+	list.SetWidgetViews(map[agent.BlockID]WidgetView{id: view})
 	list.SetRunning(true)
 	if !list.HasAnimated() || list.Working() {
 		t.Fatal("a loading widget must animate without counting as the agent's work")
@@ -1243,7 +1467,7 @@ func TestWidgetViewAnimatesAfterTurnAndIsClickable(t *testing.T) {
 		t.Fatal("loading widget did not animate after the turn")
 	}
 	view.Loading = ""
-	list.SetWidgetView(id, view)
+	list.SetWidgetViews(map[agent.BlockID]WidgetView{id: view})
 	if list.HasAnimated() {
 		t.Fatal("idle widget kept animating")
 	}
@@ -1272,7 +1496,7 @@ func TestWidgetViewAnimatesAfterTurnAndIsClickable(t *testing.T) {
 	}
 	// The highlight repaints backgrounds only: image cells keep their marks.
 	view.Image.ID = 0xB10001
-	list.SetWidgetView(id, view)
+	list.SetWidgetViews(map[agent.BlockID]WidgetView{id: view})
 	list.SetPointer(0, 20)
 	plain := list.Render()
 	list.SetPointer(50, 4)
@@ -1292,4 +1516,107 @@ func TestWidgetViewAnimatesAfterTurnAndIsClickable(t *testing.T) {
 	if clickable() != 0 {
 		t.Fatal("a replaced transcript kept its widget views")
 	}
+}
+
+func TestListLinkAt(t *testing.T) {
+	id := agent.BlockID{Scope: agent.ScopeLocal, Key: "links"}
+
+	for _, tc := range []struct {
+		name string
+		md   string
+		url  string
+	}{
+		{
+			name: "wrapped_prose_and_scrolled",
+			md:   "See [a deliberately very long link title that wraps across rows](https://example.com/wrap) now.",
+			url:  "https://example.com/wrap",
+		},
+		{
+			name: "wrapped_table_cell",
+			md:   "| Service | Doc |\n|---|---|\n| web | [a long documentation title that wraps within its table cell](https://example.com/web) |",
+			url:  "https://example.com/web",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			list := NewList()
+			list.SetStyles(StylesFor(styles.Default(true)))
+			list.SetWidth(30)
+			list.SetHeight(12)
+			list.SetTranscript([]agent.Block{{ID: id, Rev: 1, Role: assistant.RoleAssistant, Kind: assistant.KindText, Markdown: &assistant.MarkdownPayload{Content: tc.md}}}, nil, nil)
+
+			lines := strings.Split(ansi.Strip(list.Render()), "\n")
+			firstLinkRow, linkRows := -1, 0
+			for y := range lines {
+				for x := range 30 {
+					if hit, ok := list.LinkAt(x, y); ok && hit.URL == tc.url {
+						if firstLinkRow < 0 {
+							firstLinkRow = y
+						}
+						linkRows++
+						break
+					}
+				}
+			}
+			if linkRows < 2 {
+				t.Fatalf("expected wrapped link on >=2 rows, got %d", linkRows)
+			}
+
+			// Scroll past the first row of the wrapped link; the continuation row
+			// at viewport y=0 must still resolve the hyperlink on its own.
+			list.SetHeight(2)
+			list.ScrollToTop()
+			list.ScrollBy(firstLinkRow + 1)
+			foundAfterScroll := false
+			for x := range 30 {
+				if hit, ok := list.LinkAt(x, 0); ok && hit.URL == tc.url {
+					foundAfterScroll = true
+					break
+				}
+			}
+			if !foundAfterScroll {
+				t.Fatal("expected wrapped link continuation row at y=0 to resolve URL after scrolling")
+			}
+		})
+	}
+
+	t.Run("wide_grapheme_and_rev_invalidation", func(t *testing.T) {
+		list := NewList()
+		list.SetStyles(StylesFor(styles.Default(true)))
+		list.SetWidth(60)
+		list.SetHeight(10)
+		list.SetTranscript([]agent.Block{{
+			ID: id, Rev: 1, Role: assistant.RoleAssistant, Kind: assistant.KindText,
+			Markdown: &assistant.MarkdownPayload{Content: "[日本語](https://example.com/jp) plain"},
+		}}, nil, nil)
+
+		// Find the first linked column and verify all 6 display columns of "日本語" match
+		// while the trailing " plain" does not.
+		plain := ansi.Strip(list.Render())
+		firstRow := strings.Split(plain, "\n")[0]
+		startCol := strings.Index(firstRow, "日")
+		if startCol < 0 {
+			t.Fatalf("missing wide link text in %q", firstRow)
+		}
+		var firstRev uint64
+		for col := startCol; col < startCol+6; col++ {
+			hit, ok := list.LinkAt(col, 0)
+			if !ok || hit.URL != "https://example.com/jp" {
+				t.Fatalf("col %d: got (%+v, %v), want https://example.com/jp", col, hit, ok)
+			}
+			firstRev = hit.Rev
+		}
+		if hit, ok := list.LinkAt(startCol+6, 0); ok {
+			t.Fatalf("col %d after link: unexpected hit %+v", startCol+6, hit)
+		}
+
+		// Updating the block revision must invalidate cached row links.
+		list.SetTranscript([]agent.Block{{
+			ID: id, Rev: 2, Role: assistant.RoleAssistant, Kind: assistant.KindText,
+			Markdown: &assistant.MarkdownPayload{Content: "[日本語](https://example.com/updated) plain"},
+		}}, nil, nil)
+		hit, ok := list.LinkAt(startCol, 0)
+		if !ok || hit.URL != "https://example.com/updated" || hit.Rev == firstRev {
+			t.Fatalf("after rev bump: got (%+v, %v), want updated url and new rev (was %d)", hit, ok, firstRev)
+		}
+	})
 }

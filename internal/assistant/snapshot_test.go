@@ -13,6 +13,10 @@ import (
 const testView = "/api/v2/snapshot/view/authenticated/30d/org/1-id.png"
 
 func snapshotServer(t *testing.T, viewURL string, view http.HandlerFunc) (*Client, *int) {
+	t.Helper()
+	prev := snapshotPollDelay
+	snapshotPollDelay = time.Millisecond
+	t.Cleanup(func() { snapshotPollDelay = prev })
 	posts := new(int)
 	c := testClient(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost && r.URL.Path == "/api/v2/snapshot" {
@@ -32,7 +36,7 @@ func snapshotServer(t *testing.T, viewURL string, view http.HandlerFunc) (*Clien
 	return c, posts
 }
 
-var testSnapshot = SnapshotOptions{Definition: WidgetDefinition{Type: "timeseries"}, Start: time.UnixMilli(1000), End: time.UnixMilli(2000), Dark: true}
+var testSnapshot = SnapshotOptions{Definition: json.RawMessage(`{"type":"timeseries"}`), Start: time.UnixMilli(1000), End: time.UnixMilli(2000), Dark: true}
 
 // The view is fetched from the API host, whatever host the response names,
 // through the pending document to a PNG.

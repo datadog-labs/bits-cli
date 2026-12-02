@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"net/url"
 	"os/exec"
+	"path"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
@@ -28,7 +30,7 @@ func ConversationURL(origin, conversationID string) (string, error) {
 	if origin == "" {
 		return "", errors.New("web origin is empty")
 	}
-	return origin + "/ask/" + url.PathEscape(conversationID), nil
+	return origin + "/bits/chat/" + url.PathEscape(conversationID), nil
 }
 
 // SettingsURL returns the Assistant settings page on the resolved web origin.
@@ -36,7 +38,70 @@ func SettingsURL(origin string) (string, error) {
 	if origin == "" {
 		return "", errors.New("web origin is empty")
 	}
-	return origin + "/ask/settings", nil
+	return origin + "/bits/settings", nil
+}
+
+// Links resolves the scheme-less links the Assistant writes, which name
+// either a Datadog app route or a workspace file, into links that open
+// outside a web page.
+type Links struct {
+	Origin    string // Datadog web origin, "" if unknown
+	Workspace string // absolute workspace path, "" if none
+}
+
+// Resolve returns ref as a file:// link when it names a path in the
+// workspace, where the agent works on files: relative to it, the form the
+// file tools take, or absolute. Any other root-relative ref is an app route
+// on the origin. Other refs, and refs that do not parse, are unchanged.
+// NOTE: an absolute path outside the workspace, such as /tmp/out.log, reads as
+// an app route; the model links such files as file:// URIs.
+func (l Links) Resolve(ref string) string {
+	// A Windows path such as C:/repo/a.go would otherwise parse with scheme c.
+	volume := filepath.VolumeName(ref) != ""
+	target := ref
+	if volume {
+		target = fileURLPath(ref)
+	}
+	u, err := url.Parse(target)
+	if err != nil || u.Scheme != "" || u.Host != "" || u.Path == "" {
+		return ref
+	}
+	ws := strings.TrimSuffix(fileURLPath(l.Workspace), "/")
+	if !strings.HasPrefix(ws, "/") {
+		ws = ""
+	}
+	file := filepath.ToSlash(u.Path)
+	relative := !strings.HasPrefix(file, "/")
+	if relative && ws == "" {
+		return ref
+	}
+	if relative {
+		file = ws + "/" + file
+	}
+	// Cleaning first keeps ../ segments from leaving the workspace.
+	if file = path.Clean(file); ws != "" && strings.HasPrefix(file, ws+"/") {
+		// A file opens whole: terminals such as Rex reject a file:// link
+		// with a line anchor, and no editor reads one from it.
+		return (&url.URL{Scheme: "file", Path: file}).String()
+	}
+	if relative || volume {
+		return ref
+	}
+	origin, err := url.Parse(l.Origin)
+	if err != nil || origin.Host == "" {
+		return ref
+	}
+	u.Scheme, u.Host = origin.Scheme, origin.Host
+	return u.String()
+}
+
+// fileURLPath returns the path of the file:// URL for name: slash-separated,
+// with a leading slash before a Windows volume (file:///C:/repo).
+func fileURLPath(name string) string {
+	if filepath.VolumeName(name) != "" {
+		return "/" + filepath.ToSlash(name)
+	}
+	return filepath.ToSlash(name)
 }
 
 // WebOrigin returns the Datadog web app origin for the site serving the

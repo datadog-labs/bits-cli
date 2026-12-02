@@ -2,6 +2,7 @@ package assistant
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -14,7 +15,7 @@ import (
 
 // SnapshotOptions describes one server-side widget rendering.
 type SnapshotOptions struct {
-	Definition    WidgetDefinition
+	Definition    json.RawMessage // a Datadog dashboard widget definition
 	Start, End    time.Time
 	Width, Height int // CSS pixels; the PNG is four times larger
 	Dark          bool
@@ -40,20 +41,22 @@ type snapshotRequestData struct {
 }
 
 type snapshotRequestAttributes struct {
-	Definition    WidgetDefinition `json:"widget_definition"`
-	Start         int64            `json:"start"` // Unix milliseconds
-	End           int64            `json:"end"`
-	Width         int              `json:"width"`
-	Height        int              `json:"height"`
-	Authenticated bool             `json:"is_authenticated"`
-	TTL           string           `json:"ttl"`
-	Config        snapshotConfig   `json:"additional_config"`
+	Definition    json.RawMessage `json:"widget_definition"`
+	Start         int64           `json:"start"` // Unix milliseconds
+	End           int64           `json:"end"`
+	Width         int             `json:"width"`
+	Height        int             `json:"height"`
+	Authenticated bool            `json:"is_authenticated"`
+	TTL           string          `json:"ttl"`
+	Config        snapshotConfig  `json:"additional_config"`
 }
 
 type snapshotConfig struct {
 	Theme    string `json:"theme"`
 	TZOffset *int   `json:"timezone_offset_minutes,omitempty"` // positive west of UTC, as in JavaScript
 }
+
+var snapshotPollDelay = 500 * time.Millisecond
 
 // RenderSnapshot renders a widget with Datadog's snapshot service and returns
 // the PNG. Only creation errors are typed: a view that fails says nothing
@@ -63,7 +66,7 @@ func (c *Client) RenderSnapshot(ctx context.Context, o SnapshotOptions) ([]byte,
 	if err != nil {
 		return nil, err
 	}
-	for delay := 500 * time.Millisecond; ; delay = min(2*delay, 2*time.Second) {
+	for delay := snapshotPollDelay; ; delay = min(2*delay, 2*time.Second) {
 		timer := time.NewTimer(delay)
 		select {
 		case <-ctx.Done():

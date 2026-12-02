@@ -15,9 +15,9 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/datadog-labs/bits-cli/internal/agent"
 	"github.com/datadog-labs/bits-cli/internal/browser"
+	"github.com/datadog-labs/bits-cli/internal/site"
 	"github.com/datadog-labs/bits-cli/internal/tui/chat"
 	conversationview "github.com/datadog-labs/bits-cli/internal/tui/conversations"
-	"github.com/datadog-labs/bits-cli/internal/tui/escape"
 	loginui "github.com/datadog-labs/bits-cli/internal/tui/login"
 	"github.com/datadog-labs/bits-cli/internal/tui/splash"
 	"github.com/datadog-labs/bits-cli/internal/viz"
@@ -25,6 +25,9 @@ import (
 
 // historyLoadTimeout bounds the conversation-history fetch on startup.
 const historyLoadTimeout = 30 * time.Second
+
+// stopTimeout leaves room for the client's retries.
+const stopTimeout = 90 * time.Second
 
 // mouseWheelDelta is how many transcript lines one wheel notch scrolls,
 const mouseWheelDelta = 1
@@ -88,18 +91,17 @@ func waitEvent(ch <-chan agent.Event) tea.Cmd {
 }
 
 // focus identifies which surface currently owns keyboard input. It is derived
-// from mode and turn state, never stored, so input routing and the editor's
+// from mode, turn state, and promptHasKeyboard, so input routing and the editor's
 // cursor cannot disagree about who is active.
 type focus int
 
 const (
-	focusEditor      focus = iota // transcript scroll + text input (and its completion menu)
-	focusExitCard                 // the "Exit Bits?" confirmation card
-	focusPrompt                   // a tool approval or a tool's UI is shown (see prompt)
-	focusPicker                   // the /resume conversation picker
-	focusStatus                   // the local /status document
-	focusPermissions              // the permissions picker
-	focusLogin                    // startup OAuth
+	focusEditor   focus = iota // transcript scroll + text input (and its completion menu)
+	focusExitCard              // the "Exit Bits?" confirmation card
+	focusPrompt                // a tool approval or a tool's UI is shown (see prompt), unless the user drafts
+	focusPicker                // the /resume conversation picker
+	focusStatus                // the local /status document
+	focusLogin                 // startup OAuth
 )
 
 func (m *Model) focus() focus {
@@ -110,13 +112,11 @@ func (m *Model) focus() focus {
 		return focusPicker
 	case ModeStatus:
 		return focusStatus
-	case ModePermissions:
-		return focusPermissions
 	case ModeChat, ModeTermInit:
 		if m.mode == ModeChat && m.exitCard.open {
 			return focusExitCard
 		}
-		if m.prompt() != nil {
+		if m.promptHasKeyboard() {
 			return focusPrompt
 		}
 	}
@@ -147,12 +147,15 @@ func (m *Model) reconcileFocus() tea.Cmd {
 // only special-cases SGR and OSC 8, silently swallowing any other escape
 // sequence instead of writing it to the terminal.
 //
-// Exiting never resets it here: main resets the shape once the program has
-// stopped, which covers every quit path.
+// Quitting resets it through quitWith, while the renderer still holds the
+// terminal modes that let it reach the terminal.
+//
+// NOTE: a signal kills the program without a final update, so a hand shown at
+// that moment stays until the next program sets the shape.
 func (m *Model) reconcilePointerShape() tea.Cmd {
 	hand := false
-	if m.mode == ModeChat && !m.frame.tooSmall && m.focus() != focusExitCard {
-		hand = m.list.Hovered() || m.follow.hover || (m.focus() == focusEditor && m.editor.ChipHovered())
+	if m.mode == ModeChat && !m.widgets.closed && !m.frame.tooSmall && m.focus() != focusExitCard {
+		hand = m.list.Hovered() || m.follow.hover || m.editor.QueueHovered() || (m.focus() == focusEditor && m.editor.ChipHovered())
 		if !hand && !m.frame.replaced && !m.editor.MenuOpen() {
 			if hit, ok := m.list.HoveredLink(); ok && m.clickableLink(hit) {
 				hand = true
@@ -175,6 +178,7 @@ func (m *Model) reconcilePointerShape() tea.Cmd {
 // follows from state — geometry, animations, editor focus, pointer shape — in
 // one place, so no handler has to remember to relayout.
 func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	m.updateTerminal(msg)
 	if cmd, ok := m.widgets.images.Handle(msg); ok {
 		return m, cmd
 	}
@@ -190,17 +194,21 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	var cmd tea.Cmd
 	switch msg := msg.(type) {
+	case tea.FocusMsg, tea.BlurMsg, terminalTickMsg:
+		// Terminal events are handled above, including during login.
 	case viz.Completion:
 		if page := m.widgets.apply(msg); page != "" {
 			cmd = m.openBrowser(page, "")
 		}
 	case uv.PrimaryDeviceAttributesEvent:
-		m.graphics.ObserveDeviceAttributes()
-	case uv.KittyGraphicsEvent:
-		// The probe answer can arrive in any mode, login included.
-		if !m.widgets.closed && m.graphics.Observe(msg, splash.ImageID) {
+		if m.graphics.ObserveDeviceAttributes() && !m.widgets.closed {
 			cmd = m.widgets.images.Enqueue(splash.Transmit())
 		}
+	case tea.TerminalVersionMsg:
+		m.graphics.ObserveTerminalVersion(msg.Name)
+	case uv.KittyGraphicsEvent:
+		// Replies can arrive in any mode, login included.
+		m.graphics.Observe(msg, splash.ImageID)
 	case tea.ColorProfileMsg:
 		// Arrives in any mode. Selection is the only paint that needs it: when
 		// colors are off, ultraviolet drops Fg and Bg but keeps attributes.
@@ -209,10 +217,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case quitConfirmExpiredMsg:
 		m.expireQuitConfirm(msg)
 	case recentConversationsMsg:
-		// A failed background read the user never asked for stays silent.
-		if msg.result.Err == nil {
-			m.resume.setConversations(msg.result.Conversations)
-		}
+		m.applyRecentConversations(msg)
 	default:
 		switch {
 		case m.mode == ModeLogin:
@@ -221,7 +226,11 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			cmd = m.handleCtrlC()
 		case m.frame.tooSmall && isUserInput(msg):
 			// Only a resize hint is visible, so input must not drive a hidden
-			// surface. System and engine messages still flow.
+			// surface. System and engine messages still flow. Dismissing a
+			// command prompt confirms nothing, and it may be what does not fit.
+			if m.commandPrompt != nil && isDismissKey(msg) {
+				m.commandPrompt = nil
+			}
 		case m.mode == ModeChat && m.exitCard.open && isUserInput(msg):
 			cmd = m.updateExitCard(msg)
 		default:
@@ -229,12 +238,17 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	}
 	if m.mode == ModeLogin {
-		return m, cmd
+		return m, tea.Batch(cmd, m.syncTerminalStatus())
 	}
 
-	loadSkillMenu := m.syncClientSkills()
+	loadSkillMenu, loadOffer := m.syncClientSkills(), m.syncResume()
 	m.relayout()
-	return m, tea.Batch(cmd, loadSkillMenu, m.syncWidgets(), m.syncAnimations(), m.reconcileFocus(), m.reconcilePointerShape())
+	return m, tea.Batch(cmd, loadSkillMenu, loadOffer, m.syncWidgets(), m.syncAnimations(), m.reconcileFocus(), m.reconcilePointerShape(), m.syncTerminalStatus())
+}
+
+func isDismissKey(msg tea.Msg) bool {
+	key, ok := msg.(tea.KeyPressMsg)
+	return ok && (key.String() == "esc" || key.String() == "ctrl+x")
 }
 
 func isCtrlC(msg tea.Msg) bool {
@@ -256,13 +270,8 @@ func (m *Model) quit() (tea.Model, tea.Cmd) {
 	if m.focus() == focusPicker {
 		m.closeConversationPicker()
 	}
-	m.skillMenu.task.stop()
-	m.statusTask.stop()
-	if m.op.cancel != nil {
-		m.op.cancel()
-	}
-	m.stopEntitySearch()
-	closeFileSearch := m.stopFileSearch()
+	m.op.cancelOnce()
+	closeFileSearch := m.stopBackgroundTasks()
 	if closeFileSearch == nil {
 		return m, m.quitWith(tea.Quit)
 	}
@@ -276,16 +285,23 @@ func (m *Model) quit() (tea.Model, tea.Cmd) {
 // engine events, conversation results, notices) are handled directly; keyboard,
 // mouse, and editor-bound input are routed by focus().
 func (m *Model) dispatch(msg tea.Msg) (tea.Model, tea.Cmd) {
-	if m.handleFollowMouse(msg) {
+	if mouse, ok := msg.(tea.MouseMsg); ok && m.handleFollowMouse(mouse) {
 		return m, nil
 	}
 	switch msg := msg.(type) {
 	case clientSkillsResultMsg:
 		return m, m.applyClientSkills(msg)
 
+	case skillsLibraryResultMsg:
+		m.applySkillsLibrary(msg)
+		return m, nil
+
 	case toolUIOpenedMsg:
 		m.openToolUI(msg.request)
 		return m, waitToolUI(m.toolUI)
+
+	case backgroundCommandsChangedMsg:
+		return m, m.backgroundCommands.update()
 
 	case tea.WindowSizeMsg:
 		m.resize(msg.Width, msg.Height)
@@ -328,6 +344,7 @@ func (m *Model) dispatch(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if msg.ev.State.Version > m.state.Version {
 				m.state = msg.ev.State
 				m.syncTranscript()
+				m.syncStatus()
 			}
 		case m.op.run != 0 && msg.ev.Run == m.op.run:
 			// Every run is an operation this model started, so other runs'
@@ -341,6 +358,12 @@ func (m *Model) dispatch(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case conversationListResultMsg:
 		return m, m.applyConversationListResult(msg)
+
+	case renameResultMsg:
+		return m, m.applyRenameResult(msg)
+
+	case shareResultMsg:
+		return m, m.applyShareResult(msg)
 
 	case forkResultMsg:
 		return m, m.applyForkResult(msg)
@@ -363,6 +386,10 @@ func (m *Model) dispatch(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case statusIdentityMsg:
 		m.applyStatusIdentity(msg)
+		return m, nil
+
+	case currentUserMsg:
+		m.currentUser = msg.user
 		return m, nil
 
 	case statusClosedMsg:
@@ -389,10 +416,17 @@ func (m *Model) dispatch(msg tea.Msg) (tea.Model, tea.Cmd) {
 	}
 
 	if f := m.focus(); f == focusPrompt || (f == focusExitCard && m.prompt() != nil) {
-		// Paste, cursor blink, and the like belong to the prompt, never to the
-		// inert editor below it, even while the exit card covers the prompt.
-		cmd, _ := m.updatePrompt(msg)
-		return m, cmd
+		// Paste, cursor blink, and the like belong to the prompt, even while the
+		// exit card covers it, unless a paste starts a draft: the editor then
+		// takes the keyboard and the paste.
+		cmd, used := m.updatePrompt(msg)
+		if _, paste := msg.(tea.PasteMsg); !used && paste {
+			m.draftOver()
+		}
+		if used || m.focus() != focusEditor {
+			return m, cmd
+		}
+		return m, tea.Batch(cmd, m.reconcileFocus(), m.updateEditorInput(msg))
 	}
 	if m.focus() == focusPicker {
 		return m, m.updateConversationPicker(msg)
@@ -400,21 +434,22 @@ func (m *Model) dispatch(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if m.focus() == focusStatus {
 		return m, m.updateStatus(msg)
 	}
-	if m.focus() == focusPermissions {
-		return m, nil
-	}
+	return m, m.updateEditorInput(msg)
+}
+
+// updateEditorInput gives the editor a paste, cursor blink, or other
+// editor-bound input. When the editor is not the focus it is blurred and
+// ignores these, showing no cursor.
+func (m *Model) updateEditorInput(msg tea.Msg) tea.Cmd {
 	if paste, ok := msg.(tea.PasteMsg); ok && m.focus() == focusEditor {
 		if handled, err := dropImages(m.editor, paste.Content); handled {
 			if err != nil {
-				return m, m.postNotice(noticeForError("", err))
+				return m.postNotice(noticeForError("", err))
 			}
-			return m, nil
+			return nil
 		}
 	}
-	// Paste, cursor blink, and other editor-bound input. When the editor is not
-	// the focus it is blurred and ignores these, showing no cursor.
-	cmd := m.editor.Update(msg)
-	return m, tea.Batch(cmd, m.syncCompletionSearches())
+	return tea.Batch(m.editor.Update(msg), m.syncCompletionSearches())
 }
 
 func (m *Model) openConversationInBrowser() tea.Cmd {
@@ -455,12 +490,12 @@ func (m *Model) openBrowser(target, success string) tea.Cmd {
 
 func (m *Model) beginSelection(msg tea.MouseClickMsg) tea.Cmd {
 	// A completion menu is an editor overlay, not part of the chat document.
-	// Close it before taking the frame so the click selects the underlying rows.
+	// Dismiss it before taking the frame so the click selects the underlying rows.
 	if m.editor.MenuOpen() {
-		m.editor.CloseMenu()
+		m.editor.DismissMenu()
 	}
 	scope := selectionScopeLower
-	if m.frame.at(image.Pt(msg.X, msg.Y)) == regionTranscript {
+	if over, _ := m.frame.at(image.Pt(msg.X, msg.Y)); over == regionTranscript {
 		scope = selectionScopeTranscript
 	}
 	m.selection.beginClick(m.visibleSelectionFrame(scope), scope, msg.X, msg.Y, m.hasPendingAccordionToggle, time.Now())
@@ -509,14 +544,16 @@ type pendingLinkClick struct {
 }
 
 // clickableLink reports whether a transcript link reacts to clicks: a live
-// widget action or a web page.
+// widget action or a Datadog page.
 func (m *Model) clickableLink(hit chat.LinkHit) bool {
-	return hit.Action != chat.WidgetNone || webLink(hit.URL)
+	return hit.Action != chat.WidgetNone || datadogLink(hit.URL, m.engine.WebOrigin())
 }
 
-// webLink accepts destinations opened by Bits on a plain click. Other OSC 8
-// links remain available to the terminal under its own link behavior.
-func webLink(raw string) bool {
+// datadogLink accepts destinations opened by Bits on a plain click: https pages
+// on Datadog or on the backend's own web origin, such as staging. Link titles
+// hide their targets and Bits opens them without a preview, so other OSC 8
+// links remain with the terminal, whose own link click shows the target.
+func datadogLink(raw, origin string) bool {
 	if len(raw) == 0 || len(raw) > 8*1024 {
 		return false
 	}
@@ -526,14 +563,16 @@ func webLink(raw string) bool {
 		}
 	}
 	u, err := url.Parse(raw)
-	return err == nil && (u.Scheme == "http" || u.Scheme == "https") &&
-		u.Hostname() != "" && u.User == nil
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil {
+		return false
+	}
+	return site.DatadogHost(u.Hostname()) || strings.EqualFold("https://"+u.Host, origin)
 }
 
 func (m *Model) beginLinkClick(msg tea.MouseClickMsg) {
 	m.pendingLink = nil
-	if msg.Mod != 0 || m.frame.replaced || m.editor.MenuOpen() ||
-		m.frame.at(image.Pt(msg.X, msg.Y)) != regionTranscript {
+	over, _ := m.frame.at(image.Pt(msg.X, msg.Y))
+	if msg.Mod != 0 || m.frame.replaced || m.editor.MenuOpen() || over != regionTranscript {
 		return
 	}
 	hit, ok := m.list.LinkAt(msg.X, msg.Y)
@@ -554,10 +593,10 @@ func (m *Model) finishLinkClick(msg tea.MouseReleaseMsg) tea.Cmd {
 	wasSelecting := m.selection.selecting()
 	hadSelection := m.selection.selected()
 	cmd := m.finishSelection(msg)
+	over, _ := m.frame.at(image.Pt(msg.X, msg.Y))
 	if p == nil || msg.Button != tea.MouseLeft || msg.Mod != 0 ||
 		!wasSelecting || p.dragged || hadSelection || m.selection.selected() ||
-		p.epoch != m.conversationEpoch || m.frame.replaced || m.editor.MenuOpen() ||
-		m.frame.at(image.Pt(msg.X, msg.Y)) != regionTranscript {
+		p.epoch != m.conversationEpoch || m.frame.replaced || m.editor.MenuOpen() || over != regionTranscript {
 		return cmd
 	}
 	hit, ok := m.list.LinkAt(msg.X, msg.Y)
@@ -613,21 +652,61 @@ func (m *Model) handleMouse(msg tea.MouseMsg) tea.Cmd {
 		m.pendingLink = nil
 		return nil
 	}
+	over, at := m.frame.at(pointAt(msg))
+	// The composer acts on a click only if it held the keyboard as drawn.
+	composer := over == regionComposer && m.focus() == focusEditor
+	if click, ok := msg.(tea.MouseClickMsg); ok && click.Button == tea.MouseLeft {
+		m.focusOn(over)
+	}
 	switch msg := msg.(type) {
 	case tea.MouseMotionMsg:
-		m.list.SetPointer(msg.X, msg.Y)
-		if p, ok := m.inComposer(msg); ok {
-			m.editor.SetPointer(p.X, p.Y)
+		if over == regionPopup {
+			m.list.SetPointer(-1, -1) // the menu covers the rows under it
+		} else {
+			m.list.SetPointer(msg.X, msg.Y)
+		}
+		if composer {
+			m.editor.SetPointer(at.X, at.Y)
 		} else {
 			m.editor.SetPointer(-1, -1)
+		}
+		if over == regionQueue {
+			m.editor.SetQueuePointer(at.X, at.Y)
+		} else {
+			m.editor.SetQueuePointer(-1, -1)
 		}
 		m.moveLinkClick(msg)
 		return m.extendSelection(msg)
 	case tea.MouseReleaseMsg:
 		return m.finishLinkClick(msg)
 	}
-	if m.frame.at(pointAt(msg)) == regionPrompt {
-		if cmd, used := m.updatePrompt(m.frame.inPrompt(msg)); used {
+	if click, ok := msg.(tea.MouseClickMsg); ok && click.Button == tea.MouseLeft && over == regionPopup {
+		// Only the completion menu floats over the chat here; a click
+		// dismisses it rather than reaching what it covers.
+		m.editor.DismissMenu()
+		return nil
+	}
+	if over == regionQueue {
+		switch msg := msg.(type) {
+		case tea.MouseClickMsg:
+			if msg.Button == tea.MouseLeft && m.editor.ClickQueue(at.X, at.Y) {
+				return nil
+			}
+		case tea.MouseWheelMsg:
+			if msg.Button == tea.MouseWheelUp {
+				m.editor.ScrollQueue(-1)
+			}
+			if msg.Button == tea.MouseWheelDown {
+				m.editor.ScrollQueue(1)
+			}
+			return nil
+		}
+	}
+	if over == regionPrompt {
+		if cmd, used := m.updatePrompt(atPoint(msg, at)); used {
+			if _, click := msg.(tea.MouseClickMsg); click {
+				m.selection.clear() // the click went to a control, not the text
+			}
 			return cmd
 		}
 	}
@@ -641,7 +720,7 @@ func (m *Model) handleMouse(msg tea.MouseMsg) tea.Cmd {
 		default:
 		}
 	case tea.MouseClickMsg:
-		if p, ok := m.inComposer(msg); ok && msg.Button == tea.MouseLeft && m.editor.Click(p.X, p.Y) {
+		if composer && msg.Button == tea.MouseLeft && m.editor.Click(at.X, at.Y) {
 			return nil
 		}
 		if msg.Button == tea.MouseLeft {
@@ -654,20 +733,24 @@ func (m *Model) handleMouse(msg tea.MouseMsg) tea.Cmd {
 	return nil
 }
 
-// inComposer returns the editor-local cell of a pointer event over the
-// composer while the editor owns input.
-func (m *Model) inComposer(msg tea.MouseMsg) (image.Point, bool) {
-	p := pointAt(msg)
-	if m.focus() != focusEditor || m.frame.at(p) != regionComposer {
-		return image.Point{}, false
+// focusOn moves the keyboard to the composer or the docked prompt the user
+// clicked. Like a click on an unfocused window, that click only moves the
+// focus: what it lands on acts on the next one.
+func (m *Model) focusOn(over region) {
+	if over == regionComposer {
+		m.draftOver()
 	}
-	return p.Sub(m.frame.composer.Min), true
+	if over == regionPrompt {
+		// The completion menu belongs to the composer it leaves.
+		m.promptFocused = true
+		m.editor.CloseMenu()
+	}
 }
 
 // applyRunEvent folds an event of the operation's run, and ends the operation
 // after the run's terminal event.
 func (m *Model) applyRunEvent(ev agent.Event) tea.Cmd {
-	cmd := m.applyEvent(ev)
+	cmd := tea.Batch(m.observeTerminalOutcome(ev), m.applyEvent(ev))
 	m.syncStatus()
 	if ev.Kind == agent.EventState {
 		m.syncTranscript()
@@ -676,32 +759,6 @@ func (m *Model) applyRunEvent(ev agent.Event) tea.Cmd {
 		cmd = tea.Batch(cmd, m.endOperation())
 	}
 	return cmd
-}
-
-// endOperation ends an exclusive operation after its terminal result, then
-// runs what was queued behind it.
-func (m *Model) endOperation() tea.Cmd {
-	done := m.op
-	m.op = operation{gen: done.gen}
-	// The run published its final state before its terminal event.
-	if m.chatPhase != chat.PhaseError {
-		m.chatPhase = chat.PhaseIdle
-	}
-	if done.stop != stopAll && done.cancel != nil {
-		done.cancel() // release the turn/restore context
-	}
-	m.clearAsks()
-
-	m.syncStatus()
-	switch {
-	case done.then == thenLogout:
-		return m.startLogout()
-	case done.then == thenNewConversation:
-		return m.startNewConversation()
-	case done.kind == opRestore && done.stop != stopAll:
-		return m.resumePendingTools()
-	}
-	return nil
 }
 
 func (m *Model) updateLogin(msg tea.Msg) tea.Cmd {
@@ -780,8 +837,9 @@ func (m *Model) stopStartup() {
 // handleKey routes a keypress to the surface that owns input. Global quit is
 // handled earlier in Update.
 //
-// Ctrl+O toggles tool blocks and Shift+PgUp/PgDn page chat from any chat focus.
-// PgUp/PgDn go to the focused prompt or transcript.
+// Ctrl+O toggles tool blocks and Shift+PgUp/PgDn page chat from any chat focus,
+// as Ctrl+X dismisses a command prompt, or else stops a shown ask's tool
+// round, even while the user drafts. PgUp/PgDn go to the focused prompt or transcript.
 func (m *Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	if msg.String() == "esc" && m.selection.active() {
 		m.selection.clear()
@@ -798,6 +856,16 @@ func (m *Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		case "shift+pgdown":
 			m.list.PageDown()
 			return m, nil
+		case "ctrl+x":
+			// A command prompt shows over an ask, so ctrl+x dismisses it first.
+			if m.commandPrompt != nil {
+				m.commandPrompt = nil // a command prompt has no tools to stop
+				return m, nil
+			}
+			if m.shown != nil {
+				m.stopTools()
+				return m, nil
+			}
 		}
 	}
 	switch m.focus() {
@@ -807,8 +875,6 @@ func (m *Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m, m.handlePromptKey(msg)
 	case focusStatus:
 		return m, m.updateStatus(msg)
-	case focusPermissions:
-		return m, m.updatePermissionsKey(msg)
 	default:
 		return m.handleEditorKey(msg)
 	}
@@ -827,7 +893,7 @@ func (m *Model) handleEditorKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 		if msg.String() == "enter" {
 			if name, selected := m.editor.SelectedCommand(); selected {
-				if _, registered := lookupCommand(name); registered {
+				if _, registered := lookupCommand(name); registered && name != skillsLibraryCommand {
 					m.editor.Reset()
 					m.stopEntitySearch()
 					return m.dispatchCommand(name, "")
@@ -840,6 +906,25 @@ func (m *Model) handleEditorKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 		cmd := m.editor.Update(msg)
 		return m, tea.Batch(cmd, m.syncCompletionSearches())
+	}
+
+	// A prompt the user drafts over keeps the keys it still uses while the
+	// text has the keys; a chip or the queue keeps its own. Tab moves the
+	// keyboard back to the prompt, unless it had no room to show.
+	if m.prompt() != nil && m.editor.OnText() {
+		if key := msg.String(); (key == "tab" || key == "shift+tab") && !m.frame.prompt.Empty() {
+			m.promptFocused = true
+		}
+		return m, m.handlePromptKey(msg)
+	}
+	return m.editKey(msg)
+}
+
+// editKey handles a key for the composer itself: its controls, the offers,
+// submission, and editing.
+func (m *Model) editKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	if m.editor.ControlKey(msg.String()) {
+		return m, nil
 	}
 
 	// The offers are only visible with an empty composer, so these keys have no
@@ -875,15 +960,26 @@ func (m *Model) handleEditorKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 
 	switch msg.String() {
 	case "esc":
-		if m.editor.ChipsFocused() {
-			return m, m.editor.Update(msg)
-		}
 		if m.mode == ModeChat && !m.cancellable() && !m.op.loggingOut() {
 			m.openExitCard()
 			return m, nil
 		}
+		// Only Esc stops the turn; quitting or switching conversations leaves it running.
+		var stop tea.Cmd
+		if m.cancellable() && m.op.kind == opTurn {
+			engine, run := m.engine, m.op.run
+			stop = func() tea.Msg {
+				ctx, cancel := context.WithTimeout(context.Background(), stopTimeout)
+				defer cancel()
+				if err := engine.StopConversation(ctx, run); err != nil {
+					// A failed stop shows nothing: the turn already stopped here.
+					return nil
+				}
+				return nil
+			}
+		}
 		m.cancelOperation() // interrupt the running turn
-		return m, nil
+		return m, stop
 	case "enter":
 		return m.submit()
 	case "ctrl+d":
@@ -892,7 +988,7 @@ func (m *Model) handleEditorKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		// the character under the cursor. While an operation runs it is ignored,
 		// so a stray press cannot drop a streaming turn: esc or ctrl+c
 		// interrupts it.
-		if m.editor.Value() == "" && len(m.editor.Attachments()) == 0 {
+		if m.editor.Empty() {
 			if m.op.busy() {
 				return m, nil
 			}
@@ -915,126 +1011,45 @@ func (m *Model) handleEditorKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	return m, tea.Batch(cmd, m.syncCompletionSearches())
 }
 
-// handlePromptKey gives a key to the shown prompt; the inert editor never
-// sees it. ctrl+x stops the tool round the prompt belongs to.
+// handlePromptKey offers a key to the shown prompt first. Text it leaves
+// unused starts a draft over a docked prompt; a key it leaves unused while
+// the user drafts belongs to the editor.
 func (m *Model) handlePromptKey(msg tea.KeyPressMsg) tea.Cmd {
-	if msg.String() == "ctrl+x" {
-		m.stopTools()
-		return nil
+	cmd, used := m.updatePrompt(msg)
+	if !used && msg.Text != "" {
+		m.draftOver()
 	}
-	cmd, _ := m.updatePrompt(msg)
-	return cmd
-}
-
-// submit routes slash commands through their active-turn policy, or starts a
-// turn for ordinary input unless a turn is already running or history is still
-// loading. The user block is added by the engine (it owns the transcript), so
-// it arrives as the turn's first event.
-func (m *Model) submit() (tea.Model, tea.Cmd) {
-	raw := m.editor.Value()
-	text := strings.TrimSpace(raw)
-	attachments := m.editor.Attachments()
-	if text == "" && len(attachments) == 0 {
-		return m, nil
-	}
-	if len(attachments) == 0 && isExitWord(raw) {
-		m.openExitCard()
-		return m, nil
-	}
-	if text == "" {
-		text = " "
+	if used || m.focus() != focusEditor {
+		return cmd
 	}
 
-	var skillInvocation *agent.SkillInvocation
-	if name, arguments, ok := parseClientSkillInvocation(raw); ok {
-		skillInvocation = &agent.SkillInvocation{Name: name, Arguments: arguments}
-		text = raw
-	} else if name, argument, ok := parseCommand(raw); ok {
-		m.editor.Reset()
-		m.stopEntitySearch()
-		return m.dispatchCommand(name, argument)
-	}
-	if m.op.busy() {
-		return m, nil
-	}
-	// Once the menu has loaded, an unknown name keeps the draft for correction.
-	// Otherwise the engine resolves the name and fails the turn if it is unknown.
-	if skillInvocation != nil && m.skillMenu.skills != nil {
-		if _, known := m.skillMenu.skills[skillInvocation.Name]; !known {
-			return m, m.postNotice(notice(chat.NoticeWarn, nil, "Unknown client skill: %s", escape.Inline(skillInvocation.Name)))
-		}
-	}
-	turnContext := contextFromAttachments(attachments)
-	m.editor.Reset()
-	closeFileSearch := m.stopCompletionSearches()
-
-	ctx, cancel := context.WithCancel(context.Background())
-	run, err := m.engine.StartTurn(ctx, agent.TurnInput{
-		Message: text,
-		Skill:   skillInvocation,
-		Tools:   m.tools,
-		Context: turnContext,
-		OnDeny:  agent.DenyContinue,
-	})
-	m.chatPhase = chat.PhaseWaiting
-	failed := m.begin(opTurn, run, err, cancel)
-	// Submitting always jumps to the tail and re-engages auto-follow, so the
-	// user sees their message and the incoming reply even if they had scrolled up.
-	m.list.ScrollToBottom()
-	return m, tea.Batch(closeFileSearch, failed)
-}
-
-// begin starts an exclusive operation, streaming the engine run if any. Its
-// generation drops any late message from an earlier one. An engine operation
-// that failed to start ends at once with its error.
-func (m *Model) begin(kind opKind, run agent.RunID, err error, cancel context.CancelFunc) tea.Cmd {
-	m.op = operation{kind: kind, gen: m.op.gen + 1, run: run, cancel: cancel}
-	if err != nil {
-		return m.applyRunEvent(agent.Event{Kind: agent.EventError, Err: err})
-	}
-	return nil
+	focusCmd := m.reconcileFocus()
+	_, editCmd := m.editKey(msg)
+	return tea.Batch(cmd, focusCmd, editCmd)
 }
 
 func (m *Model) resumePendingTools() tea.Cmd {
-	if m.engine == nil {
+	if m.engine == nil || m.op.busy() {
 		return nil
 	}
 	m.engine.SettleRestoredTools(m.tools)
 	m.state = m.engine.State() // the event that publishes it follows
 	m.syncTranscript()
+	// Another user's conversation runs no turn here, so say how to continue.
+	if m.state.ReadOnly {
+		return m.postNotice(noticeForError("", agent.ErrReadOnlyConversation))
+	}
 	if m.tools == nil || !m.engine.CanResumeTools(m.tools) {
 		return nil
 	}
 	ctx, cancel := context.WithCancel(context.Background())
+	if !m.begin(opTurn, cancel) {
+		return nil
+	}
 	run, err := m.engine.ResumePendingTools(ctx, agent.TurnInput{Tools: m.tools, OnDeny: agent.DenyContinue})
 	m.chatPhase = chat.PhaseWaiting
 	m.list.ScrollToBottom()
-	return m.begin(opTurn, run, err, cancel)
-}
-
-// cancellable reports whether an operation is running that cancelOperation
-// has not already stopped.
-func (m *Model) cancellable() bool {
-	return (m.op.run != 0 || m.op.kind == opFork) && m.op.stop != stopAll
-}
-
-// cancelOperation cancels a running turn, restore, or fork once and drops its tool
-// UIs; its approvals go when the operation closes. Logout is never
-// interrupted this way.
-func (m *Model) cancelOperation() {
-	if !m.cancellable() {
-		return
-	}
-	m.op.stop = stopAll
-	m.op.cancel()
-	m.dropToolUIs()
-}
-
-// after queues next for when the running operation ends, and cancels the
-// operation so that happens soon.
-func (m *Model) after(next followUp) {
-	m.op.then = max(m.op.then, next)
-	m.cancelOperation()
+	return m.watchRun(run, err)
 }
 
 // applyEvent folds one engine event into the block snapshot / status. The switch
@@ -1052,8 +1067,10 @@ func (m *Model) applyEvent(ev agent.Event) tea.Cmd {
 			m.chatPhase = chat.PhaseStreaming
 		}
 	case agent.EventUsage, agent.EventConversation:
-		// The state carries both; these report a backend send.
+		// The state carries both; these report a backend send, or a new
+		// conversation's id before it, so there is nothing to do here.
 	case agent.EventDone:
+		m.op.completed = true
 		m.chatPhase = chat.PhaseIdle
 	case agent.EventCanceled:
 		// endOperation settles the chat phase and resyncs the transcript.
@@ -1113,12 +1130,26 @@ func (m *Model) relayout() {
 	if m.mode == ModeTermInit {
 		return
 	}
+	// A background task's final update can suggest follow-ups too.
+	m.followUps.sync(agent.BlocksWithTasks(m.state.Blocks, m.state.Tasks))
 	m.reshow()
+	m.syncQueue()
 	m.editor.SetPlaceholder(m.promptPlaceholder())
+	previousQueue := m.frame.queue
 	m.frame = m.layout()
+	if m.frame.queue != previousQueue {
+		m.editor.SetQueuePointer(-1, -1)
+		m.frame = m.layout()
+	}
 	m.editor.SetMenuHeight(m.frame.inputTop())
 	m.list.SetHeight(m.frame.transcript.Dy())
 	m.list.SetHeader(m.headerView())
+	// Floating surfaces depend on the menu and transcript heights just set.
+	m.frame.followLabel, m.frame.follow = m.followTarget()
+	if m.frame.follow.Empty() {
+		m.follow = followControl{}
+	}
+	m.frame.popupView, m.frame.popup = m.layoutPopup()
 }
 
 // syncTranscript rebuilds presentation metadata after m.state changes.

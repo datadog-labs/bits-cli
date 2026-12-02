@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"archive/zip"
 	"compress/gzip"
+	"crypto/sha256"
 	"fmt"
 	"io"
 	"maps"
@@ -36,6 +37,7 @@ type workflow struct {
 		Uses        string
 		With        map[string]any
 		Needs       needs
+		Environment string
 		Permissions map[string]string
 		Strategy    struct {
 			Matrix struct {
@@ -180,15 +182,17 @@ func TestReleaseWorkflowGating(t *testing.T) {
 	if wf.Jobs["check"].If != "github.ref == 'refs/heads/main'" {
 		t.Errorf("check job if = %q, must only release main", wf.Jobs["check"].If)
 	}
-	// release.sh --check compares against every existing tag.
-	fullClone := false
-	for _, step := range wf.Jobs["check"].Steps {
-		if strings.HasPrefix(step.Uses, "actions/checkout@") && step.With["fetch-depth"] == 0 {
-			fullClone = true
+	// Tag validation and superseded-promotion protection need every tag.
+	for _, name := range []string{"check", "publish"} {
+		fullClone := false
+		for _, step := range wf.Jobs[name].Steps {
+			if strings.HasPrefix(step.Uses, "actions/checkout@") && step.With["fetch-depth"] == 0 {
+				fullClone = true
+			}
 		}
-	}
-	if !fullClone {
-		t.Error("check job must check out the full history and tags (fetch-depth: 0)")
+		if !fullClone {
+			t.Errorf("%s must check out full history and tags (fetch-depth: 0)", name)
+		}
 	}
 	if wf.Jobs["ci"].Uses != "./.github/workflows/ci.yml" {
 		t.Errorf("release ci job uses %q, want ./.github/workflows/ci.yml", wf.Jobs["ci"].Uses)
@@ -196,7 +200,7 @@ func TestReleaseWorkflowGating(t *testing.T) {
 	if tag := wf.Jobs["ci"].With["tag"]; tag != "${{ inputs.tag }}" {
 		t.Errorf("release ci job builds tag %v, want ${{ inputs.tag }}", tag)
 	}
-	for job, needs := range map[string][]string{"ci": {"check"}, "publish": {"ci"}} {
+	for job, needs := range map[string][]string{"ci": {"check"}, "publish": {"ci"}, "homebrew": {"publish"}} {
 		for _, need := range needs {
 			if !slices.Contains(wf.Jobs[job].Needs, need) {
 				t.Errorf("%s must need %s, got %v", job, need, wf.Jobs[job].Needs)
@@ -204,15 +208,49 @@ func TestReleaseWorkflowGating(t *testing.T) {
 		}
 	}
 	// The GITHUB_TOKEN never gets write access to the repository: the
-	// release and its tag are created with a dd-octo-sts token.
+	// release, its tag, and the tap pull request use dd-octo-sts tokens.
+	wantPermissions := map[string]map[string]string{
+		"publish":  {"contents": "read", "id-token": "write", "attestations": "write"},
+		"homebrew": {"contents": "read", "id-token": "write", "attestations": "read"},
+	}
 	for name, job := range wf.Jobs {
-		if name != "publish" && job.Permissions != nil {
-			t.Errorf("only the publish job may set permissions; %s sets %v", name, job.Permissions)
+		want, ok := wantPermissions[name]
+		if !ok {
+			if job.Permissions != nil {
+				t.Errorf("only the publish and homebrew jobs may set permissions; %s sets %v", name, job.Permissions)
+			}
+			continue
+		}
+		if !maps.Equal(job.Permissions, want) {
+			t.Errorf("%s permissions = %v, want %v", name, job.Permissions, want)
 		}
 	}
-	want := map[string]string{"contents": "read", "id-token": "write", "attestations": "write"}
-	if got := wf.Jobs["publish"].Permissions; !maps.Equal(got, want) {
-		t.Errorf("publish permissions = %v, want %v", got, want)
+	for name := range wantPermissions {
+		if _, ok := wf.Jobs[name]; !ok {
+			t.Errorf("release.yml has no %s job", name)
+		}
+	}
+
+	environment := wf.Jobs["publish"].Environment
+	if environment == "" {
+		t.Fatal("publish must use an environment identity distinct from Homebrew")
+	}
+	if wf.Jobs["homebrew"].Environment != "" {
+		t.Error("homebrew must keep the branch identity required by the tap's STS policy")
+	}
+	raw, err := os.ReadFile(".github/chainguard/self.release.sts.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var policy struct {
+		Subject string
+	}
+	if err := yaml.Unmarshal(raw, &policy); err != nil {
+		t.Fatal(err)
+	}
+	wantSubject := "repo:datadog-labs@259158689/bits-cli@1405976060:environment:" + environment
+	if policy.Subject != wantSubject {
+		t.Errorf("release policy subject = %q, want publish job identity %q", policy.Subject, wantSubject)
 	}
 }
 
@@ -238,11 +276,156 @@ func command(t *testing.T, dir, name string, args ...string) *exec.Cmd {
 		}
 		cmd.Env = append(cmd.Env, kv)
 	}
-	cmd.Env = append(cmd.Env, "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1")
+	cmd.Env = append(cmd.Env, "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_NOSYSTEM=1", "GIT_TEMPLATE_DIR=")
 	return cmd
 }
 
+// publish.sh publishes a draft only if it holds the assets the job built.
+func TestPublishChecksDraftAssets(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("publish.sh runs on Linux and requires GNU sha256sum")
+	}
+	script, err := os.ReadFile("scripts/publish.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name        string
+		tamper      string
+		existing    bool
+		mutable     bool
+		wrongCommit bool
+		tagExists   bool
+		superseded  bool
+		retry       string
+		wantLog     string
+		wantFail    bool
+	}{
+		{name: "matching draft", wantLog: "create\npublish\nlatest\n"},
+		{name: "edited draft", tamper: "draft", wantLog: "create\n", wantFail: true},
+		{name: "partial asset lookup failure", tamper: "partial", wantLog: "create\n", wantFail: true},
+		{name: "swapped as it is published", tamper: "published", wantLog: "create\npublish\n", wantFail: true},
+		{name: "resume verified release", existing: true, wantLog: "latest\n"},
+		{name: "reject mutable release", existing: true, mutable: true, wantFail: true},
+		{name: "reject another commit", existing: true, wrongCommit: true, wantFail: true},
+		{name: "reject different published assets", existing: true, tamper: "published", wantFail: true},
+		{name: "reject existing tag without a release", tagExists: true, wantFail: true},
+		{name: "do not roll back a newer release", existing: true, superseded: true, wantFail: true},
+		{name: "retry promotion failure", retry: "latest", wantLog: "create\npublish\nlatest\nlatest\n"},
+		{name: "retry post-publish lookup failure", retry: "lookup", wantLog: "create\npublish\nlatest\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo, dist, bin := t.TempDir(), t.TempDir(), t.TempDir()
+			for _, args := range [][]string{{"init", "-q", repo}, {"-C", repo, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "--allow-empty", "-qm", "fixture"}} {
+				if out, err := exec.Command("git", args...).CombinedOutput(); err != nil {
+					t.Fatalf("git: %v\n%s", err, out)
+				}
+			}
+			head, err := exec.Command("git", "-C", repo, "rev-parse", "HEAD").Output()
+			if err != nil {
+				t.Fatal(err)
+			}
+			target := strings.TrimSpace(string(head))
+			if tc.wrongCommit {
+				target = strings.Repeat("0", 40)
+			}
+			if tc.superseded || tc.tagExists {
+				tag := "v1.2.3"
+				if tc.superseded {
+					tag = "v1.2.4"
+				}
+				if out, err := exec.Command("git", "-C", repo, "tag", tag).CombinedOutput(); err != nil {
+					t.Fatalf("git tag: %v\n%s", err, out)
+				}
+			}
+			scripts := filepath.Join(repo, "scripts")
+			if err := os.Mkdir(scripts, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(scripts, "publish.sh")
+			if err := os.WriteFile(path, script, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			archive := "bits_1.2.3_linux_amd64.tar.gz"
+			if err := os.WriteFile(filepath.Join(dist, archive), []byte("built"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			sum := func(b []byte) string { return fmt.Sprintf("%x", sha256.Sum256(b)) }
+			checksums := sum([]byte("built")) + "  " + archive + "\n"
+			if err := os.WriteFile(filepath.Join(dist, "bits_1.2.3_checksums.txt"), []byte(checksums), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			listing := func(content string) []byte {
+				return []byte(sum([]byte(content)) + "  " + archive + "\n" + sum([]byte(checksums)) + "  bits_1.2.3_checksums.txt\n")
+			}
+			draft, published := "built", "built"
+			switch tc.tamper {
+			case "draft":
+				draft, published = "swapped", "swapped"
+			case "published":
+				published = "swapped"
+			}
+			for name, content := range map[string][]byte{"draft": listing(draft), "published": listing(published), "log": nil} {
+				if err := os.WriteFile(filepath.Join(bin, name), content, 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.existing {
+				if err := os.WriteFile(filepath.Join(bin, "exists"), []byte("false\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.retry != "" {
+				if err := os.WriteFile(filepath.Join(bin, "fail-"+tc.retry), nil, 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			immutable := "true"
+			if tc.mutable {
+				immutable = "false"
+			}
+			gh := `#!/bin/sh
+case "$1 $2 $*" in
+"release view "*isDraft*) cat "$BITS_TEST_GH/exists" 2>/dev/null ;;
+"release view "*isImmutable*) if [ -f "$BITS_TEST_GH/fail-lookup" ]; then rm "$BITS_TEST_GH/fail-lookup"; exit 1; fi; echo ` + immutable + ` ;;
+"release view "*) if [ -f "$BITS_TEST_GH/exists" ] && [ "$(cat "$BITS_TEST_GH/exists")" = false ]; then cat "$BITS_TEST_GH/published"; else cat "$BITS_TEST_GH/draft"; fi; [ "$BITS_TEST_TAMPER" != partial ] ;;
+"release create "*) echo create >>"$BITS_TEST_GH/log"; echo true >"$BITS_TEST_GH/exists" ;;
+"release edit "*--draft=false*)
+    [ "$4" = --target ] && [ "$5" = ` + target + ` ] && [ "$7" = --prerelease=false ] && [ "$8" = --latest=false ] || exit 1
+    echo publish >>"$BITS_TEST_GH/log"
+    echo false >"$BITS_TEST_GH/exists"
+    ;;
+"release edit "*--latest*) [ "$4" = --prerelease=false ] || exit 1; echo latest >>"$BITS_TEST_GH/log"; if [ -f "$BITS_TEST_GH/fail-latest" ]; then rm "$BITS_TEST_GH/fail-latest"; exit 1; fi ;;
+"api "*) echo ` + target + ` ;;
+*) exit 99 ;;
+esac
+`
+			if err := os.WriteFile(filepath.Join(bin, "gh"), []byte(gh), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			attempts := 1
+			if tc.retry != "" {
+				attempts = 2
+			}
+			for attempt := range attempts {
+				cmd := command(t, "", "bash", path, "v1.2.3")
+				cmd.Env = append(cmd.Env, "DIST_DIR="+dist, "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"), "BITS_TEST_GH="+bin, "BITS_TEST_TAMPER="+tc.tamper)
+				out, err := cmd.CombinedOutput()
+				wantFail := tc.wantFail || tc.retry != "" && attempt == 0
+				if (err != nil) != wantFail {
+					t.Fatalf("attempt %d = %v, want failure %v:\n%s", attempt, err, wantFail, out)
+				}
+			}
+			calls, err := os.ReadFile(filepath.Join(bin, "log"))
+			if err != nil || string(calls) != tc.wantLog {
+				t.Fatalf("calls=%q, %v; want %q", calls, err, tc.wantLog)
+			}
+		})
+	}
+}
+
 func TestReleaseCheck(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS == "windows" {
 		t.Skip("fixture uses a Unix file URL and shell paths")
 	}
@@ -297,23 +480,31 @@ func TestReleaseCheck(t *testing.T) {
 
 // Each release script validates its tag before having any side effect.
 func TestScriptsRejectInvalidTags(t *testing.T) {
+	t.Parallel()
 	for _, args := range [][]string{{"bash", "scripts/dist.sh"}, {"bash", "scripts/dist.sh", "--sbom"}, {"bash", "scripts/package.sh"}, {"bash", "scripts/package.sh", "--sbom"}, {"bash", "scripts/publish.sh"}, {"bash", "scripts/release.sh"}, {"bash", "scripts/release.sh", "--check"}, {"ruby", "scripts/homebrew.rb"}, {"ruby", "scripts/homebrew.rb", "--dry-run"}} {
 		if _, err := exec.LookPath(args[0]); err != nil {
 			t.Logf("skipping %s: %v", args[0], err)
 			continue
 		}
-		for _, tag := range []string{"", "main", "v1.2", "1.2.3", "v01.2.3", "v1.2.3-rc1", "refs/tags/v1.2.3"} {
-			script := strings.Join(args, " ")
-			out, err := command(t, "", args[0], append(args[1:], tag)...).CombinedOutput()
-			if err == nil || !strings.Contains(string(out), "usage:") {
-				t.Errorf("%s %q: want usage error, got %v: %s", script, tag, err, out)
+		script := strings.Join(args, " ")
+		t.Run(script, func(t *testing.T) {
+			t.Parallel()
+			for _, tag := range []string{"", "main", "v1.2", "1.2.3", "v01.2.3", "v1.2.3-rc1", "refs/tags/v1.2.3"} {
+				t.Run(tag, func(t *testing.T) {
+					t.Parallel()
+					out, err := command(t, "", args[0], append(args[1:], tag)...).CombinedOutput()
+					if err == nil || !strings.Contains(string(out), "usage:") {
+						t.Errorf("%s %q: want usage error, got %v: %s", script, tag, err, out)
+					}
+				})
 			}
-		}
+		})
 	}
 }
 
 // Render the formula for every released platform and reject missing values.
 func TestHomebrewTemplate(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("ruby"); err != nil {
 		t.Skip("ruby is required to render Homebrew templates")
 	}
@@ -353,6 +544,7 @@ func TestHomebrewTemplate(t *testing.T) {
 }
 
 func TestHomebrewChecksums(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("ruby"); err != nil {
 		t.Skip("ruby is required to verify Homebrew checksums")
 	}
@@ -372,6 +564,7 @@ func TestHomebrewChecksums(t *testing.T) {
 		{"mismatch", strings.Repeat("0", 64) + "  archive.tar.gz\n", "checksum mismatch"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			out, err := command(t, "", "ruby", "-r", "./scripts/homebrew.rb", "-e",
 				`puts verified_checksum(ARGV[0], ARGV[1])`, "--", archive, tc.manifest).CombinedOutput()
 			if (err == nil) != (tc.name == "valid") || !strings.Contains(string(out), tc.want) {
@@ -384,12 +577,13 @@ func TestHomebrewChecksums(t *testing.T) {
 // TestDistArchives runs dist.sh, and so package.sh, against a stub build.sh
 // and checks the published install prefix layout, with and without SBOMs, including checksums for every asset.
 func TestDistArchives(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS == "windows" {
 		t.Skip("fixture uses Unix shell paths and executable stubs")
 	}
-	t.Run("archives", func(t *testing.T) { testDistArchives(t, false, "") })
-	t.Run("sbom", func(t *testing.T) { testDistArchives(t, true, "") })
-	t.Run("relative DIST_DIR", func(t *testing.T) { testDistArchives(t, false, "out") })
+	t.Run("archives", func(t *testing.T) { t.Parallel(); testDistArchives(t, false, "") })
+	t.Run("sbom", func(t *testing.T) { t.Parallel(); testDistArchives(t, true, "") })
+	t.Run("relative DIST_DIR", func(t *testing.T) { t.Parallel(); testDistArchives(t, false, "out") })
 }
 
 // releaseFixture copies the release scripts into a git repository, with
@@ -478,6 +672,7 @@ printf '%s\n' "$1" >"${3#spdx-json=}"
 }
 
 func TestPackageRejectsBuilds(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS == "windows" {
 		t.Skip("package.sh runs on Unix")
 	}
@@ -492,6 +687,7 @@ func TestPackageRejectsBuilds(t *testing.T) {
 		{"other platform", "linux-amd64", "linux/arm64 1.2.3 HEAD false", "not a clean linux/amd64 build"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			build, dist := t.TempDir(), t.TempDir()
 			cmd := run(append([]string{"scripts/build.sh"}, releasePlatforms(t)...)...)
 			cmd.Env = append(cmd.Env, "BUILD_DIR="+build, "VERSION=1.2.3")
@@ -628,6 +824,9 @@ func readZip(t *testing.T, path string) map[string]tarFile {
 		if file.FileInfo().IsDir() {
 			continue
 		}
+		if !file.Mode().IsRegular() {
+			t.Fatalf("%s: %s is neither a file nor a directory, which bits update cannot unpack", path, file.Name)
+		}
 		r, err := file.Open()
 		if err != nil {
 			t.Fatal(err)
@@ -670,6 +869,9 @@ func readTarGz(t *testing.T, path string) map[string]tarFile {
 		}
 		if hdr.Typeflag == tar.TypeDir {
 			continue
+		}
+		if hdr.Typeflag != tar.TypeReg {
+			t.Fatalf("%s: %s is neither a file nor a directory, which bits update cannot unpack", path, hdr.Name)
 		}
 		body, err := io.ReadAll(tr)
 		if err != nil {

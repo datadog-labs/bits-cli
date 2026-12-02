@@ -4,7 +4,7 @@ Thanks for your interest in contributing to Bits CLI! This document covers the b
 
 ## Prerequisites
 
-- Go 1.27.3 or later
+- Go 1.27.4 or later
 - On macOS, the Xcode command line tools (`xcode-select --install`) to build
   the [ddviz](libexec/ddviz/README.md) helper
 
@@ -71,11 +71,11 @@ credentials at their next check rather than switch a running conversation to a
 new login. Requests already in flight may finish or fail with their original
 credentials.
 
-Older saved logins remain usable, but cannot distinguish another process's
-refresh from a replacement login. An external credential change requires a
-restart until you run `bits login` with a current version. If an older binary
-refreshes a new login and drops its login identifier, current instances also
-require a restart.
+A login saved by an older version gets a login identifier the first time a
+current version starts, so you do not need to sign in again. Instances started
+before then stop using credentials at their next check and need one restart. If
+an older version refreshes a login and drops its identifier, current instances
+also require a restart.
 
 For an Assistant endpoint that acknowledges a request policy in a streaming
 response header, set `BITS_REQUIRED_RESPONSE_HEADER=Name=value`. Bits checks
@@ -114,9 +114,10 @@ those commands. When unset, shell commands inherit the normal environment.
 Tests that contact Datadog are opt-in:
 
 - `BITS_OAUTH_E2E=1` reuses your stored OAuth login.
-- `BITS_VIZ_E2E=1` renders CPU charts through Datadog MCP and ddviz, and through
-  the Datadog snapshot API. The ddviz test requires macOS 13+ and a built helper;
-  both tests require a stored Bits login with the corresponding access.
+- `BITS_VIZ_E2E=1` renders a CPU chart through the Datadog snapshot API. With
+  a built ddviz helper on macOS 13+, it also renders a legacy chart through
+  direct MCP. Set `BITS_VIZ_E2E_APP=conversation/message` to also restore
+  and render that saved app through ddviz. These tests use your stored Bits login.
 - `BITS_ASSISTANT_E2E=1` requires `DD_API_KEY`, `DD_APP_KEY`, and an explicit
   `BITS_E2E_SITE` naming the Datadog API site.
 
@@ -124,13 +125,34 @@ For noninteractive runs, see the [ADEEP delivery documentation](internal/headles
 
 ## Widget previews
 
+Bits shows the Datadog views the assistant attaches to its answers, such as
+charts, incident cards, and monitor lists. Legacy chart definitions still
+render in new turns and saved conversations. The assistant sends MCP apps only
+to the `web_ui` profile for now. To try them, run with the development
+override `BITS_PROFILE=web_ui`; your organization also needs the assistant's
+MCP app feature.
+
 `BITS_VIZ=auto` is the default. It uses ddviz for interactive previews when the
-macOS helper is available, and Datadog snapshots otherwise. Snapshot previews
-require a Datadog site and login that support the snapshot API. Set
-`BITS_VIZ=snapshot` to use snapshots on any system, or `BITS_VIZ=off` to show
-web sandbox links only. Terminal image support is required for inline previews;
-without it, snapshot-only widgets appear as links. When a widget has no usable
-fixed or live time range, snapshots and links default to the last hour.
+macOS helper is available, and Datadog snapshots otherwise. Snapshots preview
+charts only. Snapshot previews require a
+Datadog site and login that support the snapshot API. Set `BITS_VIZ=snapshot`
+to use snapshots on any system, or `BITS_VIZ=off` to use browser links only.
+Without terminal image support, ddviz can still open a view in its own panel.
+When Bits can't show a view locally, known charts can open in the web sandbox
+and saved apps can open their conversation in Datadog. Bits omits a view when
+it has no supported renderer or destination.
+
+When a chart has no time range, snapshots and chart links default to the last
+hour. ddviz loads legacy charts through Datadog MCP and restores saved apps
+through the Assistant API. Opening the conversation link goes directly to the
+browser.
+
+`BITS_GRAPHICS=auto` (the default) detects inline images, including the startup logo.
+Use `BITS_GRAPHICS=on bits` to bypass terminal identity checks, or
+`BITS_GRAPHICS=off bits` to disable images and probes. Graphics still require
+truecolor and a successful protocol probe; tmux, screen, and Zellij remain
+disabled. Values are case-sensitive; unset, empty, or invalid values use `auto`.
+The setting is read at startup and is not persisted.
 
 ## Development workflow
 
@@ -190,18 +212,11 @@ By contributing to Bits CLI, you agree that your contributions will be licensed 
 
 ## Multi-agent Assistant transport
 
-Experimental subagents are enabled automatically for numeric organization ID 2,
-regardless of `BITS_USE_EXPERIMENTAL_SUBAGENTS`. Bits checks the authenticated
-organization at startup with a three-second timeout unless the environment
-variable already enables subagents. If the lookup fails, it keeps the regular
-endpoint. The lookup uses `/api/v1/legacy_current_user`, which requires
-first-party access for OAuth; credentials without access to this endpoint must
-use the environment opt-in below.
-
-For other organizations, the regular Assistant endpoint remains the default.
+The regular Assistant endpoint is the default.
 Opt into experimental subagents with `BITS_USE_EXPERIMENTAL_SUBAGENTS=1 bits`, or with
 `BITS_USE_EXPERIMENTAL_SUBAGENTS=1 bits run --prompt '…' --delivery adeep`.
-Only `1` enables it; unset, empty, or other values keep the regular endpoint.
+Unset, empty, `0`, or other values keep the regular endpoint. MCP apps
+require that endpoint because the multi-agent endpoint does not stream them.
 The setting is not persisted.
 
 When subagents are enabled, eligible turns use multi-agent run
@@ -212,11 +227,12 @@ the existing APIs. Child answers stay out of the final root answer, and local
 tools from different agents can run concurrently, subject to the same permission
 checks and a limit of 16 executions.
 
-Turns using `--reasoning`, explicit raw history, or payloads exceeding the bounded
-run API's limits use the regular Assistant endpoint, including its tool-result
-continuations. This preserves existing image and instruction capabilities. Tests verify that
-the shipped tool definitions fit the run API limits. There is no retry through
-another endpoint after a run has started.
+Turns using `--turbo`, `--reasoning`, `/turbo`, explicit raw history, or
+payloads exceeding the bounded run API's limits use the regular Assistant
+endpoint, including its tool-result continuations. This preserves existing image
+and instruction capabilities. Tests verify that the shipped tool definitions fit
+the run API limits. There is no retry through another endpoint after a run has
+started.
 
 For a test drive, set `BITS_CUSTOM_HEADERS='test-drive-NAME=1'`. The shared
 request builder forwards these headers on start, conversation continuation,

@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -180,6 +181,7 @@ func TestPendingNewClearsStaleRunningBlockAndDisarms(t *testing.T) {
 	m.syncAnimations()
 
 	m.Update(engineEventMsg{ev: agent.Event{Kind: agent.EventDone, Run: m.op.run}})
+	settleResume(m)
 	if m.animClock.armed || m.animActivity.active || m.animBorderSweep.active {
 		t.Fatal("pending /new left animations active")
 	}
@@ -202,6 +204,7 @@ func TestIdleNewAfterClosedStaleTurnRemainsDisarmed(t *testing.T) {
 	// dispatchCommand is normally reached from Update; run the centralized
 	// reconciliation that Update performs after dispatch.
 	m.Update(struct{}{})
+	settleResume(m)
 	if m.animClock.armed || m.list.HasAnimated() {
 		t.Fatal("idle /new re-armed animation from stale transcript state")
 	}
@@ -316,6 +319,7 @@ func TestAnimationFrameReachesTheList(t *testing.T) {
 func TestPickerLoadingUsesSharedClockAndStopsOnClose(t *testing.T) {
 	m := New(agent.New(newResumeBackend(), agent.Config{}))
 	m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+	settleResume(m)
 	m.openConversationPicker()
 	if cmd := m.syncAnimations(); cmd == nil || !m.animClock.armed || m.animBorderSweep.active {
 		t.Fatal("picker did not start just the shared activity clock")
@@ -332,5 +336,36 @@ func TestPickerLoadingUsesSharedClockAndStopsOnClose(t *testing.T) {
 	t.Cleanup(func() { m.closeConversationPicker() })
 	if cmd := m.syncAnimations(); cmd != nil || m.animClock.armed {
 		t.Fatal("reduced-motion picker started an animation")
+	}
+}
+
+func TestQueuePulseSharesActivityClockWithoutTools(t *testing.T) {
+	m := newShell()
+	m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+	m.op = operation{kind: opTurn, run: 1}
+	m.chatPhase = chat.PhaseWaiting
+	start := time.Unix(100, 0)
+	m.syncAnimationsAt(start)
+	m.state.Queued = []agent.QueuedPrompt{{ID: 1, Message: "later"}}
+	m.syncQueue()
+	if cmd := m.syncAnimationsAt(start); cmd != nil {
+		t.Fatal("queue started a second repaint chain")
+	}
+	m.advanceAnimations(animationTickMsg{generation: m.animClock.generation, at: start.Add(100 * time.Millisecond)})
+	if !m.animActivity.active || !strings.Contains(m.editor.QueueView(11), m.styles.Input.Pending.Frame(2)) {
+		t.Fatal("queue did not pulse on the tool activity's frame and cadence")
+	}
+	// Waiting on an approval stills the sweep, not the pending prompt.
+	m.syncApprovals([]agent.Block{awaitingCall("a")})
+	m.syncAnimationsAt(start.Add(100 * time.Millisecond))
+	if m.animBorderSweep.active || !m.animActivity.active {
+		t.Fatal("an approval stopped the queue pulse or kept the sweep")
+	}
+	m.syncApprovals(nil)
+	m.state.Queued = nil
+	m.syncQueue()
+	m.syncAnimationsAt(start.Add(100 * time.Millisecond))
+	if m.animActivity.active || !m.animBorderSweep.active {
+		t.Fatal("empty queue did not release its activity timeline")
 	}
 }

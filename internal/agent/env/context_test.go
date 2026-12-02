@@ -1,7 +1,9 @@
 package env
 
 import (
+	"bytes"
 	"context"
+	"encoding/binary"
 	"fmt"
 	"os"
 	"os/exec"
@@ -9,9 +11,35 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"unicode/utf16"
 
 	"github.com/datadog-labs/bits-cli/internal/workspace"
 )
+
+// Git hooks and rebase --exec export repository paths that override cmd.Dir.
+// Isolate the whole package so Git called by production code is covered too.
+func TestMain(m *testing.M) {
+	for _, entry := range os.Environ() {
+		key, _, _ := strings.Cut(entry, "=")
+		if strings.HasPrefix(strings.ToUpper(key), "GIT_") {
+			if err := os.Unsetenv(key); err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				os.Exit(1)
+			}
+		}
+	}
+	for key, value := range map[string]string{
+		"GIT_CONFIG_GLOBAL":   os.DevNull,
+		"GIT_CONFIG_NOSYSTEM": "1",
+		"GIT_TEMPLATE_DIR":    "",
+	} {
+		if err := os.Setenv(key, value); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+	}
+	os.Exit(m.Run())
+}
 
 func TestInstructionsHierarchy(t *testing.T) {
 	repo := t.TempDir()
@@ -21,7 +49,7 @@ func TestInstructionsHierarchy(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeInstructionTestFile(t, repo, "AGENTS.md", "root instruction")
-	writeInstructionTestFile(t, filepath.Dir(nested), "AGENTS.md", "nested instruction")
+	writeInstructionTestFile(t, filepath.Dir(nested), "AGENTS.md", utf16LE("nested instruction"))
 	writeInstructionTestFile(t, nested, "AGENTS.md", "active instruction")
 	if supportsCaseSensitiveNames(t, nested) {
 		writeInstructionTestFile(t, nested, "agents.md", "wrong case")
@@ -134,18 +162,51 @@ func TestInstructionsLimits(t *testing.T) {
 	}
 }
 
-func TestInstructionsLinkedWorktree(t *testing.T) {
-	repo := t.TempDir()
-	runInstructionsGit(t, repo, "init", "-b", "main")
-	writeInstructionTestFile(t, repo, "AGENTS.md", "main instruction")
-	runInstructionsGit(t, repo, "add", ".")
-	runInstructionsGit(t, repo, "-c", "user.name=Bits Test", "-c", "user.email=bits@example.com", "commit", "-m", "initial")
-	linked := filepath.Join(t.TempDir(), "linked")
-	runInstructionsGit(t, repo, "worktree", "add", "-b", "linked", linked)
-	writeInstructionTestFile(t, linked, "AGENTS.md", "linked instruction")
-	got := NewInstructions(linked).Snapshot(context.Background())
-	if !strings.Contains(got, "linked instruction") || strings.Contains(got, "main instruction") {
-		t.Fatalf("linked instructions = %q", got)
+func TestGitEnvironmentIsolation(t *testing.T) {
+	outside := t.TempDir()
+	gitDir := filepath.Join(outside, ".git")
+	runInstructionsGit(t, outside, "init", "-b", "main")
+	writeInstructionTestFile(t, outside, "outside.txt", "outside")
+	runInstructionsGit(t, outside, "add", "outside.txt")
+	runInstructionsGit(t, outside, "commit", "-m", "outside")
+	before := make(map[string][]byte)
+	for _, name := range []string{"HEAD", "index", "refs/heads/main"} {
+		data, err := os.ReadFile(filepath.Join(gitDir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		before[name] = data
+	}
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Reuse the case that needs repository discovery to hide the main checkout's instructions.
+	const testName = "TestNestedWorktreeInstructionShadowing"
+	const subtestName = "duplicate"
+	cmd := exec.CommandContext(t.Context(), executable, "-test.run=^"+testName+"$/^"+subtestName+"$", "-test.v")
+	cmd.Env = append(os.Environ(),
+		"GIT_DIR="+gitDir,
+		"GIT_WORK_TREE="+outside,
+		"GIT_INDEX_FILE="+filepath.Join(gitDir, "index"),
+	)
+	if output, err := cmd.CombinedOutput(); err != nil || !strings.Contains(string(output), "--- PASS: "+testName+"/"+subtestName+" (") {
+		t.Errorf("linked worktree test with inherited Git paths: %v\n%s", err, output)
+	}
+	for name, want := range before {
+		got, err := os.ReadFile(filepath.Join(gitDir, name))
+		if err != nil {
+			t.Errorf("read outside repository's %s: %v", name, err)
+			continue
+		}
+		if !bytes.Equal(got, want) {
+			t.Errorf("outside repository's %s changed", name)
+		}
+	}
+	for _, name := range []string{"refs/heads/linked", "worktrees"} {
+		if _, err := os.Stat(filepath.Join(gitDir, name)); !os.IsNotExist(err) {
+			t.Errorf("expected no %s in outside repository, stat returned %v", name, err)
+		}
 	}
 }
 
@@ -163,6 +224,15 @@ func runInstructionsGit(t *testing.T, dir string, args ...string) {
 	if output, err := command.CombinedOutput(); err != nil {
 		t.Fatalf("git %v: %v\n%s", args, err, output)
 	}
+}
+
+// utf16LE encodes s as Windows PowerShell 5.1 redirection writes it.
+func utf16LE(s string) string {
+	b := []byte{0xff, 0xfe}
+	for _, u := range utf16.Encode([]rune(s)) {
+		b = binary.LittleEndian.AppendUint16(b, u)
+	}
+	return string(b)
 }
 
 func writeInstructionTestFile(t *testing.T, dir, name, content string) {
@@ -294,7 +364,7 @@ func TestNestedWorktreeInstructionShadowing(t *testing.T) {
 				t.Fatal(err)
 			}
 			runInstructionsGit(t, main, "init", "-b", "main")
-			runInstructionsGit(t, main, "-c", "user.name=Bits Test", "-c", "user.email=bits@example.com", "commit", "--allow-empty", "-m", "initial")
+			runInstructionsGit(t, main, "commit", "--allow-empty", "-m", "initial")
 			linked := filepath.Join(main, "worktrees", "linked")
 			runInstructionsGit(t, main, "worktree", "add", "-b", "linked", linked)
 			writeInstructionTestFile(t, outer, "AGENTS.md", "outer content")
@@ -364,6 +434,13 @@ func TestRenderLocalEnvironment(t *testing.T) {
 	if path := ws.DefaultShellPath(); path != "" {
 		shell = "\n  <shell>" + filepath.Base(path) + "</shell>"
 	}
+	version, err := ws.DefaultShellVersion()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if version != "" {
+		shell += "\n  <shell_version>" + version + "</shell_version>"
+	}
 	want := `<local_environment>
   <cwd>` + dir + `</cwd>
   <git>
@@ -372,7 +449,12 @@ func TestRenderLocalEnvironment(t *testing.T) {
   </git>` + shell + `
   <platform>` + runtime.GOOS + "/" + runtime.GOARCH + `</platform>
 </local_environment>`
-	if got := renderLocalEnvironment(context.Background(), ws); got != want {
+	if got := renderLocalEnvironment(context.Background(), ws, ""); got != want {
+		t.Fatalf("rendered:\n%s\nwant:\n%s", got, want)
+	}
+	const origin = "https://acme.ap1.datadoghq.com"
+	want = strings.Replace(want, "</platform>", "</platform>\n  <datadog_app_url>"+origin+"</datadog_app_url>", 1)
+	if got := renderLocalEnvironment(context.Background(), ws, origin); got != want {
 		t.Fatalf("rendered:\n%s\nwant:\n%s", got, want)
 	}
 }

@@ -3,6 +3,7 @@ package cmd
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -19,6 +20,7 @@ type observedStore struct {
 	deletes int
 	session auth.Session
 	err     error
+	saveErr error
 }
 
 func (s *observedStore) Load() (auth.Session, error) {
@@ -28,6 +30,9 @@ func (s *observedStore) Load() (auth.Session, error) {
 
 func (s *observedStore) Save(session auth.Session) error {
 	s.saves++
+	if s.saveErr != nil {
+		return s.saveErr
+	}
 	s.session = session
 	s.err = nil
 	return nil
@@ -79,12 +84,12 @@ func TestConfiguredClientToolsReadsExecExclusionList(t *testing.T) {
 	}
 	defer func() { _ = ws.Close() }()
 	t.Setenv(EnvExecExcludeEnv, "PRIVATE_TOKEN, SESSION_KEY")
-	if _, err := configuredClientTools(ws); err != nil {
+	if _, err := newExecService(ws); err != nil {
 		t.Fatalf("valid exclusion list: %v", err)
 	}
 	for _, raw := range []string{"PRIVATE_TOKEN,", "PRIVATE_TOKEN=secret", "1INVALID"} {
 		t.Setenv(EnvExecExcludeEnv, raw)
-		if _, err := configuredClientTools(ws); err == nil || !strings.Contains(err.Error(), EnvExecExcludeEnv) {
+		if _, err := newExecService(ws); err == nil || !strings.Contains(err.Error(), EnvExecExcludeEnv) {
 			t.Fatalf("invalid exclusion list %q: %v", raw, err)
 		}
 	}
@@ -124,6 +129,26 @@ func TestRequiredResponseHeaderValidatedBeforeAuthentication(t *testing.T) {
 	}
 	if store.loads != 0 || store.saves != 0 {
 		t.Fatalf("invalid configuration touched OAuth store: load %d, save %d", store.loads, store.saves)
+	}
+}
+
+func TestSkillValidatedBeforeAuthentication(t *testing.T) {
+	clearStagingEnv(t)
+	t.Setenv("BITS_FAKE_BACKEND", "")
+	ws, err := workspace.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := ws.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	// A signed-out user learns about the bad flag, not that they must sign in.
+	store := &observedStore{err: auth.ErrNoSession}
+	_, err = newEngine(context.Background(), ChatOptions{AuthMode: auth.ModeAuto, SkillPaths: []string{filepath.Join(t.TempDir(), "missing")}}, ws, store)
+	if err == nil || !strings.Contains(err.Error(), "--skill") || store.loads != 0 {
+		t.Fatalf("error = %v after %d store loads, want the --skill error first", err, store.loads)
 	}
 }
 
@@ -186,6 +211,7 @@ func TestNewAuthenticatedClientClassifiesOnlyReplaceableOAuthFailures(t *testing
 		{name: "corrupt session", store: &observedStore{err: errors.Join(auth.ErrSessionCorrupt, errors.New("truncated"))}, wantCause: auth.ErrSessionCorrupt, loginRequired: true},
 		{name: "invalid decoded session", store: &observedStore{session: auth.Session{Site: "https://api.datadoghq.com"}}, wantCause: auth.ErrSessionCorrupt, loginRequired: true},
 		{name: "store failure", store: &observedStore{err: errors.New("keyring unavailable")}},
+		{name: "login ID not saved", store: &observedStore{session: validSession(), saveErr: errors.New("keyring unavailable")}, wantCause: auth.ErrSessionNotDurable},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			_, err := NewAuthenticatedClient(context.Background(), ClientOptions{Mode: auth.ModeAuto, Store: test.store})
@@ -236,8 +262,9 @@ func TestNewEngineSelectionAndConfiguration(t *testing.T) {
 	t.Setenv("DD_APP_KEY", "")
 	t.Run("automatic fake bypasses OAuth", func(t *testing.T) {
 		const id = "11111111-1111-4111-8111-111111111111"
-		// A script instead of an id pushes the conversation it opens.
-		for _, conversation := range []string{id, `say("earlier")`} {
+		// A link opens its conversation; a script instead of an id pushes the
+		// conversation it opens.
+		for _, conversation := range []string{id, "https://app.datadoghq.com/bits/chat/" + id, "https://app.datadoghq.eu/ask/" + id + "/?tab=1", `say("earlier")`} {
 			store := &observedStore{err: errors.New("must not load")}
 			engine, err := newEngine(context.Background(), ChatOptions{
 				AuthMode: auth.ModeAuto, ConversationID: conversation,
@@ -249,8 +276,11 @@ func TestNewEngineSelectionAndConfiguration(t *testing.T) {
 				t.Fatalf("store loads = %d", store.loads)
 			}
 			got := engine.State().ConversationID
-			if (conversation == id) != (got == id) || !agent.ValidConversationID(got) {
+			if strings.Contains(conversation, id) != (got == id) || !agent.ValidConversationID(got) {
 				t.Fatalf("conversation ID = %q", got)
+			}
+			if _, err := engine.LoadConversation(context.Background(), got); err != nil {
+				t.Fatalf("load %q: %v", got, err)
 			}
 		}
 	})

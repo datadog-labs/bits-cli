@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"os"
 	"os/exec"
@@ -23,6 +24,31 @@ import (
 	statusview "github.com/datadog-labs/bits-cli/internal/tui/status"
 	"github.com/datadog-labs/bits-cli/internal/workspace"
 )
+
+// Git hooks and rebase --exec export repository paths that override cmd.Dir.
+// Isolate the whole package so Git called by production code is covered too.
+func TestMain(m *testing.M) {
+	for _, entry := range os.Environ() {
+		key, _, _ := strings.Cut(entry, "=")
+		if strings.HasPrefix(strings.ToUpper(key), "GIT_") {
+			if err := os.Unsetenv(key); err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				os.Exit(1)
+			}
+		}
+	}
+	for key, value := range map[string]string{
+		"GIT_CONFIG_GLOBAL":   os.DevNull,
+		"GIT_CONFIG_NOSYSTEM": "1",
+		"GIT_TEMPLATE_DIR":    "",
+	} {
+		if err := os.Setenv(key, value); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+	}
+	os.Exit(m.Run())
+}
 
 type localStatusBackend struct{ t *testing.T }
 
@@ -205,12 +231,24 @@ func TestLocalTurnErrorDoesNotBecomeAssistantConnectivityFailure(t *testing.T) {
 	}
 }
 
+// Only an event from a send proves the credentials. A new conversation's id
+// and its state arrive before the first request, outside any round.
 func TestSuccessfulBackendEventConfirmsConfiguredAuthentication(t *testing.T) {
-	m := newStatusModel(t)
-	m.observeEvent(agent.Event{Kind: agent.EventUsage})
-
-	if got := m.statusRuntime().AuthenticationState; got != "authenticated" {
-		t.Fatalf("authentication after successful backend event = %q, want authenticated", got)
+	for _, test := range []struct {
+		event agent.Event
+		want  string
+	}{
+		{event: agent.Event{Kind: agent.EventUsage}, want: "authenticated"},
+		{event: agent.Event{Kind: agent.EventConversation, ConvID: "c", Round: 1}, want: "authenticated"},
+		{event: agent.Event{Kind: agent.EventState, Round: 1}, want: "authenticated"},
+		{event: agent.Event{Kind: agent.EventConversation, ConvID: "c"}, want: "configured, not verified"},
+		{event: agent.Event{Kind: agent.EventState}, want: "configured, not verified"},
+	} {
+		m := newStatusModel(t)
+		m.observeEvent(test.event)
+		if got := m.statusRuntime().AuthenticationState; got != test.want {
+			t.Errorf("authentication after kind %v round %d = %q, want %q", test.event.Kind, test.event.Round, got, test.want)
+		}
 	}
 }
 

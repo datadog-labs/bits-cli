@@ -1,6 +1,9 @@
 package agent
 
-import "github.com/datadog-labs/bits-cli/internal/assistant"
+import (
+	"github.com/datadog-labs/bits-cli/internal/assistant"
+	"github.com/datadog-labs/bits-cli/internal/tools/spec"
+)
 
 // BlockScope namespaces a BlockID so ids drawn from different sources can never
 // collide.
@@ -81,6 +84,16 @@ type ToolBlock struct {
 	Approval     *ApprovalPrompt
 }
 
+// Identity is the call's exact tool identity, which presentation keys on: a
+// server tool that shares a client tool's name is not that tool.
+func (t *ToolBlock) Identity() spec.Identity {
+	namespace := ""
+	if t.Namespace != nil {
+		namespace = *t.Namespace
+	}
+	return spec.Identity{ClientSide: t.IsClientSide, Namespace: namespace, Name: t.Name}
+}
+
 // ToolBlockOf builds the aggregated view of a tool content block.
 func ToolBlockOf(tp *assistant.ToolPayload) ToolBlock {
 	if tp == nil {
@@ -121,12 +134,14 @@ type Block struct {
 	// restored history. It tells a run's changes apart wherever they sit.
 	Run RunID
 
-	Markdown  *assistant.MarkdownPayload  // KindText: assistant answer or user prompt
-	Thinking  *assistant.ThinkingPayload  // KindReasoning: model thinking
-	Tool      *ToolBlock                  // KindToolCall/KindToolResult: merged call+result
-	Widget    *assistant.WidgetPayload    // KindWidget
-	Dashboard *assistant.DashboardPayload // KindDashboard
-	Progress  *assistant.ProgressPayload  // KindProgress
+	Markdown  *assistant.MarkdownPayload      // KindText: assistant answer or user prompt
+	Thinking  *assistant.ThinkingPayload      // KindReasoning: model thinking
+	Tool      *ToolBlock                      // KindToolCall/KindToolResult: merged call+result
+	Dashboard *assistant.DashboardPayload     // KindDashboard
+	Widget    *assistant.LegacyWidget         // KindWidget
+	App       *assistant.AppPayload           // KindApp
+	Progress  *assistant.ProgressPayload      // KindProgress
+	Memory    *assistant.MemoryContextPayload // KindMemory
 
 	// Context is the entities a user prompt was sent with, as sent: an image's
 	// ID is its whole data URL. The slice and all nested data, including

@@ -29,10 +29,24 @@ const (
 	execCommandMaxLines   = 10
 	execOutputMaxLines    = 5
 	collapsedDiffLines    = 15
-	inspectionGroupKey    = "Files"
-	editGroupKey          = "Edits"
-	skillGroupKey         = "Skills"
-	serverGroupKey        = "Tools"
+)
+
+// toolGroup joins adjacent compatible calls, and the reasoning between them,
+// under one header.
+type toolGroup struct {
+	name string
+	// closed groups show only their work in progress until opened: running
+	// calls and the live reasoning. Open groups always show every child.
+	closed bool
+}
+
+var (
+	inspectionGroup = &toolGroup{name: "Files", closed: true}
+	// Edits stay open: their diffs are what the user most needs to review.
+	editGroup = &toolGroup{name: "Edits"}
+	// skillGroup is neutral: skill loads join whichever group surrounds them.
+	skillGroup  = &toolGroup{name: "Skills", closed: true}
+	serverGroup = &toolGroup{name: "Tools", closed: true}
 )
 
 // toolPresentation is derived solely for rendering. The source ToolBlock stays
@@ -44,19 +58,26 @@ type toolPresentation struct {
 	context    string
 	timeout    string
 	validInput bool
+	// code is a code tool's script, escaped for display.
+	code string
 	// renderSpec is never nil: unknown tools use their client or server fallback.
 	renderSpec *toolRenderSpec
+	// action is renderSpec's verbs, adjusted to what a command tool's result
+	// says happened.
+	action toolAction
+	// result is a command tool's decoded result, nil until it has one.
+	result *spec.ExecCommandOutput
 }
 
-// group returns the key that merges this call with adjacent calls sharing it,
-// or "" when it stands alone. Local inspections require decodable input;
-// server tools can group while their arguments are still streaming.
-func (p toolPresentation) group(tool *agent.ToolBlock) string {
+// group returns the group this call joins, or nil when it stands alone. Local
+// inspections require decodable input; server tools can group while their
+// arguments are still streaming.
+func (p toolPresentation) group(tool *agent.ToolBlock) *toolGroup {
 	if tool.Status == agent.ToolAwaitingApproval || tool.Approval != nil {
-		return ""
+		return nil
 	}
 	if !p.validInput {
-		return ""
+		return nil
 	}
 	return p.renderSpec.group
 }
@@ -96,8 +117,8 @@ type toolRenderSpec struct {
 	spacing  itemSpacing
 	action   toolAction
 	// group joins compatible calls and intervening reasoning under one
-	// header; "" keeps each call on its own.
-	group string
+	// header; nil keeps each call on its own.
+	group *toolGroup
 	// static marks a renderer that ignores disclosure, so List offers no
 	// disclosure control.
 	static   bool
@@ -123,24 +144,24 @@ func NewToolPrompt(call agent.ToolCall) (ToolPrompt, bool) {
 }
 
 var (
-	serverToolRenderSpec       = &toolRenderSpec{render: renderServerTool, group: serverGroupKey}
+	serverToolRenderSpec       = &toolRenderSpec{render: renderServerTool, group: serverGroup}
 	questionToolRenderSpec     = &toolRenderSpec{render: renderQuestionsTool, spacing: itemSpacing{before: 1, after: 1}, static: true, interact: newQuestionPrompt}
 	simpleToolRenderSpec       = &toolRenderSpec{render: renderSimpleTool}
 	spawnAgentRenderSpec       = &toolRenderSpec{render: renderSimpleTool, action: toolAction{base: "Start subagent", active: "Starting subagent", success: "Started subagent", failure: "Subagent start failed"}}
 	sendAgentMessageRenderSpec = &toolRenderSpec{render: renderSimpleTool, action: toolAction{base: "Send message", active: "Sending message", success: "Sent message", failure: "Message failed"}}
 	waitForAgentsRenderSpec    = &toolRenderSpec{render: renderSimpleTool, action: toolAction{base: "Wait for", active: "Waiting for", success: "Waited for", failure: "Wait failed"}}
-	readToolRenderSpec         = &toolRenderSpec{render: renderSimpleTool, action: toolAction{base: "Read", active: "Reading"}, group: inspectionGroupKey}
-	listToolRenderSpec         = &toolRenderSpec{render: renderSimpleTool, action: toolAction{base: "List", active: "Listing"}, group: inspectionGroupKey}
-	grepToolRenderSpec         = &toolRenderSpec{render: renderSimpleTool, action: toolAction{base: "Search", active: "Searching"}, group: inspectionGroupKey}
+	readToolRenderSpec         = &toolRenderSpec{render: renderSimpleTool, action: toolAction{base: "Read", active: "Reading"}, group: inspectionGroup}
+	listToolRenderSpec         = &toolRenderSpec{render: renderSimpleTool, action: toolAction{base: "List", active: "Listing"}, group: inspectionGroup}
+	grepToolRenderSpec         = &toolRenderSpec{render: renderSimpleTool, action: toolAction{base: "Search", active: "Searching"}, group: inspectionGroup}
 	writeToolRenderSpec        = &toolRenderSpec{
 		render:  renderChangeTool,
-		group:   editGroupKey,
+		group:   editGroup,
 		spacing: itemSpacing{before: 1, after: 1},
 		action:  toolAction{base: "Write", active: "Writing", success: "Wrote", failure: "Write failed"},
 	}
 	editToolRenderSpec = &toolRenderSpec{
 		render:  renderChangeTool,
-		group:   editGroupKey,
+		group:   editGroup,
 		spacing: itemSpacing{before: 1, after: 1},
 		action:  toolAction{base: "Edit", active: "Editing", success: "Edited", failure: "Edit failed"},
 	}
@@ -150,9 +171,19 @@ var (
 		spacing:  itemSpacing{before: 1, after: 1},
 		action:   toolAction{base: "Run", success: "Ran", failure: "Run failed"},
 	}
+	waitCommandRenderSpec = &toolRenderSpec{
+		render:  renderCommandControlTool,
+		spacing: itemSpacing{before: 1, after: 1},
+		action:  toolAction{base: "Wait for command", active: "Waiting for command", success: "Waited for", failure: "Wait failed"},
+	}
+	stopCommandRenderSpec = &toolRenderSpec{
+		render:  renderCommandControlTool,
+		spacing: itemSpacing{before: 1, after: 1},
+		action:  toolAction{base: "Stop command", active: "Stopping command", success: "Stopped", failure: "Stop failed"},
+	}
 	skillToolRenderSpec = &toolRenderSpec{
 		render: renderSimpleTool,
-		group:  skillGroupKey,
+		group:  skillGroup,
 		action: toolAction{base: "Load", active: "Loading", success: "Loaded", failure: "Load failed"},
 	}
 	startBackgroundTaskRenderSpec = &toolRenderSpec{
@@ -163,6 +194,18 @@ var (
 	handoffToolRenderSpec = &toolRenderSpec{
 		render: renderSimpleTool,
 		action: toolAction{base: "Continue in terminal", active: "Continuing in terminal", success: "Continued in terminal", failure: "Handoff failed"},
+	}
+	// Code tools read Datadog data like the other server tools, so they join
+	// their group: the answer matters more than the scripts behind it.
+	executeCodeRenderSpec = &toolRenderSpec{
+		render: renderCodeTool,
+		group:  serverGroup,
+		action: toolAction{base: "Run code", active: "Running code", success: "Ran code", failure: "Code failed"},
+	}
+	searchDatadogSDKRenderSpec = &toolRenderSpec{
+		render: renderCodeTool,
+		group:  serverGroup,
+		action: toolAction{base: "Search Datadog SDK", active: "Searching Datadog SDK", success: "Searched Datadog SDK", failure: "Datadog SDK search failed"},
 	}
 )
 
@@ -183,13 +226,14 @@ const (
 func (a toolAction) label(state agent.ToolStatus) string {
 	var label string
 	switch state {
-	case agent.ToolRunning, agent.ToolAwaitingApproval:
+	case agent.ToolRunning:
 		label = a.active
 	case agent.ToolSuccess:
 		label = a.success
 	case agent.ToolError:
 		label = a.failure
-	case agent.ToolUnknown, agent.ToolDenied, agent.ToolCancelled:
+	case agent.ToolUnknown, agent.ToolAwaitingApproval, agent.ToolDenied, agent.ToolCancelled:
+		// A call awaiting approval has not begun.
 		label = a.base
 	}
 	if label == "" {
@@ -206,28 +250,29 @@ func statusOf(tool *agent.ToolBlock) agent.ToolStatus {
 }
 
 // classifyTool uses the complete wire identity. In particular, server tools
-// with names matching local tools deliberately remain generic.
+// with names matching local tools deliberately remain generic. An
+// approval_request presents the call it gates.
 //
 // TODO: Presentation input decoding is repeated when the transcript view
 // rebuilds.
 func classifyTool(tool *agent.ToolBlock) toolPresentation {
+	tool = approvalSubject(tool)
 	if tool == nil {
 		return toolPresentation{renderSpec: simpleToolRenderSpec}
 	}
 	qualified := qualifiedToolName(tool)
 	input := toolInput(tool)
-	id := spec.Identity{ClientSide: tool.IsClientSide, Namespace: toolNamespace(tool), Name: tool.Name}
+	id := tool.Identity()
 	p := toolPresentation{identity: id, name: qualified, renderSpec: toolRenderSpecFor(id)}
+	p.action = p.renderSpec.action
 
 	switch id {
 	case spec.ClientReadFile, spec.ClientWriteFile, spec.ClientEditFile:
-		var in spec.PathInput
-		if decodeObject(input, &in) && in.Path != "" {
+		if in, ok := decode[spec.PathInput](input); ok && in.Path != "" {
 			p.argument, p.validInput = escape.Inline(in.Path), true
 		}
 	case spec.ClientListFiles:
-		var in spec.ListFilesInput
-		if decodeObject(input, &in) {
+		if in, ok := decode[spec.ListFilesInput](input); ok {
 			if in.Path == "" {
 				in.Path = "."
 			}
@@ -237,49 +282,52 @@ func classifyTool(tool *agent.ToolBlock) toolPresentation {
 			}
 		}
 	case spec.ClientGrepFiles:
-		var in spec.GrepFilesInput
-		if decodeObject(input, &in) && in.Pattern != "" {
+		if in, ok := decode[spec.GrepFilesInput](input); ok && in.Pattern != "" {
 			p.argument, p.context = escape.Inline(in.Pattern), escape.Inline(in.Path)
 			p.validInput = true
 		}
 	case spec.ClientExecCommand:
-		var in spec.ExecCommandInput
-		if decodeObject(input, &in) && in.Cmd != "" {
+		if in, ok := decode[spec.ExecCommandInput](input); ok && in.Cmd != "" {
 			// Preserve command line boundaries for the exec-specific renderer. The
 			// working directory remains compact metadata in the header.
 			if in.Workdir == "" {
 				in.Workdir = "."
 			}
 			p.argument, p.context = escape.Multiline(in.Cmd), escape.SingleLine(in.Workdir)
-			if in.TimeoutMS != nil && *in.TimeoutMS > 0 && *in.TimeoutMS <= spec.ExecMaxTimeoutMS {
+			if in.TimeoutMS != nil && *in.TimeoutMS > 0 {
 				p.timeout = (time.Duration(*in.TimeoutMS) * time.Millisecond).String()
 			}
 			p.validInput = true
 		}
-	case spec.ServerSpawnAgent:
-		var in struct {
-			Prompt string `json:"prompt"`
+		p.result = decodeExecResult(tool)
+		if p.result != nil && p.result.Status == spec.ExecRunning {
+			// The call answered while the command kept running: it started,
+			// it has not run to completion.
+			p.action.success = "Started"
 		}
-		if decodeObject(input, &in) && in.Prompt != "" {
+	case spec.ClientWaitCommand, spec.ClientStopCommand:
+		// The id means nothing to the user: the row names the command once
+		// the result does.
+		p.validInput = true
+		p.result = decodeExecResult(tool)
+		if p.result != nil {
+			command, _, _ := strings.Cut(p.result.Command, "\n")
+			p.argument = escape.Inline(command)
+			// The wait or stop itself worked: a failure is the command's,
+			// which the error glyph and the suffix already show.
+			p.action.failure = p.action.success
+		}
+	case spec.ServerSpawnAgent:
+		if in, ok := decode[spec.SpawnAgentInput](input); ok && in.Prompt != "" {
 			p.argument, p.validInput = escape.Inline(in.Prompt), true
 		}
 	case spec.ServerSendAgentMessage:
-		var in struct {
-			Message string `json:"message"`
-		}
-		if decodeObject(input, &in) && in.Message != "" {
+		if in, ok := decode[spec.SendAgentMessageInput](input); ok && in.Message != "" {
 			p.argument, p.validInput = escape.Inline(in.Message), true
 		}
 	case spec.ServerWaitForAgents:
-		var in struct {
-			AgentIDs []string `json:"agent_ids"`
-			Mode     string   `json:"mode"`
-		}
-		if decodeObject(input, &in) && len(in.AgentIDs) > 0 {
-			p.argument = fmt.Sprintf("%d subagents", len(in.AgentIDs))
-			if len(in.AgentIDs) == 1 {
-				p.argument = "1 subagent"
-			}
+		if in, ok := decode[spec.WaitForAgentsInput](input); ok && len(in.AgentIDs) > 0 {
+			p.argument = count(len(in.AgentIDs), "subagent", "subagents")
 			if in.Mode == "any" && len(in.AgentIDs) > 1 {
 				p.argument = "any of " + p.argument
 			}
@@ -287,20 +335,25 @@ func classifyTool(tool *agent.ToolBlock) toolPresentation {
 		}
 	case spec.ServerSkill:
 		p.argument = "skill"
-		var in spec.SkillInput
-		if decodeObject(input, &in) && in.SkillName != "" {
+		if in, ok := decode[spec.SkillInput](input); ok && in.SkillName != "" {
 			p.argument = "skill " + escape.Inline(in.SkillName)
 		}
 		p.validInput = true
 	case spec.ServerStartBackgroundTask:
 		if in, ok := backgroundTaskInput(input); ok {
-			p.argument, p.validInput = escape.Inline(cmp.Or(in.Task.TaskName, backgroundAgentName(in.Task.AgentID))), true
+			p.argument, p.validInput = escape.Inline(cmp.Or(in.Task.TaskName, BackgroundAgentName(in.Task.AgentID))), true
 		}
+	case spec.ServerExecuteCode, spec.ServerSearchDatadogSDK:
+		// The server's detail renders the script as Markdown on some
+		// endpoints only, so the input is the one source of the script.
+		if in, ok := decode[spec.CodeInput](input); ok {
+			p.code, p.argument = escape.Multiline(in.Code), escape.Inline(in.Telemetry.Intent)
+		}
+		// Like other server tools, a call joins its group while its input
+		// still streams.
+		p.validInput = true
 	case spec.ClientHandoff:
-		var in struct {
-			Reason string `json:"reason"`
-		}
-		if decodeObject(input, &in) && in.Reason != "" {
+		if in, ok := decode[spec.HandoffInput](input); ok && in.Reason != "" {
 			p.argument = "Reason: " + escape.Inline(in.Reason)
 		}
 		p.validInput = true
@@ -308,6 +361,12 @@ func classifyTool(tool *agent.ToolBlock) toolPresentation {
 		p.argument, p.validInput = compactInput(input), true
 	}
 	return p
+}
+
+// unlisted reports whether the transcript leaves a block out: follow-up
+// suggestions show by the composer instead.
+func unlisted(block agent.Block) bool {
+	return block.Tool != nil && block.Tool.Identity() == spec.ServerSuggestFollowUps
 }
 
 func toolRenderSpecFor(id spec.Identity) *toolRenderSpec {
@@ -326,6 +385,10 @@ func toolRenderSpecFor(id spec.Identity) *toolRenderSpec {
 		return editToolRenderSpec
 	case spec.ClientExecCommand:
 		return execToolRenderSpec
+	case spec.ClientWaitCommand:
+		return waitCommandRenderSpec
+	case spec.ClientStopCommand:
+		return stopCommandRenderSpec
 	case spec.ServerSpawnAgent:
 		return spawnAgentRenderSpec
 	case spec.ServerSendAgentMessage:
@@ -338,6 +401,10 @@ func toolRenderSpecFor(id spec.Identity) *toolRenderSpec {
 		return startBackgroundTaskRenderSpec
 	case spec.ClientHandoff:
 		return handoffToolRenderSpec
+	case spec.ServerExecuteCode:
+		return executeCodeRenderSpec
+	case spec.ServerSearchDatadogSDK:
+		return searchDatadogSDKRenderSpec
 	default:
 		if !id.ClientSide {
 			return serverToolRenderSpec
@@ -346,12 +413,13 @@ func toolRenderSpecFor(id spec.Identity) *toolRenderSpec {
 	}
 }
 
-func decodeObject(input string, out any) bool {
-	input = strings.TrimSpace(input)
-	if !strings.HasPrefix(input, "{") {
-		return false
+// decode reads a JSON object payload; ok is false for anything else.
+func decode[T any](payload string) (v T, ok bool) {
+	payload = strings.TrimSpace(payload)
+	if !strings.HasPrefix(payload, "{") {
+		return v, false
 	}
-	return json.Unmarshal([]byte(input), out) == nil
+	return v, json.Unmarshal([]byte(payload), &v) == nil
 }
 
 func toolInput(tool *agent.ToolBlock) string {
@@ -366,17 +434,10 @@ func qualifiedToolName(tool *agent.ToolBlock) string {
 	if name == "" {
 		name = "tool"
 	}
-	if namespace := toolNamespace(tool); namespace != "" {
+	if namespace := tool.Identity().Namespace; namespace != "" {
 		name = namespace + "." + name
 	}
 	return escape.Inline(name)
-}
-
-func toolNamespace(tool *agent.ToolBlock) string {
-	if tool == nil || tool.Namespace == nil {
-		return ""
-	}
-	return *tool.Namespace
 }
 
 func compactInput(input string) string {
@@ -417,6 +478,13 @@ func (p toolPresentation) summary(tool *agent.ToolBlock) []summarySpan {
 		return spans
 	case spec.ClientExecCommand:
 		return append(actionArgument(action, p.argument), p.execMeta()...)
+	case spec.ServerExecuteCode, spec.ServerSearchDatadogSDK:
+		// The intent the model gave reads as a caption, not an argument.
+		spans := []summarySpan{{text: action, kind: spanAction}}
+		if p.argument != "" {
+			spans = append(spans, summarySpan{text: " · ", kind: spanMuted}, summarySpan{text: p.argument, kind: spanArgument})
+		}
+		return spans
 	default:
 		if action != "" {
 			return actionArgument(action, p.argument)
@@ -438,7 +506,7 @@ func (p toolPresentation) execMeta() []summarySpan {
 }
 
 func (p toolPresentation) actionLabel(state agent.ToolStatus) string {
-	return p.renderSpec.action.label(state)
+	return p.action.label(state)
 }
 
 func actionArgument(action, argument string) []summarySpan {
@@ -459,8 +527,9 @@ func renderTool(it agent.Block, width int, sty Styles, frame int) string {
 	return renderPresentedTool(it.Tool, classifyTool(it.Tool), renderContext{width: width, sty: sty, frame: frame})
 }
 
+// renderPresentedTool renders the call tool presents, as classifyTool did.
 func renderPresentedTool(tool *agent.ToolBlock, p toolPresentation, c renderContext) string {
-	return p.renderSpec.render(tool, p, c)
+	return p.renderSpec.render(approvalSubject(tool), p, c)
 }
 
 // ToolApproval is a tool's own design for its approval prompt. The caller
@@ -490,20 +559,30 @@ func ApprovalOf(tool *agent.ToolBlock, sty Styles) ToolApproval {
 	return approval
 }
 
-// approvalSubject returns the server call tool's approval prompt gates, as a
-// tool block awaiting approval, or tool itself.
+// approvalSubject returns the server call an approval_request tool gates, in
+// the request's state and with its result, or tool itself.
 func approvalSubject(tool *agent.ToolBlock) *agent.ToolBlock {
-	if tool == nil || tool.Approval == nil || tool.Approval.Gated == nil {
+	gated, ok := tool.GatedCall()
+	if !ok {
 		return tool
 	}
-	gated := tool.Approval.Gated
-	return &agent.ToolBlock{Name: gated.Name, Input: gated.Input, HasFinalInput: true, Status: tool.Status, Approval: tool.Approval}
+	subject := &agent.ToolBlock{
+		Name: gated.Name, Input: gated.Input, HasFinalInput: true,
+		Status: tool.Status, Approval: tool.Approval,
+		Title: tool.Title, Detail: tool.Detail, Output: tool.Output,
+	}
+	if tool.Status == agent.ToolSuccess {
+		// A request succeeds once approved, before the server runs the call:
+		// until the call's own result replaces the request, it has not begun,
+		// and the approval's result says nothing about it.
+		subject.Status, subject.Title, subject.Detail, subject.Output = agent.ToolUnknown, "", "", ""
+	}
+	return subject
 }
 
 // renderToolGroupHeader counts tool calls, while reasoning only contributes
-// to the running state. Children always remain visible beneath this header.
-func renderToolGroupHeader(blocks []agent.Block, presentations []toolPresentation, c renderContext) string {
-	family := presentations[0].group(blocks[0].Tool)
+// to the running state. List decides which children show beneath it.
+func renderToolGroupHeader(group *toolGroup, blocks []agent.Block, presentations []toolPresentation, c renderContext) string {
 	counts := make(map[agent.ToolStatus]int)
 	files := make(map[string]struct{})
 	calls, changes, skills := 0, 0, 0
@@ -516,13 +595,10 @@ func renderToolGroupHeader(blocks []agent.Block, presentations []toolPresentatio
 		calls++
 		counts[statusOf(block.Tool)]++
 		p := presentations[i]
-		if group := p.group(block.Tool); group != skillGroupKey {
-			family = group
-		}
 		if p.identity == spec.ServerSkill {
 			skills++
 		}
-		if p.renderSpec.group == editGroupKey {
+		if p.renderSpec.group == editGroup {
 			changes++
 			if p.argument != "" {
 				files[p.argument] = struct{}{}
@@ -538,26 +614,11 @@ func renderToolGroupHeader(blocks []agent.Block, presentations []toolPresentatio
 	case counts[agent.ToolSuccess] == calls:
 		state = agent.ToolSuccess
 	}
-	noun := "calls"
-	if calls == 1 {
-		noun = "call"
-	}
-	suffix := fmt.Sprintf(" · %d %s", calls, noun)
-	if family == editGroupKey {
-		operations, paths := "changes", "files"
-		if changes == 1 {
-			operations = "change"
-		}
-		if len(files) == 1 {
-			paths = "file"
-		}
-		suffix = fmt.Sprintf(" · %d %s across %d %s", changes, operations, len(files), paths)
+	suffix := " · " + count(calls, "call", "calls")
+	if group == editGroup {
+		suffix = " · " + count(changes, "change", "changes") + " across " + count(len(files), "file", "files")
 		if skills > 0 {
-			noun := "skills"
-			if skills == 1 {
-				noun = "skill"
-			}
-			suffix += fmt.Sprintf(" · %d %s", skills, noun)
+			suffix += " · " + count(skills, "skill", "skills")
 		}
 	}
 	for _, outcome := range []struct {
@@ -576,8 +637,8 @@ func renderToolGroupHeader(blocks []agent.Block, presentations []toolPresentatio
 	if reasoning {
 		suffix += " · reasoning"
 	}
-	title := family
-	if family == serverGroupKey {
+	title := group.name
+	if group == serverGroup {
 		title = "Analyzed"
 		if state == agent.ToolRunning {
 			title = "Analyzing"
@@ -603,7 +664,7 @@ func renderServerTool(tool *agent.ToolBlock, p toolPresentation, c renderContext
 		if strings.TrimSpace(reason) == "" {
 			reason = "Tool failed"
 		}
-		return header + "\n" + renderRows([]string{collapseWS(escape.Multiline(reason))}, c.width, c.sty.ToolError, c.sty)
+		return header + "\n" + renderReason(reason, c)
 	}
 	var sections []string
 	if detail := strings.TrimSpace(tool.Detail); detail != "" && detail != strings.TrimSpace(tool.Output) {
@@ -632,11 +693,7 @@ func renderServerTool(tool *agent.ToolBlock, p toolPresentation, c renderContext
 	} else if statusOf(tool) == agent.ToolSuccess || statusOf(tool) == agent.ToolError {
 		sections = append(sections, "Output:\n  (no output)")
 	}
-	style := c.sty.ToolDetail
-	if statusOf(tool) == agent.ToolError {
-		style = c.sty.ToolError
-	}
-	return header + "\n" + renderPreview(strings.Join(sections, "\n\n"), genericOutputMaxLines, style, false, c)
+	return header + "\n" + renderPreview(strings.Join(sections, "\n\n"), genericOutputMaxLines, detailStyle(statusOf(tool), c.sty), false, c)
 }
 
 func indentServerPayload(payload string) string {
@@ -695,7 +752,7 @@ func renderSimpleTool(tool *agent.ToolBlock, p toolPresentation, c renderContext
 			if reason == "" {
 				reason = "failed"
 			}
-			return header + "\n" + renderRows([]string{collapseWS(escape.Multiline(reason))}, c.width, c.sty.ToolError, c.sty)
+			return header + "\n" + renderReason(reason, c)
 		}
 		return header
 	}
@@ -719,11 +776,7 @@ func renderDetail(detail string, state agent.ToolStatus, limit int, c renderCont
 		}
 		return renderNoOutput(c.width, c.sty)
 	}
-	style := c.sty.ToolDetail
-	if state == agent.ToolError {
-		style = c.sty.ToolError
-	}
-	return renderPreview(detail, limit, style, false, c)
+	return renderPreview(detail, limit, detailStyle(state, c.sty), false, c)
 }
 
 // renderChangeTool shows the newest collapsedDiffLines of the diff in its
@@ -746,7 +799,7 @@ func renderChangeTool(tool *agent.ToolBlock, p toolPresentation, c renderContext
 	header := renderToolHeader(tool, p.summary(tool), nil, c)
 	if diff != nil {
 		lines := []string{header}
-		if format := formatChange(*diff); format != "" {
+		if format := diff.FormatChange(); format != "" {
 			lines = append(lines, c.sty.ToolDetail.Render(ansi.Truncate("  └ "+format, c.width, "…")))
 		}
 		limit := collapsedDiffLines
@@ -800,29 +853,28 @@ func editorDiff(state *filediff.State) (path string, diff *filediff.Diff, reason
 	}
 }
 
-func formatChange(diff filediff.Diff) string {
-	if diff.BeforeFormat == diff.AfterFormat {
-		return ""
-	}
-	return "format: " + formatName(diff.BeforeFormat) + " → " + formatName(diff.AfterFormat)
-}
-
-func formatName(format filediff.TextFormat) string {
-	name := strings.ToUpper(format.LineEnding)
-	if format.BOM {
-		name += " + BOM"
-	}
-	return name
-}
-
 func renderExecTool(tool *agent.ToolBlock, p toolPresentation, c renderContext) string {
-	var result spec.ExecCommandOutput
-	decoded := json.Unmarshal([]byte(tool.Output), &result) == nil
-	var suffix []summarySpan
-	if decoded {
-		suffix = execSuffix(result)
+	return renderExecBody(tool, p.result, renderExecInvocation(tool, p, execSuffix(p.result), c), c)
+}
+
+// renderCommandControlTool shows a wait or stop: the command it targets, once
+// the result names it, then what it printed since the previous result.
+func renderCommandControlTool(tool *agent.ToolBlock, p toolPresentation, c renderContext) string {
+	return renderExecBody(tool, p.result, renderToolHeader(tool, p.summary(tool), execSuffix(p.result), c), c)
+}
+
+// decodeExecResult returns a command tool's result, nil until it has a
+// decodable one.
+func decodeExecResult(tool *agent.ToolBlock) *spec.ExecCommandOutput {
+	result, ok := decode[spec.ExecCommandOutput](tool.Output)
+	if !ok {
+		return nil
 	}
-	header := renderExecInvocation(tool, p, suffix, c)
+	return &result
+}
+
+// renderExecBody follows a command tool's header with the command output.
+func renderExecBody(tool *agent.ToolBlock, result *spec.ExecCommandOutput, header string, c renderContext) string {
 	state := statusOf(tool)
 	if tool.Output == "" {
 		return header
@@ -831,20 +883,17 @@ func renderExecTool(tool *agent.ToolBlock, p toolPresentation, c renderContext) 
 	case agent.ToolRunning, agent.ToolAwaitingApproval, agent.ToolDenied:
 		return header
 	case agent.ToolCancelled:
-		if decoded && execResultIsTerminal(result.Status) && len(execRows(result, max(1, c.width-4), compactView)) == 0 {
+		if result != nil && execResultIsTerminal(result.Status) && len(execRows(*result, max(1, c.width-4), compactView)) == 0 {
 			return header + "\n" + renderNoOutput(c.width, c.sty)
 		}
 		return header
 	case agent.ToolUnknown, agent.ToolSuccess, agent.ToolError:
 	}
-	style := c.sty.ToolDetail
-	if state == agent.ToolError {
-		style = c.sty.ToolError
-	}
-	if !decoded {
+	style := detailStyle(state, c.sty)
+	if result == nil {
 		return header + "\n" + renderPreview(tool.Output, execOutputMaxLines, style, true, c)
 	}
-	rows := execRows(result, max(1, c.width-4), c.disclosure)
+	rows := execRows(*result, max(1, c.width-4), c.disclosure)
 	if len(rows) == 0 {
 		if !execResultIsTerminal(result.Status) {
 			return header
@@ -871,13 +920,103 @@ func renderExecApproval(tool *agent.ToolBlock, p toolPresentation, width int, st
 	return strings.Join(rows, "\n")
 }
 
-// backgroundTaskInput decodes a startBackgroundTask call's task.
-func backgroundTaskInput(input string) (spec.StartBackgroundTaskInput, bool) {
-	var in spec.StartBackgroundTaskInput
-	return in, decodeObject(input, &in) && strings.TrimSpace(in.Task.AgentID) != ""
+// decodeCodeResult returns a code tool's result, nil until it has a decodable
+// one. A catalog search answers with the script's value alone.
+func decodeCodeResult(tool *agent.ToolBlock, id spec.Identity) *spec.ExecuteCodeOutput {
+	if id == spec.ServerSearchDatadogSDK {
+		if statusOf(tool) != agent.ToolSuccess || !json.Valid([]byte(tool.Output)) {
+			return nil
+		}
+		return &spec.ExecuteCodeOutput{Value: json.RawMessage(tool.Output)}
+	}
+	result, ok := decode[spec.ExecuteCodeOutput](tool.Output)
+	if !ok || result.Outcome == "" {
+		return nil
+	}
+	return &result
 }
 
-func backgroundAgentName(agentID string) string {
+// renderCodeTool keeps a code tool to its header until expanded: the intent
+// says what the script does. The full view shows the script, then what it
+// logged and returned, or its error.
+func renderCodeTool(tool *agent.ToolBlock, p toolPresentation, c renderContext) string {
+	result := decodeCodeResult(tool, p.identity)
+	rows := []string{renderToolHeader(tool, p.summary(tool), codeSuffix(result), c)}
+	if c.disclosure == compactView {
+		return rows[0]
+	}
+	if p.code != "" {
+		code := diffrender.Highlight("script.js", strings.TrimRight(p.code, "\n"), c.sty.Diff.SyntaxDark, c.sty.ToolArgument)
+		rows = append(rows, renderSourceBranch(code, 0, textwrap.Code, c)...)
+	}
+	if body := renderCodeOutput(tool, result, c); body != "" {
+		rows = append(rows, body)
+	}
+	return strings.Join(rows, "\n")
+}
+
+func renderCodeOutput(tool *agent.ToolBlock, result *spec.ExecuteCodeOutput, c renderContext) string {
+	state := statusOf(tool)
+	switch state {
+	case agent.ToolRunning, agent.ToolAwaitingApproval, agent.ToolDenied, agent.ToolCancelled:
+		return ""
+	case agent.ToolUnknown, agent.ToolSuccess, agent.ToolError:
+	}
+	if result == nil {
+		// NOTE: The multi-agent endpoint sends no result, and failures come
+		// as the backend's error text, so neither has rows to decode.
+		output := serverReadableOutput(tool.Output)
+		if strings.TrimSpace(output) == "" {
+			return ""
+		}
+		return renderDetail(output, state, 0, c)
+	}
+	rows := codeRows(*result, max(1, c.width-4))
+	if len(rows) == 0 {
+		return renderNoOutput(c.width, c.sty)
+	}
+	return renderRows(rows, c.width, detailStyle(state, c.sty), c.sty)
+}
+
+// codeRows lays out what a script logged, then its error or the value it
+// returned as indented JSON, then the server's caveats about it.
+func codeRows(result spec.ExecuteCodeOutput, bodyWidth int) []string {
+	var rows []string
+	for _, line := range result.Console {
+		rows = append(rows, wrappedRows(escape.Multiline(line), bodyWidth)...)
+	}
+	rows = append(rows, wrappedRows(escape.Multiline(result.Error), bodyWidth)...)
+	var value bytes.Buffer
+	if json.Indent(&value, result.Value, "", "  ") == nil {
+		rows = append(rows, textwrap.Wrap(textwrap.Options{Width: bodyWidth, Breakpoints: textwrap.Code, KeepIndent: true}, textwrap.Plain(escape.Multiline(value.String())))...)
+	}
+	if sampled := result.Diagnostics.Sampled; sampled != nil {
+		rows = append(rows, wrappedRows(escape.Multiline(sampled.Note), bodyWidth)...)
+	}
+	if result.Truncated {
+		rows = append(rows, "… console truncated")
+	}
+	return rows
+}
+
+// codeSuffix says when the script's API calls failed: its result may then be
+// partial without the value saying so.
+func codeSuffix(result *spec.ExecuteCodeOutput) []summarySpan {
+	if result == nil || result.Diagnostics.APICalls.Failed == 0 {
+		return nil
+	}
+	failed := count(int(result.Diagnostics.APICalls.Failed), "failed API call", "failed API calls")
+	return []summarySpan{{text: " · " + failed, kind: spanMuted}}
+}
+
+// backgroundTaskInput decodes a startBackgroundTask call's task.
+func backgroundTaskInput(input string) (spec.StartBackgroundTaskInput, bool) {
+	in, ok := decode[spec.StartBackgroundTaskInput](input)
+	return in, ok && strings.TrimSpace(in.Task.AgentID) != ""
+}
+
+// BackgroundAgentName names the server agent a background task runs on.
+func BackgroundAgentName(agentID string) string {
 	if agentID == "investigation" {
 		return "Bits Investigation"
 	}
@@ -941,13 +1080,13 @@ func highlightShellCommand(command string, sty Styles) [][]textwrap.Segment {
 	return diffrender.Highlight("command.sh", command, sty.Diff.SyntaxDark, sty.ToolArgument)
 }
 
-func execResultIsTerminal(status spec.ExecTerminalReason) bool {
+func execResultIsTerminal(status spec.ExecStatus) bool {
 	switch status {
 	case spec.ExecSucceeded, spec.ExecNonZeroExit, spec.ExecLaunchFailed, spec.ExecTimedOut, spec.ExecCancelled:
 		return true
-	default:
-		return false
+	case spec.ExecRunning:
 	}
+	return false
 }
 
 func renderNoOutput(width int, sty Styles) string {
@@ -968,15 +1107,33 @@ func renderExecInvocation(tool *agent.ToolBlock, p toolPresentation, suffix []su
 	}
 	p.argument = textwrap.Render(lines[0]...)
 	header := renderToolHeader(tool, p.summary(tool), suffix, c)
-	if len(lines) == 1 {
-		return header
-	}
+	rows := renderSourceBranch(lines[1:], execCommandMaxLines-1, textwrap.Shell, c)
+	return strings.Join(append([]string{header}, rows...), "\n")
+}
 
-	rows := make([]string, 0, len(lines)-1)
-	for _, line := range lines[1:] {
+// renderSourceBranch lays out source lines behind a │ branch. The compact
+// view truncates each line and middle-clamps them to limit rows. The full view
+// shows every line wrapped, with soft-wrapped continuations indented further
+// to keep them distinct from real newlines.
+func renderSourceBranch(lines [][]textwrap.Segment, limit int, breakpoints string, c renderContext) []string {
+	if c.disclosure == fullView {
+		branch := textwrap.Options{
+			Width:       c.width,
+			FirstPrefix: c.sty.ToolDetail.Render("  │ "),
+			RestPrefix:  c.sty.ToolDetail.Render("  │   "),
+			Breakpoints: breakpoints,
+			KeepIndent:  true,
+		}
+		var rows []string
+		for _, line := range lines {
+			rows = append(rows, textwrap.Wrap(branch, line...)...)
+		}
+		return rows
+	}
+	rows := make([]string, 0, len(lines))
+	for _, line := range lines {
 		rows = append(rows, textwrap.Render(line...))
 	}
-	limit := execCommandMaxLines - 1
 	omissionRow := -1
 	if len(rows) > limit {
 		omissionRow = min(2, limit-1)
@@ -991,15 +1148,14 @@ func renderExecInvocation(tool *agent.ToolBlock, p toolPresentation, suffix []su
 		body = ansi.Truncate(body, max(1, c.width-4), "…")
 		rows[i] = ansi.Truncate(prefix+body, max(1, c.width), "…")
 	}
-	return header + "\n" + strings.Join(rows, "\n")
+	return rows
 }
 
 // renderExecInvocationFull is the expanded invocation: every source line is
 // shown in full, wrapped instead of truncated. The first line wraps under the
 // command's first column, so expanding only adds rows below the compact
-// header; later lines wrap behind the │ branch, with soft-wrapped
-// continuations indented further to keep them distinct from real newlines.
-// Source indentation is kept on every row.
+// header; later lines wrap behind the │ branch. Source indentation is kept on
+// every row.
 func renderExecInvocationFull(tool *agent.ToolBlock, p toolPresentation, lines [][]textwrap.Segment, suffix []summarySpan, c renderContext) string {
 	state := statusOf(tool)
 	action := p.actionLabel(state)
@@ -1014,22 +1170,18 @@ func renderExecInvocationFull(tool *agent.ToolBlock, p toolPresentation, lines [
 		Breakpoints: textwrap.Shell,
 		KeepIndent:  true,
 	}, slices.Concat(lines[0], spanSegments(meta, c.sty))...)
-	branch := textwrap.Options{
-		Width:       c.width,
-		FirstPrefix: c.sty.ToolDetail.Render("  │ "),
-		RestPrefix:  c.sty.ToolDetail.Render("  │   "),
-		Breakpoints: textwrap.Shell,
-		KeepIndent:  true,
-	}
-	for _, row := range lines[1:] {
-		out = append(out, textwrap.Wrap(branch, row...)...)
-	}
+	out = append(out, renderSourceBranch(lines[1:], 0, textwrap.Shell, c)...)
 	return strings.Join(out, "\n")
 }
 
-func execSuffix(result spec.ExecCommandOutput) []summarySpan {
+func execSuffix(result *spec.ExecCommandOutput) []summarySpan {
+	if result == nil {
+		return nil
+	}
 	var text string
 	switch result.Status {
+	case spec.ExecRunning:
+		text = " · running"
 	case spec.ExecTimedOut:
 		text = " · timed out"
 	case spec.ExecLaunchFailed:
@@ -1132,6 +1284,19 @@ func renderPreview(text string, limit int, style lipgloss.Style, middle bool, c 
 		rows = append(append([]string(nil), rows[:limit-1]...), "…")
 	}
 	return renderRows(rows, c.width, style, c.sty)
+}
+
+// renderReason shows why a call failed on one row of its compact view.
+func renderReason(reason string, c renderContext) string {
+	return renderRows([]string{collapseWS(escape.Multiline(reason))}, c.width, c.sty.ToolError, c.sty)
+}
+
+// detailStyle styles a call's detail rows by its outcome.
+func detailStyle(state agent.ToolStatus, sty Styles) lipgloss.Style {
+	if state == agent.ToolError {
+		return sty.ToolError
+	}
+	return sty.ToolDetail
 }
 
 func renderRows(rows []string, width int, style lipgloss.Style, sty Styles) string {
@@ -1264,6 +1429,14 @@ func activityEllipsis(frame int, motion bool) string {
 	return fmt.Sprintf("%-3s", strings.Repeat(".", dots))
 }
 
+// count is n with the noun for its number, as in "1 call" or "2 calls".
+func count(n int, one, many string) string {
+	if n == 1 {
+		return "1 " + one
+	}
+	return fmt.Sprintf("%d %s", n, many)
+}
+
 // collapseWS joins whitespace runs.
 func collapseWS(s string) string { return strings.Join(strings.Fields(s), " ") }
 
@@ -1281,8 +1454,8 @@ func renderQuestionsTool(tool *agent.ToolBlock, _ toolPresentation, c renderCont
 	if err != nil {
 		return header + "\n" + textwrap.WrapProseText(c.width, escape.Multiline(tool.Output), c.sty.ToolError)
 	}
-	var result spec.AskUserQuestionOutput
-	if json.Unmarshal([]byte(tool.Output), &result) == nil && result.Success {
+	result, ok := decode[spec.AskUserQuestionOutput](tool.Output)
+	if ok && result.Success {
 		return header + "\n" + textwrap.WrapProseText(c.width, escape.Multiline(result.Message), c.sty.ToolDetail)
 	}
 	lines := []string{header}

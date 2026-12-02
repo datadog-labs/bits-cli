@@ -20,6 +20,9 @@ func send(t *testing.T, f *Fake, message any, opts assistant.SendOptions) ([]str
 	t.Helper()
 	var s summaries
 	_, err := f.Send(context.Background(), message, opts, func(ar assistant.AssistantResponse) error {
+		if ar.Data.Attributes.ConversationTitle != "" {
+			return nil // checked by TestConversationRoundTrip
+		}
 		s.add(ar.Data.Attributes.StructuredMessage)
 		return nil
 	})
@@ -56,6 +59,9 @@ func startSend(ctx context.Context, f *Fake, message any, opts assistant.SendOpt
 	b := &backgroundSend{changed: make(chan struct{}, 1), done: make(chan error, 1)}
 	go func() {
 		_, err := f.Send(ctx, message, opts, func(ar assistant.AssistantResponse) error {
+			if ar.Data.Attributes.ConversationTitle != "" {
+				return nil
+			}
 			b.mu.Lock()
 			b.out.add(ar.Data.Attributes.StructuredMessage)
 			b.mu.Unlock()
@@ -121,7 +127,11 @@ func summarize(msg assistant.Message) (key, head, body string) {
 		if ns := c.Tool.Metadata.Namespace; ns != nil {
 			name = *ns + "." + name
 		}
-		return "", c.Type + ":" + name + " " + c.Tool.Metadata.Input, ""
+		s := c.Type + ":" + name + " " + c.Tool.Metadata.Input
+		if c.Tool.Title != "" {
+			s += " title=" + c.Tool.Title
+		}
+		return "", s, ""
 	case c.Tool != nil:
 		s := c.Type + ":" + c.Tool.Status + " " + c.Tool.Metadata.Output
 		if c.Tool.Title != "" {
@@ -179,7 +189,11 @@ func TestBuiltinsEmit(t *testing.T) {
 		},
 		{
 			name: "tool with extras", message: `tool("search", {"q": "p95"}, out="3", err=True, ns="dd", title="T", detail="D")`,
-			want: []string{`tool_call:dd.search {"q":"p95"}`, "tool_response:error 3 title=T detail=D", "usage"},
+			want: []string{`tool_call:dd.search {"q":"p95"} title=T`, "tool_response:error 3 title=T detail=D", "usage"},
+		},
+		{
+			name: "delayed tool results", message: `tool([("a", {}, "1"), ("b", None)], out="x", delay="1ms")`,
+			want: []string{"tool_call:a {}", "tool_call:b {}", "tool_response:success 1", "tool_response:success x", "usage"},
 		},
 		{
 			name: "tool list emits calls then results", message: `tool([("a", {}, "1"), ("b", None)], out="x")`,
@@ -198,8 +212,8 @@ func TestBuiltinsEmit(t *testing.T) {
 			want: []string{`client_tool_call:approval_request {"tool_args":{},"tool_call_id":"fake-msg-3","tool_name":"t"}`, "usage"},
 		},
 		{
-			name: "raw content", message: `raw({"type": "widget_def", "widget_def": {"title": "p95"}})`,
-			want: []string{"widget_def", "usage"},
+			name: "raw content", message: `raw({"type": "dashboard", "title": "p95"})`,
+			want: []string{"dashboard", "usage"},
 		},
 		{
 			name: "raw usage replaces the default", message: `raw({"type": "markdown_fragment", "content": ""}, results={"usage": {"tokens_used": 1, "max_tokens": 2}})`,
@@ -274,9 +288,12 @@ def run():
 }
 
 func TestWidgetFixtures(t *testing.T) {
+	t.Parallel()
 	for _, call := range []string{"gallery()", "timing(1700000000000, 1700003600000)", "burst()", `revision(delay="0s")`, "failures()"} {
 		t.Run(call, func(t *testing.T) {
+			t.Parallel()
 			f := New()
+			f.Delay = 0
 			f.ScriptRoot = t.TempDir()
 			_, err := send(t, f, `load("widgets.star", "gallery", "timing", "burst", "revision", "failures"); `+call, assistant.SendOptions{})
 			if err != nil {
@@ -431,6 +448,7 @@ func TestRandomDefaultSeed(t *testing.T) {
 // TestBreakpoints pins where each breakpoint stops, that a continue file
 // continues it once, that Esc still cancels, and that replay never stops.
 func TestBreakpoints(t *testing.T) {
+	t.Parallel()
 	stream := assistant.SendOptions{ClientTools: []assistant.ClientTool{{Name: "write_file", StreamInput: true}}}
 	input := strings.Repeat("0123456789abcdef", 2) + "tail" // 36 characters, three chunks
 	streamedWrite := func(streamed string) []string {
@@ -478,6 +496,7 @@ func TestBreakpoints(t *testing.T) {
 		},
 	} {
 		t.Run(test.name+"/continue", func(t *testing.T) {
+			t.Parallel()
 			f := &Fake{ContinueDir: t.TempDir()}
 			run := startSend(context.Background(), f, test.script, test.opts)
 			run.waitFor(t, test.stopped)
@@ -494,6 +513,7 @@ func TestBreakpoints(t *testing.T) {
 			}
 		})
 		t.Run(test.name+"/cancel", func(t *testing.T) {
+			t.Parallel()
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			run := startSend(ctx, &Fake{ContinueDir: t.TempDir()}, test.script, test.opts)
@@ -556,6 +576,7 @@ func TestScriptErrors(t *testing.T) {
 		{name: "at without break input", script: `call("x", {}, at=END)`, answer: "at needs break_input"},
 		{name: "at text not in input", script: `call([("a", {"k": "yes"}), ("b", {})], break_input="x", at="yes")`, answer: `at: "yes" is not in the input of b`},
 		{name: "at of the wrong type", script: `call("x", {}, break_input="x", at=3)`, answer: "at must be START, END, or text"},
+		{name: "bad tool delay", script: `tool("a", {}, delay="soon")`, answer: "delay"},
 		{name: "cyclic tool input", script: "x = []; x.append({\"self\": x}); call(\"x\", x)", answer: "cycle in JSON structure"},
 		{name: "runtime", script: `say(1 + "a")`},
 		{name: "step limit", script: `for i in range(100000000): pass`},

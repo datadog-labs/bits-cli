@@ -2,7 +2,8 @@
 // Assistant HTTP API. It targets the same API the Datadog UI uses when you
 // chat with Bits, and is intended to drive a remote agent loop.
 //
-// The main endpoint (POST /api/v2/assistant) returns a stream of
+// A turn is sent to its conversation's endpoint
+// (POST /api/v2/assistant/conversation/{id}), which returns a stream of
 // newline-delimited JSON, where each line is a complete AssistantResponse.
 package assistant
 
@@ -116,6 +117,8 @@ type BackendStatus struct {
 // local status surfaces may display. Roles and permissions returned by the API
 // are deliberately not retained.
 type CurrentUser struct {
+	// ID is the user's UUID, which conversations name as their owner.
+	ID             string
 	Name           string
 	Handle         string
 	Email          string
@@ -340,13 +343,13 @@ func (c *Client) rejectAccessToken(ctx context.Context, req *http.Request) error
 // It retries transient failures for idempotent requests only; the streaming
 // POST does not go through do and is never retried.
 func (c *Client) do(ctx context.Context, method, path string, body any) (*http.Response, error) {
-	return c.doWithClient(ctx, c.httpClient(), method, path, body)
+	return c.doWithClient(ctx, c.httpClient(), method, path, body, method != http.MethodPost)
 }
 
-func (c *Client) doWithClient(ctx context.Context, client *http.Client, method, path string, body any) (*http.Response, error) {
-	attempts := c.maxRetries() + 1
-	if method == http.MethodPost {
-		attempts = 1
+func (c *Client) doWithClient(ctx context.Context, client *http.Client, method, path string, body any, idempotent bool) (*http.Response, error) {
+	attempts := 1
+	if idempotent {
+		attempts = c.maxRetries() + 1
 	}
 	var lastErr error
 	var wait time.Duration // Retry-After from the previous response, if any
@@ -445,15 +448,22 @@ func retryAfterDelay(h http.Header) (time.Duration, bool) {
 	return 0, false
 }
 
-// Send posts a user message and invokes fn for every streamed AssistantResponse
-// line until the stream ends. Empty server keepalive lines are not surfaced to
-// fn. It returns the conversation id observed in the stream (useful when the
-// server generated a new one).
+// Send posts a user message to the endpoint of the conversation that
+// opts.ConversationID names, and invokes fn for every streamed
+// AssistantResponse line until the stream ends. Empty server keepalive lines
+// are not surfaced to fn. It returns the conversation id observed in the
+// stream, or opts.ConversationID.
 //
 // Send is never retried on failure: the API has no idempotency key, so
 // resending a turn would record the user message and run the agent twice.
 // MaxRetries applies only to the idempotent non-streaming calls.
 func (c *Client) Send(ctx context.Context, message any, opts SendOptions, fn func(AssistantResponse) error) (string, error) {
+	// The path and the body must name the same conversation, or the service
+	// rejects the turn, so the id has to fit in the path unchanged.
+	id := opts.ConversationID
+	if id == "" || url.PathEscape(id) != id {
+		return id, fmt.Errorf("send turn: invalid conversation id %q", id)
+	}
 	profile := opts.Profile
 	if profile == "" {
 		profile = DefaultProfile
@@ -480,7 +490,9 @@ func (c *Client) Send(ctx context.Context, message any, opts SendOptions, fn fun
 		Attributes: attrs,
 	}}
 
-	return c.stream(ctx, http.MethodPost, "/api/v2/assistant", reqBody, opts.ConversationID, fn)
+	// Sending to the conversation's own endpoint lets later requests for the
+	// same conversation, like stopping or following its turn, reach it.
+	return c.stream(ctx, http.MethodPost, "/api/v2/assistant/conversation/"+id, reqBody, id, fn)
 }
 
 // SubscribeOptions selects what a /subscribe stream carries.
@@ -503,6 +515,10 @@ func (c *Client) Subscribe(ctx context.Context, conversationID string, opts Subs
 		path += "?" + url.Values{"subtask_id": {opts.TaskID}}.Encode()
 	}
 	_, err := c.stream(ctx, http.MethodGet, path, nil, conversationID, func(ar AssistantResponse) error {
+		// A title update has no message to observe.
+		if ar.Data.Attributes.ConversationTitle != "" {
+			return nil
+		}
 		return fn(ar.Data.Attributes.StructuredMessage)
 	})
 	return err
@@ -632,14 +648,15 @@ func (c *Client) stream(ctx context.Context, method, path string, body any, conv
 	return conversationID, nil
 }
 
-// isKeepalive reports whether ar is a server keepalive: no message and no debug
-// prompt. The server emits these while a turn is in flight to hold the
-// connection open (structured_message is null). A real message always carries a
-// message_id, and a debug line carries a prompt, so both are distinguishable
-// without re-parsing the raw line.
+// isKeepalive reports whether ar is a server keepalive: no message, no debug
+// prompt, and no title. The server emits these while a turn is in flight to
+// hold the connection open (structured_message is null). A real message always
+// carries a message_id, a debug line a prompt, and a title update a title, so
+// each is distinguishable without re-parsing the raw line.
 func isKeepalive(ar AssistantResponse) bool {
 	return ar.Data.Attributes.StructuredMessage.MessageID == "" &&
-		ar.Data.Attributes.Prompt == ""
+		ar.Data.Attributes.Prompt == "" &&
+		ar.Data.Attributes.ConversationTitle == ""
 }
 
 // ConversationHistory fetches the full message history for a conversation.
@@ -685,6 +702,7 @@ func (c *Client) CurrentUser(ctx context.Context) (CurrentUser, error) {
 	defer func() { _ = resp.Body.Close() }()
 	var document struct {
 		Data struct {
+			ID         string `json:"id"`
 			Attributes struct {
 				Name   string `json:"name"`
 				Handle string `json:"handle"`
@@ -714,6 +732,7 @@ func (c *Client) CurrentUser(ctx context.Context) (CurrentUser, error) {
 
 	organizationRef := document.Data.Relationships.Organization.Data
 	out := CurrentUser{
+		ID:             document.Data.ID,
 		Name:           document.Data.Attributes.Name,
 		Handle:         document.Data.Attributes.Handle,
 		Email:          document.Data.Attributes.Email,
@@ -732,9 +751,13 @@ func (c *Client) CurrentUser(ctx context.Context) (CurrentUser, error) {
 	return out, nil
 }
 
-// UserConversations lists all conversations for the current user.
-func (c *Client) UserConversations(ctx context.Context) (*UserConversationsResponse, error) {
-	resp, err := c.do(ctx, http.MethodGet, "/api/v2/assistant/user-conversations", nil)
+// UserConversations lists the current user's conversations, newest first.
+func (c *Client) UserConversations(ctx context.Context, in UserConversationsInput) (*UserConversationsResponse, error) {
+	path := "/api/v2/assistant/user-conversations"
+	if in.PageSize > 0 {
+		path += "?" + url.Values{"page_size": {strconv.Itoa(in.PageSize)}}.Encode()
+	}
+	resp, err := c.do(ctx, http.MethodGet, path, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -828,12 +851,21 @@ func (c *Client) ShareConversation(ctx context.Context, in ShareConversationInpu
 	return &out.Data.Attributes, nil
 }
 
+// Stop is a POST, but stopping is idempotent, so it retries transient failures.
+func (c *Client) Stop(ctx context.Context, conversationID string) error {
+	resp, err := c.doWithClient(ctx, c.httpClient(), http.MethodPost, "/api/v2/assistant/conversation/"+url.PathEscape(conversationID)+"/stop", nil, true)
+	if err != nil {
+		return err
+	}
+	return resp.Body.Close()
+}
+
 // ForkConversation creates a private copy without retrying the non-idempotent POST.
 func (c *Client) ForkConversation(ctx context.Context, conversationID string) (*ConversationSummary, error) {
 	// Share the connection pool while allowing the server's 45-second fork RPC to finish.
 	client := *c.httpClient()
 	client.Timeout = 60 * time.Second
-	resp, err := c.doWithClient(ctx, &client, http.MethodPost, "/api/v2/assistant/conversation/"+conversationID+"/fork", nil)
+	resp, err := c.doWithClient(ctx, &client, http.MethodPost, "/api/v2/assistant/conversation/"+conversationID+"/fork", nil, false)
 	if err != nil {
 		return nil, err
 	}

@@ -22,27 +22,39 @@ import (
 // titleRunes bounds a conversation title derived from its first message.
 const titleRunes = 60
 
+// generatedTitle stands in for the title the server generates after the
+// n-th conversation's first turn. Unlike a fallback title, it never matches
+// the prompt.
+func generatedTitle(n int) string { return "Fake generated title " + strconv.Itoa(n) }
+
 // conversation is one fake conversation. All fields are guarded by Fake.mu.
 type conversation struct {
-	id       string
-	title    string // first user message, cut to titleRunes
-	updated  int64  // Unix milliseconds of the last recorded message
-	messages []assistant.Message
-	turns    int         // user turns started, which index the next turn
-	turn     *scriptTurn // the latest turn; nil before the first
+	id      string
+	owner   string // the owning user's ID: demoUserID unless shared_by() gave it away
+	title   string // first user message, cut to titleRunes
+	updated int64  // Unix milliseconds of the last recorded message
+	// sharedUntil is when the share expires, in Unix milliseconds, or nil
+	// while the conversation is private.
+	sharedUntil *int64
+	messages    []assistant.Message
+	turns       int         // user turns started, which index the next turn
+	turn        *scriptTurn // the latest turn; nil before the first
+	tasks       []*fakeTask // background tasks its turns started
+	stops       int
+	failStop    bool
 }
 
 // scriptTurn is everything needed to re-execute a turn: its source, or the
 // function push_conversation() received, its index in the conversation
 // (random()'s default seed), the tool responses received for each round so
-// far, the conversations it pushed, the turn's replay-stable file snapshot,
+// far, the ids its built-ins returned, the turn's replay-stable file snapshot,
 // and where its breakpoints look for continue files.
 type scriptTurn struct {
 	src         string
 	fn          starlark.Callable
 	index       int
 	results     [][]assistant.ClientToolResponse
-	pushed      []string
+	ids         []string
 	snapshot    *sourceSnapshot
 	continueDir string
 }
@@ -62,10 +74,15 @@ func (f *Fake) conversation(id string) *conversation {
 	if f.convs == nil {
 		f.convs = make(map[string]*conversation)
 	}
-	c := &conversation{id: id}
+	c := &conversation{id: id, owner: demoUserID}
 	f.convs[id] = c
 	return c
 }
+
+// AdoptConversation opens an empty conversation under an id from elsewhere:
+// a real conversation, whose saved apps a script can then emit for the real
+// assistant to restore.
+func (f *Fake) AdoptConversation(id string) { f.conversation(id) }
 
 // startTurn records the user's script and stores it for continuation. A
 // non-nil fn is run instead of text, which then only describes it. Context
@@ -124,17 +141,17 @@ func (f *Fake) resumeTurn(c *conversation, rs []assistant.ClientToolResponse) (s
 	c.turn.results = append(c.turn.results, rs)
 	turn := *c.turn
 	turn.results = slices.Clone(turn.results)
-	turn.pushed = slices.Clone(turn.pushed)
+	turn.ids = slices.Clone(turn.ids)
 	return turn, true
 }
 
-// rememberPush records a conversation pushed by c's current turn, so a
-// replayed round returns its id instead of pushing it again.
-func (f *Fake) rememberPush(c *conversation, id string) {
+// rememberID records an id that push_conversation() or task() returned in
+// c's current turn, so a replayed round returns it instead of acting again.
+func (f *Fake) rememberID(c *conversation, id string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if c.turn != nil {
-		c.turn.pushed = append(c.turn.pushed, id)
+		c.turn.ids = append(c.turn.ids, id)
 	}
 }
 
@@ -145,9 +162,15 @@ func (f *Fake) record(c *conversation, msg assistant.Message) {
 	f.appendLocked(c, msg)
 }
 
+// appendLocked persists msg with its time, as history does even for a message
+// streamed without one.
 func (f *Fake) appendLocked(c *conversation, msg assistant.Message) {
-	c.messages = append(c.messages, msg)
 	c.updated = time.Now().UnixMilli()
+	if msg.CreatedAt == 0 {
+		msg.CreatedAt = c.updated
+	}
+	msg.AgentID = cmp.Or(msg.AgentID, mainAgentID)
+	c.messages = append(c.messages, msg)
 }
 
 // toolResponseMessage is the persisted form of a client tool response, which
@@ -186,13 +209,15 @@ func (f *Fake) ConversationHistory(ctx context.Context, in assistant.Conversatio
 	r.Data.ID = "fake-history-" + strconv.FormatInt(f.seq.Add(1), 10)
 	r.Data.Type = "conversation-history-response"
 	r.Data.Attributes.Title = c.title
-	r.Data.Attributes.Messages = slices.Clone(c.messages)
+	r.Data.Attributes.OwnerUserUUID = c.owner
+	r.Data.Attributes.SharedExpires = c.sharedUntil
+	r.Data.Attributes.Messages = append(slices.Clone(c.messages), taskHistoryLocked(c, time.Now())...)
 	return &r, nil
 }
 
-// UserConversations lists conversations with at least one message, newest
-// first.
-func (f *Fake) UserConversations(ctx context.Context) (*assistant.UserConversationsResponse, error) {
+// UserConversations lists the user's own conversations with at least one
+// message, newest first, keeping the first in.PageSize when it is set.
+func (f *Fake) UserConversations(ctx context.Context, in assistant.UserConversationsInput) (*assistant.UserConversationsResponse, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -201,18 +226,151 @@ func (f *Fake) UserConversations(ctx context.Context) (*assistant.UserConversati
 	var r assistant.UserConversationsResponse
 	r.Data.Type = "user-conversations-response"
 	for _, c := range f.convs {
-		if len(c.messages) == 0 {
+		if len(c.messages) == 0 || c.owner != demoUserID {
 			continue
 		}
 		r.Data.Attributes.Conversations = append(r.Data.Attributes.Conversations, assistant.ConversationSummary{
-			ID: c.id, ConversationID: c.id, UpdatedAt: c.updated, Title: c.title,
+			ID: c.id, ConversationID: c.id, OwnerUserUUID: c.owner, UpdatedAt: c.updated, Title: c.title, SharedExpires: c.sharedUntil,
 		})
 	}
 	slices.SortFunc(r.Data.Attributes.Conversations, func(a, b assistant.ConversationSummary) int {
 		return cmp.Or(cmp.Compare(b.UpdatedAt, a.UpdatedAt), strings.Compare(b.ID, a.ID))
 	})
+	if convs := r.Data.Attributes.Conversations; in.PageSize > 0 && len(convs) > in.PageSize {
+		r.Data.Attributes.Conversations = convs[:in.PageSize]
+	}
 	return &r, nil
 }
+
+// ownedLocked returns the conversation id names for a change only its owner
+// may make, or the server's error for in. The caller holds f.mu.
+func (f *Fake) ownedLocked(id string, in any) (*conversation, error) {
+	c, ok := f.convs[id]
+	switch {
+	case !ok:
+		return nil, &assistant.APIError{StatusCode: http.StatusNotFound, Title: "Not Found", Input: in}
+	case c.owner != demoUserID:
+		return nil, &assistant.APIError{StatusCode: http.StatusForbidden, Title: "Forbidden", Detail: "Not the conversation owner", Input: in}
+	}
+	return c, nil
+}
+
+// RenameConversation sets a conversation's title.
+func (f *Fake) RenameConversation(ctx context.Context, in assistant.RenameConversationInput) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	c, err := f.ownedLocked(in.ConversationID, in)
+	if err != nil {
+		return err
+	}
+	c.title = in.Title
+	return nil
+}
+
+// defaultShareDays is the server's share lifetime when a request names none.
+const defaultShareDays = 456
+
+// ShareConversation shares a conversation until now plus in.TTLDays, or the
+// server default, or makes it private. Sharing again restarts the lifetime.
+func (f *Fake) ShareConversation(ctx context.Context, in assistant.ShareConversationInput) (*assistant.ConversationSummary, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	c, err := f.ownedLocked(in.ConversationID, in)
+	if err != nil {
+		return nil, err
+	}
+	c.sharedUntil = nil
+	if in.Shared {
+		days := defaultShareDays
+		if in.TTLDays != nil {
+			days = *in.TTLDays
+		}
+		c.sharedUntil = shareExpiry(days)
+	}
+	return &assistant.ConversationSummary{
+		ID: c.id, ConversationID: c.id, OwnerUserUUID: c.owner, UpdatedAt: c.updated, Title: c.title, SharedExpires: c.sharedUntil,
+	}, nil
+}
+
+// shareExpiry is when a share made now for days ends, in Unix milliseconds.
+func shareExpiry(days int) *int64 {
+	until := time.Now().Add(time.Duration(days) * 24 * time.Hour).UnixMilli()
+	return &until
+}
+
+// builtinSharedBy gives the conversation to user, who shares it with the demo
+// user for the server's default lifetime. The history then names user as its
+// owner, so the engine opens it read-only, and the fake refuses its turns
+// and changes as the server does.
+func builtinSharedBy(thread *starlark.Thread, b *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	var user string
+	if err := starlark.UnpackPositionalArgs(b.Name(), args, kwargs, 1, &user); err != nil {
+		return nil, err
+	}
+	if user == "" || user == demoUserID {
+		return nil, fmt.Errorf("%s: user must be someone other than the demo user", b.Name())
+	}
+	r := runOf(thread)
+	if err := r.sideEffectError(b.Name()); err != nil {
+		return nil, err
+	}
+	r.fake.mu.Lock()
+	defer r.fake.mu.Unlock()
+	// A replayed round runs this again; the first run already shared it.
+	if r.conv.owner != user {
+		r.conv.owner, r.conv.sharedUntil = user, shareExpiry(defaultShareDays)
+	}
+	return starlark.None, nil
+}
+
+// Stop only records the request: a script's turn already ends with its request.
+func (f *Fake) Stop(ctx context.Context, conversationID string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	c := f.conversation(conversationID)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	c.stops++
+	if c.failStop {
+		return &assistant.APIError{StatusCode: http.StatusServiceUnavailable, Title: "Service Unavailable"}
+	}
+	return nil
+}
+
+func builtinStops(thread *starlark.Thread, b *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	if err := starlark.UnpackPositionalArgs(b.Name(), args, kwargs, 0); err != nil {
+		return nil, err
+	}
+	r := runOf(thread)
+	r.fake.mu.Lock()
+	defer r.fake.mu.Unlock()
+	return starlark.MakeInt(r.conv.stops), nil
+}
+
+func builtinFailStop(thread *starlark.Thread, b *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	if err := starlark.UnpackPositionalArgs(b.Name(), args, kwargs, 0); err != nil {
+		return nil, err
+	}
+	r := runOf(thread)
+	if err := r.sideEffectError(b.Name()); err != nil {
+		return nil, err
+	}
+	r.fake.mu.Lock()
+	defer r.fake.mu.Unlock()
+	r.conv.failStop = true
+	return starlark.None, nil
+}
+
+// demoUserID is the ID of the demo user, who owns every conversation that
+// shared_by() did not give away.
+const demoUserID = "00000000-0000-4000-8000-00000000d3e0"
 
 // CurrentUser returns a fixed demo identity.
 func (*Fake) CurrentUser(ctx context.Context) (assistant.CurrentUser, error) {
@@ -220,6 +378,7 @@ func (*Fake) CurrentUser(ctx context.Context) (assistant.CurrentUser, error) {
 		return assistant.CurrentUser{}, err
 	}
 	return assistant.CurrentUser{
+		ID:             demoUserID,
 		Name:           "Demo User",
 		Handle:         "demo@example.com",
 		Email:          "demo@example.com",
@@ -234,4 +393,22 @@ func truncateRunes(s string, n int) string {
 		return s
 	}
 	return string([]rune(s)[:n])
+}
+
+// ListSkills returns a fixed catalog
+func (*Fake) ListSkills(ctx context.Context) ([]assistant.Skill, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return []assistant.Skill{
+		{Name: "coding", Source: "assistant", Description: "Write and review code."},
+		{Name: "code-search", Source: "datadog_mcp", Description: "Search code across repositories."},
+		{Name: "skills-library/clear-writing", Source: "skills_library", Description: "Rewrite text so it is short and plain."},
+		{Name: "skills-library/incident-retro", Source: "skills_library", Description: "Draft an incident retrospective from a timeline."},
+		{Name: "skills-library/slo-review", Source: "skills_library", Description: "Review SLO targets and burn rates."},
+		{Name: "skills-library/dashboard-polish", Source: "skills_library", Description: "Tidy dashboard layouts and titles."},
+		{Name: "skills-library/monitor-tuning-for-noisy-high-cardinality-alerts", Source: "skills_library", Description: "Reduce alert noise on high-cardinality monitors."},
+		{Name: "skills-library/onboarding-guide", Source: "skills_library", Description: "Explain a service to a new teammate with kubernetes context."},
+		{Name: "skills-library/log-pipeline-audit", Source: "skills_library", Description: "Find unused or expensive log processors."},
+	}, nil
 }

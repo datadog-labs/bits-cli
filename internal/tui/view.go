@@ -51,21 +51,22 @@ func chatMouseMode() tea.MouseMode {
 // Alt-screen and mouse tracking, which were program options in Bubble Tea v1,
 // are now declared on the returned view.
 func (m *Model) View() tea.View {
-	m.follow.area = image.Rectangle{}
-	m.exitCard.quit, m.exitCard.keep, m.exitCard.dismiss = image.Rectangle{}, image.Rectangle{}, image.Rectangle{}
 	if m.mode == ModeLogin && m.loginModel != nil {
-		return m.loginModel.View()
+		return m.terminalView(m.loginModel.View())
 	}
 	v := tea.View{AltScreen: true, MouseMode: tea.MouseModeCellMotion, BackgroundColor: m.styles.Background}
 	switch m.mode {
 	case ModeTermInit:
 		v.Content = "loading…"
-	case ModeChat, ModePermissions:
+	case ModeChat:
 		if m.frame.tooSmall {
 			v.MouseMode = tea.MouseModeNone
 			message := "Resize terminal to use Bits"
-			if m.quitConfirm.armed {
+			switch {
+			case m.quitConfirm.armed:
 				message = quitConfirmHint
+			case m.commandPrompt != nil:
+				message = "Resize terminal or press esc"
 			}
 			message = ansi.Truncate(message, max(1, m.width), "")
 			v.Content = lipgloss.Place(max(1, m.width), max(1, m.height), lipgloss.Center, lipgloss.Center, message)
@@ -85,22 +86,36 @@ func (m *Model) View() tea.View {
 	case ModeStatus:
 		v.Content = m.status.View()
 	}
-	return v
+	return m.terminalView(v)
 }
 
 // frame is the chat layout built once per update and shared by drawing and hit-testing.
 //
-// Rows stack as transcript, prompt, gap, composer, and footer. A replacing
-// prompt occupies the composer slot and dims the transcript.
+// Rows stack as transcript, queue, prompt, gap, composer, tray, and footer. A
+// replacing prompt occupies the composer slot and dims the transcript.
+// The tray shows while background work runs, in every mode.
 type frame struct {
 	transcript  image.Rectangle
+	queue       image.Rectangle
+	queueView   string
 	prompt      image.Rectangle
 	composerGap image.Rectangle
 	composer    image.Rectangle
+	tray        image.Rectangle
+	trayView    string
 	footer      image.Rectangle
 
 	// promptView is the shown prompt as its one Layout of the update drew it.
 	promptView string
+
+	// popup floats over the rest: the permissions picker, the exit card, or
+	// the completion menu. Only one shows at a time.
+	popup     image.Rectangle
+	popupView string
+
+	// follow is the jump-to-latest control floating over the transcript.
+	follow      image.Rectangle
+	followLabel string
 
 	// replaced means the prompt takes the composer slot and dims chat.
 	replaced bool
@@ -117,68 +132,107 @@ type region uint8
 
 const (
 	regionTranscript region = iota
+	regionPopup
+	regionFollow
 	regionPrompt
+	regionQueue
 	regionComposer
-	regionChrome // the gap and footer around the composer
+	regionChrome // the gap, tray, and footer around the composer
 )
 
-// at reports which region of the frame contains p. The prompt comes first,
-// so it stays on top should it ever float over the rest.
-func (f frame) at(p image.Point) region {
+// at reports which region of the frame contains p, and p relative to that
+// region. Floating surfaces come first, since they cover the rest.
+func (f frame) at(p image.Point) (region, image.Point) {
 	switch {
+	case p.In(f.popup):
+		return regionPopup, p.Sub(f.popup.Min)
+	case p.In(f.follow):
+		return regionFollow, p.Sub(f.follow.Min)
 	case p.In(f.prompt):
-		return regionPrompt
+		return regionPrompt, p.Sub(f.prompt.Min)
+	case p.In(f.queue):
+		return regionQueue, p.Sub(f.queue.Min)
 	case p.In(f.transcript):
-		return regionTranscript
+		return regionTranscript, p.Sub(f.transcript.Min)
 	case p.In(f.composer):
-		return regionComposer
+		return regionComposer, p.Sub(f.composer.Min)
 	default:
-		return regionChrome
+		return regionChrome, p
 	}
 }
 
 // inputTop is the first row of what fills the input slot: the composer, or a
 // prompt replacing it. Popups float just above it.
 func (f frame) inputTop() int {
+	if !f.queue.Empty() {
+		return f.queue.Min.Y
+	}
 	if f.replaced {
 		return f.prompt.Min.Y
 	}
 	return f.composer.Min.Y
 }
 
-// layout stacks the chat bottom-up and lays out the shown prompt.
+// layout sizes the chat's surfaces in order of priority, then stacks them
+// bottom-up. The tray sits below the composer but ranks below the prompt: it
+// keeps one row while a prompt is sized and takes what the prompt leaves.
 func (m *Model) layout() frame {
 	var f frame
+	p, answerable := m.prompt(), true
+	f.replaced = p != nil && p.Placement() == components.ReplacesInput
+	tasks := taskLines(m.state.Tasks)
+	// Every surface leaves the transcript at least a row.
+	const minimumTranscriptRows = 1
+
+	free := m.height - chatFooterHeight - chatComposerGapHeight
+	if !f.replaced {
+		// A docked prompt sizes around a composer that typing cannot grow.
+		m.editor.SetCompact(p != nil)
+		free -= m.editor.Height()
+	}
+	if p != nil {
+		slot := components.Slot{Width: m.width, Height: promptRows(free - min(1, len(tasks))), Waiting: len(m.waitingAsks()), Focused: m.promptHasKeyboard()}
+		if f.promptView, answerable = p.Layout(slot); f.promptView != "" {
+			free -= lipgloss.Height(f.promptView)
+		}
+	}
+	// The tray keeps its summary line while the transcript keeps its row; a
+	// prompt was sized around both.
+	if free > minimumTranscriptRows {
+		f.trayView = m.trayView(tasks, max(1, free-trayTranscriptRows))
+	}
+
 	y := m.height
 	take := func(rows int) image.Rectangle {
 		y -= rows
 		return image.Rect(0, y, m.width, y+rows)
 	}
-
 	f.footer = take(chatFooterHeight)
-	p, answerable := m.prompt(), true
-	f.replaced = p != nil && p.Placement() == components.ReplacesInput
+	if f.trayView != "" {
+		f.tray = take(lipgloss.Height(f.trayView))
+	}
 	if !f.replaced {
 		f.composer = take(m.editor.Height())
 		f.composerGap = take(chatComposerGapHeight)
 	}
-	if p != nil {
-		free := y
-		if f.replaced {
-			free -= chatComposerGapHeight // the gap stays above the prompt
-		}
-		slot := components.Slot{Width: m.width, Height: promptRows(free), Waiting: len(m.waitingAsks())}
-		if f.promptView, answerable = p.Layout(slot); f.promptView != "" {
-			f.prompt = take(lipgloss.Height(f.promptView))
-		}
+	if f.promptView != "" {
+		f.prompt = take(lipgloss.Height(f.promptView))
 	}
 	if f.replaced {
 		f.composerGap = take(chatComposerGapHeight)
 	}
-	f.transcript = image.Rect(0, 0, m.width, max(1, y))
+	// Give the queue only spare rows, always retaining transcript space. Its
+	// own cap and overflow control keep the lower pane bounded.
+	spareRows := max(0, y-minimumTranscriptRows)
+	queueRows := spareRows / 2
+	f.queueView = m.editor.QueueView(queueRows)
+	if f.queueView != "" {
+		f.queue = take(lipgloss.Height(f.queueView))
+	}
+	f.transcript = image.Rect(0, 0, m.width, max(minimumTranscriptRows, y))
 
 	switch {
-	case m.mode != ModeChat && m.mode != ModePermissions:
+	case m.mode != ModeChat:
 	case m.width < minimumChatWidth || m.height < minimumChatHeight:
 		f.tooSmall = true
 	case !answerable:
@@ -188,43 +242,63 @@ func (m *Model) layout() frame {
 	return f
 }
 
-// chatView stacks the frame's surfaces and floats at most one popup — the
-// permissions picker or the completion menu — above the composer. Input is
-// routed to a shown prompt; a docked one leaves the editor visible but inert.
+// chatView stacks the frame's surfaces and floats its popup over them. Input
+// is routed to a shown prompt; a docked one leaves the editor visible but
+// inert.
 func (m *Model) chatView() string {
 	if m.selection.active() {
 		return m.selection.render(m.visibleSelectionFrame(m.selection.scope), m.selectionCellStyle())
 	}
-
 	base := m.followOverlay(m.chatViewBase(m.list.Render()))
-	switch {
-	case m.mode == ModePermissions:
-		// Spans the terminal inside its margin, so it does not track the composer.
-		return m.chatOverlay(base, m.permissionsView(), m.styles.Permissions.HorizontalMargin)
-	case m.focus() == focusExitCard:
-		return m.exitCardOverlay(base)
-	case m.focus() == focusEditor:
-		return m.chatOverlay(base, m.editor.MenuView(), m.editor.ContentOffset())
-	default:
+	if m.frame.popupView == "" {
 		return base
 	}
+	layers := []*lipgloss.Layer{lipgloss.NewLayer(base)}
+	if m.focus() == focusExitCard {
+		// A monochrome terminal cannot show the fade behind the exit card, so
+		// it keeps the chat as drawn.
+		if !m.monochrome {
+			layers[0] = lipgloss.NewLayer(fade(base, m.width, m.height, m.styles.ExitCard.Text, m.styles.Background))
+		}
+	} else {
+		// A popup above the input blanks the whole rows it covers: transcript
+		// cells beside it, such as a notice's marker, would read as stale parts
+		// of the popup.
+		rows := strings.TrimSuffix(strings.Repeat(strings.Repeat(" ", m.list.Width())+"\n", m.frame.popup.Dy()), "\n")
+		layers = append(layers, lipgloss.NewLayer(rows).Y(m.frame.popup.Min.Y).Z(1))
+	}
+	layers = append(layers, lipgloss.NewLayer(m.frame.popupView).X(m.frame.popup.Min.X).Y(m.frame.popup.Min.Y).Z(2))
+	return lipgloss.NewCompositor(layers...).Render()
 }
 
-// chatOverlay floats a popup above the composer without reflowing the
+// layoutPopup places the one surface floating over the chat. Selection, which
+// redraws the screen as cells, shows none.
+func (m *Model) layoutPopup() (string, image.Rectangle) {
+	if m.frame.tooSmall || m.selection.active() {
+		return "", image.Rectangle{}
+	}
+	switch m.focus() {
+	case focusExitCard:
+		return m.layoutExitCard()
+	case focusEditor:
+		return m.aboveInput(m.editor.MenuView(), m.editor.ContentOffset())
+	case focusPrompt, focusPicker, focusStatus, focusLogin:
+	}
+	return "", image.Rectangle{}
+}
+
+// aboveInput floats a popup above the composer without reflowing the
 // transcript, anchored at x and clamped so it never overflows the width.
-func (m *Model) chatOverlay(base, popup string, x int) string {
+func (m *Model) aboveInput(popup string, x int) (string, image.Rectangle) {
 	if popup == "" {
-		return base
+		return "", image.Rectangle{}
 	}
 	popupW, popupH := lipgloss.Size(popup)
 	if width := m.list.Width(); x+popupW > width {
 		x = max(0, width-popupW)
 	}
 	y := max(0, m.frame.inputTop()-popupH)
-	return lipgloss.NewCompositor(
-		lipgloss.NewLayer(base),
-		lipgloss.NewLayer(popup).X(x).Y(y).Z(1),
-	).Render()
+	return popup, image.Rect(x, y, x+popupW, y+popupH)
 }
 
 // chatViewBase composes the chat surface without popups. Selection uses this
@@ -232,6 +306,14 @@ func (m *Model) chatOverlay(base, popup string, x int) string {
 // space as the normal chat view.
 func (m *Model) chatViewBase(transcript string) string {
 	gap := slices.Repeat([]string{""}, m.frame.composerGap.Dy())
+	queue := []string{}
+	if m.frame.queueView != "" {
+		queue = append(queue, m.frame.queueView)
+	}
+	tray := []string{}
+	if m.frame.trayView != "" {
+		tray = append(tray, m.frame.trayView)
+	}
 	if m.frame.replaced {
 		// The footer row stays so the prompt sits where the composer did.
 		transcript = lipgloss.NewStyle().Faint(true).Render(transcript)
@@ -239,15 +321,28 @@ func (m *Model) chatViewBase(transcript string) string {
 		if m.quitConfirm.armed {
 			footer = m.chatFooter()
 		}
-		return strings.Join(slices.Concat([]string{transcript}, gap, []string{m.frame.promptView, footer}), "\n")
+		return strings.Join(slices.Concat([]string{transcript}, queue, gap, []string{m.frame.promptView}, tray, []string{footer}), "\n")
 	}
-	sections := []string{transcript}
+	sections := append([]string{transcript}, queue...)
 	if m.frame.promptView != "" {
 		sections = append(sections, m.frame.promptView)
 	}
 	sections = append(sections, gap...)
-	sections = append(sections, m.editor.View(), m.chatFooter())
+	sections = append(sections, m.editor.View())
+	sections = append(sections, tray...)
+	sections = append(sections, m.chatFooter())
 	return strings.Join(sections, "\n")
+}
+
+// trayView renders the tray in at most rows rows, aligned with the footer.
+func (m *Model) trayView(lines []trayLine, rows int) string {
+	width, indent := m.lowerPaneText()
+	view := m.tray.view(lines, max(1, width-indent), rows, m.styles)
+	if view == "" {
+		return ""
+	}
+	pad := strings.Repeat(" ", indent)
+	return pad + strings.ReplaceAll(view, "\n", "\n"+pad)
 }
 
 // visibleSelectionFrame returns the current terminal-sized chat surface in the
@@ -318,22 +413,32 @@ func (m *Model) promptPlaceholder() string {
 	if m.op.kind == opFork {
 		return "Forking…"
 	}
+	if m.op.kind == opRename {
+		return "Renaming…"
+	}
+	if m.op.kind == opShare {
+		return "Sharing…"
+	}
 	switch m.chatPhase {
 	case chat.PhaseLoading:
 		return "Loading…"
-	case chat.PhaseWaiting, chat.PhaseStreaming:
-		return "Working on it…"
 	default:
 		return "Ask Bits…"
 	}
 }
 
+// lowerPaneText is the width of the rows under the composer and the indent
+// that aligns their text with typed input.
+func (m *Model) lowerPaneText() (width, indent int) {
+	width = max(1, m.list.Width())
+	return width, min(m.editor.ContentOffset(), max(0, width-1))
+}
+
 // chatFooter renders low-attention workspace and context usage metadata below
 // the editor.
 func (m *Model) chatFooter() string {
-	width := max(1, m.list.Width())
-	indent := min(m.editor.ContentOffset(), max(0, width-1))
-	text := chatFooterText(m.workspaceDisplayPath, m.state.Usage, max(1, width-indent))
+	width, indent := m.lowerPaneText()
+	text := chatFooterText(m.workspaceDisplayPath, m.turbo(), m.backgroundCommands.label(), m.state.Usage, max(1, width-indent))
 	if m.quitConfirm.armed {
 		text = ansi.Truncate(quitConfirmHint, max(1, width-indent), "…")
 	}
@@ -344,12 +449,19 @@ func (m *Model) chatFooter() string {
 	return strings.Repeat(" ", indent) + m.styles.Text.Secondary.Render(text)
 }
 
-func chatFooterText(path string, usage *assistant.Usage, width int) string {
+func chatFooterText(path string, turbo bool, commands string, usage *assistant.Usage, width int) string {
 	path = escape.SingleLine(path)
-	used := ""
-	if usage != nil {
-		used = compactTokenCount(usage.TokensUsed) + " used"
+	var details []string
+	if turbo {
+		details = append(details, "Turbo")
 	}
+	if commands != "" {
+		details = append(details, commands)
+	}
+	if usage != nil {
+		details = append(details, compactTokenCount(usage.TokensUsed)+" used")
+	}
+	used := strings.Join(details, " · ")
 
 	switch {
 	case path == "":

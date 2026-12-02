@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"uuid"
 
 	"github.com/datadog-labs/bits-cli/internal/auth"
 )
@@ -30,14 +31,9 @@ import (
 func requireE2E(t *testing.T) *Client {
 	t.Helper()
 	if os.Getenv("BITS_OAUTH_E2E") != "" {
-		store := auth.DefaultStore()
-		session, err := store.Load()
+		source, err := auth.NewSource(context.Background(), auth.DefaultStore(), nil)
 		if err != nil {
-			t.Fatalf("load OAuth session: %v (run bits login first)", err)
-		}
-		source, err := auth.NewSource(session, store, nil)
-		if err != nil {
-			t.Fatalf("OAuth token source: %v", err)
+			t.Fatalf("OAuth token source: %v (run bits login first)", err)
 		}
 		client, err := NewOAuthClient(source.Site(), source)
 		if err != nil {
@@ -78,6 +74,9 @@ func TestE2E_CurrentUser(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CurrentUser: %v", err)
 	}
+	if strings.TrimSpace(user.ID) == "" {
+		t.Fatal("CurrentUser returned no user ID")
+	}
 	if strings.TrimSpace(user.Name) == "" && strings.TrimSpace(user.Handle) == "" && strings.TrimSpace(user.Email) == "" {
 		t.Fatal("CurrentUser returned no user display field")
 	}
@@ -115,7 +114,8 @@ func TestE2E_SearchEntitiesReturnsMultipleTypes(t *testing.T) {
 		t.Fatalf("entity search returned %d distinct types: %#v", len(types), response.Entities)
 	}
 	conversationID, err := c.Send(ctx, "Name the two attached Datadog entities.", SendOptions{
-		Context: &AssistantContext{Entities: attached},
+		ConversationID: uuid.NewV4().String(),
+		Context:        &AssistantContext{Entities: attached},
 	}, nil)
 	if err != nil {
 		t.Fatalf("attach two entity types: %v", err)
@@ -135,7 +135,7 @@ func TestE2E_ConversationLifecycle(t *testing.T) {
 
 	// Structural: send a message and collect assistant text.
 	var text strings.Builder
-	convID, err := c.Send(ctx, "Reply with a short one-sentence greeting.", SendOptions{}, func(ar AssistantResponse) error {
+	convID, err := c.Send(ctx, "Reply with a short one-sentence greeting.", SendOptions{ConversationID: uuid.NewV4().String()}, func(ar AssistantResponse) error {
 		if ct := ar.Data.Attributes.StructuredMessage.Content; ct.Kind() == KindText {
 			text.WriteString(ct.TextBody())
 		}
@@ -163,8 +163,12 @@ func TestE2E_ConversationLifecycle(t *testing.T) {
 	if len(hist.Data.Attributes.Messages) == 0 {
 		t.Fatal("conversation history has no messages")
 	}
-	if hist.Data.Attributes.OwnerUserUUID == "" {
-		t.Error("expected owner_user_uuid to be populated in history")
+	user, err := c.CurrentUser(ctx)
+	if err != nil {
+		t.Fatalf("CurrentUser: %v", err)
+	}
+	if owner := hist.Data.Attributes.OwnerUserUUID; owner == "" || owner != user.ID {
+		t.Errorf("owner_user_uuid = %q, want the current user %q", owner, user.ID)
 	}
 
 	// Deterministic: rename and read the title back.
@@ -181,7 +185,7 @@ func TestE2E_ConversationLifecycle(t *testing.T) {
 	}
 
 	// Deterministic: the conversation appears in the user's list.
-	convs, err := c.UserConversations(ctx)
+	convs, err := c.UserConversations(ctx, UserConversationsInput{})
 	if err != nil {
 		t.Fatalf("UserConversations: %v", err)
 	}
@@ -234,7 +238,7 @@ func TestE2E_ResumeConversationLifecycle(t *testing.T) {
 	nonce := time.Now().UnixNano()
 	first := fmt.Sprintf("bits-resume-e2e-first-%d", nonce)
 	second := fmt.Sprintf("bits-resume-e2e-second-%d", nonce)
-	convID, err := c.Send(ctx, first, SendOptions{}, nil)
+	convID, err := c.Send(ctx, first, SendOptions{ConversationID: uuid.NewV4().String()}, nil)
 	if err != nil {
 		t.Fatalf("initial Send: %v", err)
 	}
@@ -245,7 +249,7 @@ func TestE2E_ResumeConversationLifecycle(t *testing.T) {
 		_ = c.DeleteConversation(context.Background(), DeleteConversationInput{ConversationID: convID})
 	}()
 
-	listed, err := c.UserConversations(ctx)
+	listed, err := c.UserConversations(ctx, UserConversationsInput{})
 	if err != nil {
 		t.Fatalf("UserConversations: %v", err)
 	}
@@ -350,7 +354,7 @@ func TestE2E_ClientToolOutOfBandContent(t *testing.T) {
 		toolCallID string
 		toolInput  string
 	)
-	convID, err := c.Send(ctx, prompt, SendOptions{ClientTools: []ClientTool{tool}}, func(ar AssistantResponse) error {
+	convID, err := c.Send(ctx, prompt, SendOptions{ConversationID: uuid.NewV4().String(), ClientTools: []ClientTool{tool}}, func(ar AssistantResponse) error {
 		ct := ar.Data.Attributes.StructuredMessage.Content
 		// A client-side tool invocation surfaces as ContentClientToolCall; the
 		// stream pauses until we answer it. This is the same discriminator the

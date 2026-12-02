@@ -161,25 +161,24 @@ func (t *Transcript) fold(msg assistant.Message) (Block, bool) {
 		return t.appendReasoning(msg)
 	case assistant.KindToolCall, assistant.KindToolResult:
 		return t.upsertTool(msg)
-	case assistant.KindWidget:
-		return t.appendPassthrough(msg, kind, func(b *Block) { b.Widget = msg.Content.Widget })
 	case assistant.KindDashboard:
 		return t.appendPassthrough(msg, kind, func(b *Block) { b.Dashboard = msg.Content.Dashboard })
+	case assistant.KindWidget:
+		return t.appendPassthrough(msg, kind, func(b *Block) { b.Widget = msg.Content.Widget })
+	case assistant.KindApp:
+		return t.appendPassthrough(msg, kind, func(b *Block) { b.App = msg.Content.App })
 	case assistant.KindProgress:
 		return t.appendPassthrough(msg, kind, func(b *Block) { b.Progress = msg.Content.Progress })
-	case assistant.KindTurnMarker, assistant.KindStop, assistant.KindInternal:
-		// Known history-only control metadata is not conversation content. Keep it
-		// out of both startup restore and /resume transcripts.
-		return Block{}, false
-	case assistant.KindUnknown:
-		if strings.TrimSpace(msg.Content.Type) == "" {
-			// History envelopes can contain metadata-only records with no content
-			// discriminator. They are not user-visible conversation content.
+	case assistant.KindMemory:
+		if msg.Content.Memory == nil || len(msg.Content.Memory.Memories) == 0 {
 			return Block{}, false
 		}
-		// Future content remains visible as a safe fallback label. Its provider
-		// payload is deliberately not rendered.
-		return t.appendPassthrough(msg, kind, func(*Block) {})
+		return t.appendPassthrough(msg, kind, func(b *Block) { b.Memory = msg.Content.Memory })
+	case assistant.KindTurnMarker, assistant.KindStop, assistant.KindInternal, assistant.KindUnknown:
+		// Control metadata, metadata-only history records, and content types
+		// this client does not know are not conversation content it can show. A
+		// bare label for a future type would only be noise until it is supported.
+		return Block{}, false
 	}
 	return Block{}, false
 }
@@ -297,11 +296,9 @@ func (t *Transcript) upsertTool(msg assistant.Message) (Block, bool) {
 
 	id := BlockIDOf(msg)
 	tc := ToolBlockOf(msg.Content.Tool)
-	// A client_tool_call is client-side regardless of the wire is_client_side
-	// field, which only tool_call_started populates. Deriving here also covers
-	// replayed history (restore), which never passes through the engine fold.
-	if msg.Content.Type == assistant.ContentClientToolCall {
-		tc.IsClientSide = true
+	clientSide, sided := toolSide(msg)
+	if sided {
+		tc.IsClientSide = clientSide
 	}
 	if i, ok := t.index[id]; ok {
 		// Merge into a copy of the current aggregate, then swap the pointer, so
@@ -337,7 +334,9 @@ func (t *Transcript) upsertTool(msg assistant.Message) (Block, bool) {
 				merged.Status = tc.Status
 			}
 		}
-		merged.IsClientSide = merged.IsClientSide || tc.IsClientSide
+		if sided {
+			merged.IsClientSide = clientSide
+		}
 		if msg.Content.Type == assistant.ContentToolCallStarted {
 			// A repeated started event resets no already-received input; it only
 			// refreshes the identifying metadata.
@@ -396,8 +395,30 @@ func hasFinalToolInput(msg assistant.Message) bool {
 	switch msg.Content.Type {
 	case assistant.ContentToolCall, assistant.ContentClientToolCall:
 		return true
+	case assistant.ContentToolResponse, assistant.ContentClientToolResponse:
+		// A result repeats its call's input, if any.
+		return msg.Content.Tool.Metadata.Input != ""
 	default:
 		return false
+	}
+}
+
+// toolSide reports whether msg says its call runs on the client, if it says.
+// The latest call or result decides, since an approval_request gate shares its
+// server call's id: the gate's messages are client-side, then the server's
+// result makes the block the server call again. Only tool_call_started carries
+// the wire is_client_side field; the other types imply it, which also covers
+// replayed history, which never passes through the engine fold.
+func toolSide(msg assistant.Message) (clientSide, ok bool) {
+	switch msg.Content.Type {
+	case assistant.ContentToolCall, assistant.ContentToolResponse:
+		return false, true
+	case assistant.ContentClientToolCall, assistant.ContentClientToolResponse:
+		return true, true
+	case assistant.ContentToolCallStarted:
+		return msg.Content.Tool.IsClientSide, msg.Content.Tool.HasClientSide
+	default:
+		return false, false
 	}
 }
 

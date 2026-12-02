@@ -10,6 +10,8 @@ import (
 
 	"github.com/datadog-labs/bits-cli/internal/agent"
 	"github.com/datadog-labs/bits-cli/internal/assistant"
+	"github.com/datadog-labs/bits-cli/internal/browser"
+	"github.com/datadog-labs/bits-cli/internal/tools/spec"
 )
 
 func TestLocalNoticesStayBetweenAgentBlocks(t *testing.T) {
@@ -42,9 +44,9 @@ func TestLocalNoticesStayBetweenAgentBlocks(t *testing.T) {
 	}
 }
 
-// A task's blocks show right after the call that started it, whatever came
-// next; a task whose call is not shown goes last.
-func TestTasksFollowTheCallThatStartedThem(t *testing.T) {
+// A task's blocks show after the conversation block each follows; one whose
+// conversation block is not shown goes last.
+func TestTaskBlocksFollowTheirConversationBlocks(t *testing.T) {
 	l := NewList()
 	l.SetWidth(60)
 	l.SetHeight(20)
@@ -58,13 +60,18 @@ func TestTasksFollowTheCallThatStartedThem(t *testing.T) {
 			Kind: assistant.KindProgress, Complete: true, Progress: &assistant.ProgressPayload{Content: content},
 		}
 	}
+	meanwhile := textBlock("b", "MEANWHILE")
+	gone := agent.BlockID{Scope: agent.ScopeMessage, Key: "gone"}
 	l.SetTranscript(
-		[]agent.Block{textBlock("a", "LAUNCHING"), start, textBlock("b", "MEANWHILE")},
-		[]agent.Task{{CallID: "gone", Blocks: []agent.Block{update("u2", "ORPHAN")}}, {CallID: "call-1", Blocks: []agent.Block{update("u1", "GATHERING")}}},
+		[]agent.Block{textBlock("a", "LAUNCHING"), start, meanwhile, textBlock("c", "LATER")},
+		[]agent.Task{
+			{Blocks: []agent.Block{update("u3", "ORPHAN")}, Places: []agent.Place{{After: gone, Arrival: 3}}},
+			{Blocks: []agent.Block{update("u1", "GATHERING"), update("u2", "FOUND")}, Places: []agent.Place{{After: start.ID, Arrival: 1}, {After: meanwhile.ID, Arrival: 2}}},
+		},
 		nil,
 	)
 	doc := ansi.Strip(l.Document())
-	order := []string{"LAUNCHING", "GATHERING", "MEANWHILE", "ORPHAN"}
+	order := []string{"LAUNCHING", "GATHERING", "MEANWHILE", "FOUND", "LATER", "ORPHAN"}
 	for i := 1; i < len(order); i++ {
 		if !strings.Contains(doc, order[i-1]) || strings.Index(doc, order[i]) <= strings.Index(doc, order[i-1]) {
 			t.Fatalf("blocks are not in order %q:\n%s", order, doc)
@@ -72,7 +79,8 @@ func TestTasksFollowTheCallThatStartedThem(t *testing.T) {
 	}
 }
 
-// A link in a task update's markdown is a link, like one in assistant text.
+// A link in a task update's markdown is a link, like one in assistant text,
+// and an app route follows the web origin, even in blocks a render settled.
 func TestTaskUpdateLinksAreLinks(t *testing.T) {
 	l := NewList()
 	l.SetWidth(60)
@@ -80,20 +88,28 @@ func TestTaskUpdateLinksAreLinks(t *testing.T) {
 	update := agent.Block{
 		ID: agent.BlockID{Scope: agent.ScopeMessage, Key: "u1", Kind: assistant.KindProgress}, Role: assistant.RoleAssistant,
 		Kind: assistant.KindProgress, Complete: true,
-		Progress: &assistant.ProgressPayload{Content: "I'm launching an **[investigation](https://app.datadoghq.com/inv/1)**"},
+		Progress: &assistant.ProgressPayload{Content: "I'm launching an **[investigation](/inv/1?tab=a#b)**\n\nStep one.\n\nStep two.\n\nStep three."},
 	}
 	l.SetTranscript([]agent.Block{update}, nil, nil)
-	for y := range 10 {
-		for x := range 60 {
-			if hit, ok := l.LinkAt(x, y); ok {
-				if hit.URL != "https://app.datadoghq.com/inv/1" || hit.BlockID != update.ID {
-					t.Fatalf("link = %+v", hit)
+	for _, tc := range []struct{ origin, want string }{
+		{"", "/inv/1?tab=a#b"},
+		{"https://acme.datadoghq.eu", "https://acme.datadoghq.eu/inv/1?tab=a#b"},
+	} {
+		l.SetLinks(browser.Links{Origin: tc.origin})
+		var hit LinkHit
+	scan:
+		for y := range 10 {
+			for x := range 60 {
+				if h, ok := l.LinkAt(x, y); ok {
+					hit = h
+					break scan
 				}
-				return
 			}
 		}
+		if hit.URL != tc.want || hit.BlockID != update.ID {
+			t.Fatalf("origin %q: link = %+v, want %q in:\n%s", tc.origin, hit, tc.want, ansi.Strip(l.Document()))
+		}
 	}
-	t.Fatalf("no link in the update:\n%s", ansi.Strip(l.Document()))
 }
 
 func TestNoticeRowsUseEditorBackground(t *testing.T) {
@@ -165,5 +181,38 @@ func TestForkMarkerWithMissingAnchorIsOmitted(t *testing.T) {
 	doc := l.Document()
 	if strings.Contains(doc, "Forked conversation") || !strings.Contains(doc, "CURRENT") {
 		t.Fatalf("invented marker: %s", doc)
+	}
+}
+
+// A notice after hidden suggestions stays where they were: before a later
+// message, and a fork marker is not dropped as orphaned.
+func TestNoticesAfterUnlistedBlocksKeepTheirPlace(t *testing.T) {
+	text := func(key, content string) agent.Block {
+		return agent.Block{ID: agent.BlockID{Scope: agent.ScopeMessage, Key: key, Kind: assistant.KindText}, Kind: assistant.KindText, Markdown: &assistant.MarkdownPayload{Content: content}}
+	}
+	suggest := agent.Block{ID: agent.BlockID{Scope: agent.ScopeTool, Key: "suggest"}, Kind: assistant.KindToolCall, Tool: &agent.ToolBlock{Name: spec.ServerSuggestFollowUps.Name, Input: `{"prompts":["A"]}`, Status: agent.ToolSuccess}}
+	blocks := []agent.Block{text("answer", "First answer."), suggest, text("later", "Later answer.")}
+	notices := []NoticeItem{
+		{ID: 1, After: suggest.ID, Notice: Notice{Level: NoticeInfo, Text: "Renamed."}},
+		{ID: 2, After: suggest.ID, Notice: Notice{Level: NoticeFork, Text: "Forked conversation"}},
+	}
+
+	list := NewList()
+	list.SetStyles(DefaultStyles(true))
+	list.SetWidth(100)
+	list.SetHeight(30)
+	list.SetTranscript(blocks, nil, notices)
+	plain := ansi.Strip(list.Render())
+	order := []string{"First answer.", "Renamed.", "Forked conversation", "Later answer."}
+	at := -1
+	for _, want := range order {
+		i := strings.Index(plain, want)
+		if i <= at {
+			t.Fatalf("%q is missing or out of order %q:\n%s", want, order, plain)
+		}
+		at = i
+	}
+	if notices[0].After != suggest.ID {
+		t.Fatal("unlisting changed the caller's notices")
 	}
 }

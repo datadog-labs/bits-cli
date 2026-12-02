@@ -23,10 +23,6 @@ const (
 	EnvStagingClientID = "BITS_STAGING_CLIENT_ID"
 )
 
-// protectedSuffixes are the built-in production domain families. A configured
-// staging environment must not overlap any of them in either direction.
-var protectedSuffixes = []string{"datadoghq.com", "datadoghq.eu", "ddog-gov.com"}
-
 // StagingConfig is an immutable trust snapshot of one configured staging
 // environment: the exact hosts it may use and nothing else. It is captured once
 // at an API boundary and never re-read mid-flow, so a later environment change
@@ -169,10 +165,10 @@ func validHostnameLabels(host string) error {
 	return nil
 }
 
-// protectedOverlap reports the built-in production suffix overlapping host in
-// either direction.
+// protectedOverlap reports the production domain overlapping host in either
+// direction, which a configured staging environment must not do.
 func protectedOverlap(host string) (string, bool) {
-	for _, suffix := range protectedSuffixes {
+	for _, suffix := range productionDomains {
 		if host == suffix || strings.HasSuffix(host, "."+suffix) || strings.HasSuffix(suffix, "."+host) {
 			return suffix, true
 		}

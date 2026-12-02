@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -32,10 +33,12 @@ const (
 // into the conversation after the turn ended. It belongs to no run: the client
 // observes it but can neither steer nor cancel it.
 type Task struct {
-	ID     string
-	Name   string
-	CallID string // the startBackgroundTask call that started it, if known
-	Status TaskStatus
+	ID      string
+	Name    string
+	AgentID string // the server agent running it, such as "investigation"
+	// StartedAt is when its start call succeeded, zero if unknown.
+	StartedAt time.Time
+	Status    TaskStatus
 	// Err is why the last observation failed: the engine retries while the
 	// task is running, and gives up once it failed.
 	Err error
@@ -43,6 +46,19 @@ type Task struct {
 	// outcome if any. They are folded apart from the conversation, whose turns
 	// own their range of blocks, and a reconnection replaces them whole.
 	Blocks []Block
+	// Places holds, for each of Blocks, where it shows in the conversation.
+	Places []Place
+}
+
+// Place is where a task block shows among the conversation's: after the
+// conversation block it follows, the newest one when it arrived or the one
+// before it in history, and in arrival order among the task blocks there.
+// Live messages carry no time, so arrival is the server's order.
+type Place struct {
+	After BlockID
+	// Arrival numbers the block among all the conversation's task blocks,
+	// from 1.
+	Arrival int
 }
 
 // task is the actor's state for one background task.
@@ -61,17 +77,42 @@ func taskOf(b Block) (*task, bool) {
 	if b.ID.Scope == ScopeCopied || b.Tool == nil || b.Tool.IsClientSide || b.Tool.Name != spec.StartBackgroundTask || b.Tool.Status != ToolSuccess {
 		return nil, false
 	}
-	var output struct {
-		TaskID string `json:"task_id"`
-	}
+	var output spec.StartBackgroundTaskOutput
 	if json.Unmarshal([]byte(b.Tool.Output), &output) != nil || output.TaskID == "" {
 		return nil, false
 	}
 	var input spec.StartBackgroundTaskInput
 	_ = json.Unmarshal([]byte(b.Tool.Input), &input)
 	t := newTask(output.TaskID)
-	t.Name, t.CallID = input.Task.TaskName, b.ToolCallID()
+	t.Name, t.AgentID = input.Task.TaskName, input.Task.AgentID
+	if b.CreatedAt > 0 {
+		t.StartedAt = time.UnixMilli(b.CreatedAt)
+	}
 	return t, true
+}
+
+// place puts the blocks of t that have no place yet after the conversation
+// block last, each arriving after every block the tasks placed before. Places
+// are never removed, so their count numbers the next arrival. A replay keeps
+// the places of the blocks it replaces, since it replays them in the same
+// order.
+func (t *task) place(last BlockID, tasks []*task) {
+	arrived := 0
+	for _, other := range tasks {
+		arrived += len(other.Places)
+	}
+	for i := range len(t.transcript.Blocks()) - len(t.Places) {
+		t.Places = append(t.Places, Place{After: last, Arrival: arrived + i + 1})
+	}
+}
+
+// lastBlockID is the ID of the newest block in tr, zero if it has none.
+func lastBlockID(tr *Transcript) BlockID {
+	blocks := tr.Blocks()
+	if len(blocks) == 0 {
+		return BlockID{}
+	}
+	return blocks[len(blocks)-1].ID
 }
 
 // taskIDOf returns the task a wire message belongs to, if any.
@@ -109,18 +150,22 @@ func startedTasks(tasks []*task, blocks []Block) []*task {
 }
 
 // historyTasks folds a conversation's messages: each task's messages into the
-// task, the rest into the returned transcript. A task whose final update is
-// persisted is done; one whose start call is missing is kept, unnamed.
+// task, after the conversation block before them, the rest into the returned
+// transcript. A task whose final update is persisted is done; one whose start
+// call is missing is kept, unnamed.
 func historyTasks(messages []assistant.Message) (*Transcript, []*task) {
 	transcript := NewTranscript()
-	for _, msg := range messages {
+	after := make([]BlockID, len(messages))
+	for i, msg := range messages {
 		if taskIDOf(msg) == "" {
 			transcript.AppendMessage(msg)
+		} else {
+			after[i] = lastBlockID(transcript)
 		}
 	}
 	transcript.FinalizeAll()
 	tasks := startedTasks(nil, transcript.Blocks())
-	for _, msg := range messages {
+	for i, msg := range messages {
 		id := taskIDOf(msg)
 		if id == "" {
 			continue
@@ -131,6 +176,7 @@ func historyTasks(messages []assistant.Message) (*Transcript, []*task) {
 			tasks = append(tasks, t)
 		}
 		t.transcript.AppendMessage(msg)
+		t.place(after[i], tasks)
 		if isFinalUpdate(msg) {
 			t.Status = TaskDone
 		}
@@ -147,6 +193,7 @@ func (e *Engine) taskViews() []Task {
 	for _, t := range e.tasks {
 		view := t.Task
 		view.Blocks = slices.Clone(t.transcript.Blocks())
+		view.Places = slices.Clone(t.Places)
 		tasks = append(tasks, view)
 	}
 	return tasks
@@ -185,6 +232,13 @@ func (e *Engine) addTasks(tasks []*task) {
 func (e *Engine) discoverTasks() {
 	n := len(e.tasks)
 	if tasks := startedTasks(e.tasks, e.transcript.Blocks()); len(tasks) > n {
+		for _, t := range tasks[n:] {
+			// A live message carries no time, so a task started when its call
+			// is seen to succeed.
+			if t.StartedAt.IsZero() {
+				t.StartedAt = time.Now()
+			}
+		}
 		e.tasks = tasks[:n:n]
 		e.addTasks(tasks[n:])
 	}
@@ -281,36 +335,49 @@ func (e *Engine) observe(ctx context.Context, backend TaskBackend, conversation 
 }
 
 // updateTask applies change to t on the actor and publishes the state if t
-// changed and still belongs to the conversation.
+// changed and still belongs to the conversation. New blocks follow the newest
+// conversation block, even mid-turn: the server appended them there.
 func (e *Engine) updateTask(t *task, change func() bool) {
 	e.do(func() {
 		if change() && slices.Contains(e.tasks, t) {
+			t.place(lastBlockID(e.transcript), e.tasks)
 			e.publish()
 		}
 	})
 }
 
-// BlocksWithTasks shows each background task's blocks right after the call that
-// started it, so a task reads the same live and restored however the
-// conversation went on. A task whose call is not shown goes last.
+// BlocksWithTasks merges the conversation's blocks with its tasks' in the
+// order the server appended them: each task block right after the
+// conversation block it follows, in arrival order among the task blocks
+// there. One whose conversation block is not shown goes last.
 func BlocksWithTasks(blocks []Block, tasks []Task) []Block {
 	if len(tasks) == 0 {
 		return blocks
 	}
-	out := make([]Block, 0, len(blocks))
-	placed := make([]bool, len(tasks))
-	for _, b := range blocks {
-		out = append(out, b)
-		for i, task := range tasks {
-			if task.CallID != "" && task.CallID == b.ToolCallID() {
-				out = append(out, task.Blocks...)
-				placed[i] = true
-			}
+	type placed struct {
+		block Block
+		Place
+	}
+	var arrived []placed
+	for _, task := range tasks {
+		for i, b := range task.Blocks {
+			arrived = append(arrived, placed{b, task.Places[i]})
 		}
 	}
-	for i, task := range tasks {
-		if !placed[i] {
-			out = append(out, task.Blocks...)
+	slices.SortFunc(arrived, func(a, b placed) int { return cmp.Compare(a.Arrival, b.Arrival) })
+	following := make(map[BlockID][]Block)
+	for _, p := range arrived {
+		following[p.After] = append(following[p.After], p.block)
+	}
+	out := make([]Block, 0, len(blocks)+len(arrived))
+	for _, b := range blocks {
+		out = append(out, b)
+		out = append(out, following[b.ID]...)
+		delete(following, b.ID)
+	}
+	for _, p := range arrived {
+		if _, unshown := following[p.After]; unshown {
+			out = append(out, p.block)
 		}
 	}
 	return out

@@ -18,17 +18,24 @@ import (
 
 	"github.com/datadog-labs/bits-cli/internal/agent/env"
 	"github.com/datadog-labs/bits-cli/internal/assistant"
+	"github.com/datadog-labs/bits-cli/internal/tools/spec"
 )
 
 var (
 	ErrMaxTurns               = errors.New("exceeded max turns")
 	ErrHistoryUnsupported     = errors.New("backend does not support loading conversation history")
 	ErrCurrentUserUnsupported = errors.New("backend does not support loading the current user")
+	ErrSkillsUnsupported      = errors.New("backend does not support listing skills")
 	ErrOperationActive        = errors.New("another conversation operation is active")
 	ErrNoPendingTools         = errors.New("no resumable client tools")
+	ErrReadOnlyConversation   = errors.New("conversation belongs to someone else")
 	ErrClosed                 = errors.New("engine is closed")
 	ErrStale                  = errors.New("no running turn has this call pending")
 )
+
+type turnStopper interface {
+	Stop(ctx context.Context, conversationID string) error
+}
 
 // Backend is the minimal transport the engine drives. *assistant.Client
 // satisfies it; tests can substitute a fake.
@@ -52,6 +59,10 @@ type CurrentUserBackend interface {
 	CurrentUser(context.Context) (assistant.CurrentUser, error)
 }
 
+type SkillsBackend interface {
+	ListSkills(context.Context) ([]assistant.Skill, error)
+}
+
 // EventKind discriminates the events the engine streams for an operation.
 // Every claimed operation ends with exactly one terminal event, EventDone,
 // EventError or EventCanceled, and emits nothing after it.
@@ -60,7 +71,7 @@ type EventKind int
 const (
 	EventState        EventKind = iota // the conversation's state; read State
 	EventUsage                         // token usage update; read Usage
-	EventConversation                  // server-assigned/confirmed conversation id
+	EventConversation                  // the conversation's id, minted or confirmed
 	EventDone                          // the operation completed (a turn: with no pending tool calls)
 	EventError                         // the operation failed; read Err
 	EventCanceled                      // the operation's context ended; Err is its error
@@ -82,12 +93,26 @@ type State struct {
 	// ConversationID is the conversation the engine is bound to: set from
 	// Config, then by the backend as turns run. Empty means a new one.
 	ConversationID string
-	Fork           ForkBoundary
-	Blocks         []Block
-	Usage          *assistant.Usage // nil until a turn reports it
+	// Title is the conversation's saved title, once known: loaded with its
+	// history, set by a rename, or streamed when the server generates one.
+	Title string
+	// SharedUntil is when the organization stops seeing the conversation, or
+	// nil while it is private. A past time means the share expired.
+	SharedUntil *time.Time
+	// ReadOnly means the conversation belongs to someone else, who shared
+	// it: it takes no turns, though forking makes a copy that does.
+	ReadOnly bool
+	Fork     ForkBoundary
+	Blocks   []Block
+	Usage    *assistant.Usage // nil until a turn reports it
 	// Tasks are the background tasks the conversation started, in start
 	// order. Their blocks are apart from Blocks.
 	Tasks []Task
+	// Queued are the prompts waiting to be sent, in submission order.
+	Queued []QueuedPrompt
+	// InferenceMode is the mode later turns request. Empty means the server's
+	// default.
+	InferenceMode string
 }
 
 // HasStreamingContent reports whether an assistant text or reasoning block is
@@ -273,12 +298,26 @@ type Engine struct {
 	// delivery is the context the current conversation is known to carry.
 	delivery contextDelivery
 	gate     permissionGate
-	busy     bool   // an operation holds the engine
-	turn     *turn  // the turn whose exchange is running, if any
-	lastRun  RunID  // the most recently claimed run
-	version  uint64 // the last published state version
-	subs     map[*outbox]struct{}
-	usage    *assistant.Usage // the conversation's latest, if a turn reported it
+	busy     bool  // an operation holds the engine
+	turn     *turn // the turn whose exchange is running, if any
+	lastRun  RunID // the most recently claimed run
+	turnRun  RunID // the claimed run if it is a turn, which sends the queue
+	sent     struct {
+		run          RunID
+		conversation string
+	}
+	stopping map[string]int // pending stops by conversation
+	wakeup   chan struct{}
+	// queue holds the conversation's prompts waiting for a turn to send
+	// them: the running turn once it completes, or else SendQueued.
+	queue       []QueuedPrompt
+	lastQueued  QueueID
+	version     uint64 // the last published state version
+	subs        map[*outbox]struct{}
+	usage       *assistant.Usage // the conversation's latest, if a turn reported it
+	title       string
+	sharedUntil *time.Time
+	readOnly    bool
 	// tasks are the conversation's background tasks. Their observers are
 	// workers too, stopped when the conversation changes.
 	tasks []*task
@@ -294,6 +333,11 @@ type Engine struct {
 	instructions *env.Instructions
 	clientSkills *env.Skills
 	userContext  func(context.Context) string
+}
+
+// StatusBackend is a backend that reports how it was constructed.
+type StatusBackend interface {
+	BackendStatus() assistant.BackendStatus
 }
 
 // RuntimeStatus is the non-secret request and backend state needed by local
@@ -345,7 +389,7 @@ func New(b Backend, config Config) *Engine {
 		InferenceMode:             config.InferenceMode,
 		Profile:                   config.Profile,
 		Referrer:                  config.Referrer,
-		SkillOverrides:            mergeSkillOverrides(config.SkillOverrides),
+		SkillOverrides:            mergeSkillOverrides(defaultSkillOverrides, config.SkillOverrides),
 		ExperimentalToolOverrides: config.ExperimentalToolOverrides,
 		EnableDebugMode:           config.EnableDebugMode,
 		DebugTag:                  config.DebugTag,
@@ -356,9 +400,7 @@ func New(b Backend, config Config) *Engine {
 	}
 	_, multiAgent := b.(DuplexBackend)
 	runtimeStatus := RuntimeStatus{Profile: profile, Model: opts.Model, MultiAgent: multiAgent}
-	if provider, ok := b.(interface {
-		BackendStatus() assistant.BackendStatus
-	}); ok {
+	if provider, ok := b.(StatusBackend); ok {
 		runtimeStatus.Backend = provider.BackendStatus()
 	}
 	engine := &Engine{
@@ -475,7 +517,9 @@ func (e *Engine) work(ctx context.Context, fn func(context.Context)) {
 
 // release ends the operation, after its terminal event.
 func (e *Engine) release() {
+	e.wake()
 	e.busy = false
+	e.turnRun = 0
 	e.transcript.run = 0
 }
 
@@ -558,6 +602,8 @@ type TurnInput struct {
 	Context *assistant.AssistantContext
 	// OnDeny is the turn's policy after a denial is answered on the wire.
 	OnDeny DenyPolicy
+	// SkillOverrides apply to this turn only.
+	SkillOverrides []assistant.SkillOverride
 }
 
 // StartTurn starts one user turn and its client-tool round trips, and returns
@@ -572,9 +618,9 @@ func (e *Engine) StartTurn(ctx context.Context, in TurnInput) (RunID, error) {
 // startTurn claims the engine for a user turn or, with resume, for answering
 // the restored calls.
 func (e *Engine) startTurn(ctx context.Context, in TurnInput, resume bool) (RunID, error) {
-	var resumed []ToolCall
 	var run RunID
 	err := e.idle(func() (err error) {
+		var resumed []ToolCall
 		if resume {
 			if !e.canResumeTools(in.Tools) {
 				return ErrNoPendingTools
@@ -583,14 +629,28 @@ func (e *Engine) startTurn(ctx context.Context, in TurnInput, resume bool) (RunI
 				resumed = append(resumed, toolCallOf(content))
 			}
 		}
-		e.continuation = nil
-		run, err = e.claim()
+		run, err = e.launch(ctx, in, resumed)
 		return err
 	})
+	return run, err
+}
+
+// launch claims the idle engine for a turn and starts it. A new turn
+// abandons the calls left to resume.
+func (e *Engine) launch(ctx context.Context, in TurnInput, resumed []ToolCall) (RunID, error) {
+	if e.readOnly {
+		return 0, ErrReadOnlyConversation
+	}
+	e.continuation = nil
+	run, err := e.claim()
 	if err != nil {
 		return 0, err
 	}
-	e.work(ctx, func(ctx context.Context) { e.run(ctx, run, in, resumed) })
+	e.turnRun = run
+	// The turn's mode is the one set as it starts: it prepares its prompt
+	// off the actor, while the mode may change.
+	mode := e.opts.InferenceMode
+	e.work(ctx, func(ctx context.Context) { e.run(ctx, run, in, resumed, mode) })
 	return run, nil
 }
 
@@ -610,6 +670,86 @@ func (e *Engine) Decide(toolCallID string, decision ApprovalDecision) error {
 			t.admit(c, true)
 		}
 		return err
+	})
+}
+
+// StopConversation stops the turn of run, which the caller cancels. It waits
+// for the run to end, so the stop never overtakes a prompt still being sent,
+// and skips a run that a later one followed, so it never stops a later turn.
+func (e *Engine) StopConversation(ctx context.Context, run RunID) error {
+	stopper, ok := e.backend.(turnStopper)
+	if !ok {
+		return nil
+	}
+	latest, pending := false, ""
+	e.do(func() {
+		if latest = run == e.lastRun; latest {
+			pending = e.opts.ConversationID
+			if e.sent.run == run {
+				pending = e.sent.conversation
+			}
+			if e.stopping == nil {
+				e.stopping = make(map[string]int)
+			}
+			e.stopping[pending]++
+		}
+	})
+	if !latest {
+		return nil
+	}
+	defer e.do(func() {
+		if e.stopping[pending]--; e.stopping[pending] == 0 {
+			delete(e.stopping, pending)
+		}
+		e.wake()
+	})
+	for {
+		var conversation string
+		var wait <-chan struct{}
+		e.do(func() {
+			switch {
+			case e.busy && e.lastRun == run:
+				wait = e.wakeupChan()
+			case e.sent.run == run:
+				conversation = e.sent.conversation
+			}
+		})
+		if wait == nil {
+			if conversation == "" {
+				return nil
+			}
+			return stopper.Stop(ctx, conversation)
+		}
+		select {
+		case <-wait:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+}
+
+func (e *Engine) wake() {
+	if e.wakeup != nil {
+		close(e.wakeup)
+		e.wakeup = nil
+	}
+}
+
+func (e *Engine) wakeupChan() <-chan struct{} {
+	if e.wakeup == nil {
+		e.wakeup = make(chan struct{})
+	}
+	return e.wakeup
+}
+
+// stopInFlight is nil unless a stop is pending for conversation, which could
+// also stop the next prompt there.
+func (e *Engine) stopInFlight(conversation string) <-chan struct{} {
+	return get(e, func() <-chan struct{} {
+		if e.stopping[conversation] == 0 {
+			return nil
+		}
+		return e.wakeupChan()
 	})
 }
 
@@ -638,10 +778,25 @@ func (e *Engine) command(fn func(*turn) error) error {
 	return err
 }
 
-// run prepares a claimed turn off the actor, where it may block on files and
-// the environment, then drives it on the actor until it ends.
-func (e *Engine) run(ctx context.Context, run RunID, in TurnInput, resumed []ToolCall) {
-	t := &turn{e: e, parent: ctx, tools: in.Tools, onDeny: in.OnDeny, run: run}
+// run drives a claimed turn, then one more for each request the queue sends,
+// until a turn ends without sending it.
+func (e *Engine) run(ctx context.Context, run RunID, in TurnInput, resumed []ToolCall, mode string) {
+	round := 0
+	for {
+		t := &turn{e: e, parent: ctx, tools: in.Tools, onDeny: in.OnDeny, run: run, base: round, round: round, mode: mode}
+		next, nextMode, more := e.segment(ctx, t, in, resumed)
+		if !more {
+			return
+		}
+		in, resumed, round, mode = next, nil, t.round, nextMode
+	}
+}
+
+// segment prepares one turn off the actor, where it may block on files and
+// the environment, then drives it on the actor until it ends. A turn that
+// completes returns the queue's next request instead of ending the run.
+func (e *Engine) segment(ctx context.Context, t *turn, in TurnInput, resumed []ToolCall) (next TurnInput, nextMode string, more bool) {
+	run := t.run
 	sentContext, imageNotices, err := prepareImageContext(ctx, in.Context)
 	if err != nil {
 		// Keep file references in the failed prompt so history can retry them.
@@ -667,6 +822,7 @@ func (e *Engine) run(ctx context.Context, run RunID, in TurnInput, resumed []Too
 			e.emit(run, Event{Kind: EventState, State: e.state()})
 		}
 		opts, delivery = e.sendOptions(in.Tools), e.delivery
+		opts.InferenceMode = t.mode
 	})
 
 	// An invalid image or a skill that cannot be read fails the turn like a
@@ -682,6 +838,13 @@ func (e *Engine) run(ctx context.Context, run RunID, in TurnInput, resumed []Too
 	default:
 		request, err = e.prepareResume(ctx, opts, delivery)
 	}
+	for wait := e.stopInFlight(opts.ConversationID); err == nil && wait != nil; wait = e.stopInFlight(opts.ConversationID) {
+		select {
+		case <-wait:
+		case <-ctx.Done():
+			err = ctx.Err()
+		}
+	}
 	e.do(func() {
 		if err == nil {
 			e.delivery.pending(request)
@@ -689,15 +852,24 @@ func (e *Engine) run(ctx context.Context, run RunID, in TurnInput, resumed []Too
 			t.ex = e.newExchange(request, resumed)
 			err = t.drive()
 		}
-		t.finish(err)
+		end := t.conclude(err)
+		if end.Kind == EventDone && !t.stopRequested {
+			if next, more = e.dequeue(in); more {
+				nextMode = e.opts.InferenceMode
+				return
+			}
+		}
+		e.emit(run, end)
+		e.release()
 	})
+	return next, nextMode, more
 }
 
-// finish publishes how the turn ended, its terminal event last, and releases
-// the engine. A turn that failed before its exchange started reports the error
-// alone. A cancelled turn settles every open block, publishes the final
-// snapshot, and ends with EventCanceled unless it had already failed.
-func (t *turn) finish(err error) {
+// conclude publishes the turn's final state and returns its terminal event.
+// A turn that failed before its exchange started reports the error alone. A
+// cancelled turn settles every open block, publishes the final snapshot, and
+// ends with EventCanceled unless it had already failed.
+func (t *turn) conclude(err error) Event {
 	e := t.e
 	// The turn's last state shows the tasks it started.
 	e.discoverTasks()
@@ -729,8 +901,7 @@ func (t *turn) finish(err error) {
 		e.settleUnfinishedTools(t.tools, t.run, true)
 		t.publish()
 	}
-	e.emit(t.run, end)
-	e.release()
+	return end
 }
 
 // newExchange uses a duplex stream when the backend supports this user request;
@@ -777,16 +948,37 @@ func (e *Engine) publish() {
 // retain: the engine keeps mutating its own transcript on later folds.
 func (e *Engine) state() State {
 	return State{
-		Version: e.version, ConversationID: e.opts.ConversationID, Blocks: slices.Clone(e.transcript.Blocks()),
-		Usage: e.usage, Tasks: e.taskViews(), Fork: e.fork,
+		Version: e.version, ConversationID: e.opts.ConversationID, Title: e.title, SharedUntil: e.sharedUntil, ReadOnly: e.readOnly, Blocks: slices.Clone(e.transcript.Blocks()),
+		Usage: e.usage, Tasks: e.taskViews(), Fork: e.fork, Queued: slices.Clone(e.queue), InferenceMode: e.opts.InferenceMode,
 	}
 }
 
-// Status reports the immutable effective request configuration and non-secret
-// backend metadata captured when the engine was constructed. An empty model
-// remains empty because only the server knows which effective model it selected.
+// Status reports the request defaults and the non-secret backend metadata
+// fixed when the engine was constructed. An empty model remains empty because
+// only the server knows which effective model it selected.
 func (e *Engine) Status() RuntimeStatus {
 	return e.runtimeStatus
+}
+
+// InferenceMode reports the inference mode of later turns.
+func (e *Engine) InferenceMode() string {
+	return get(e, func() string { return e.opts.InferenceMode })
+}
+
+// SetInferenceMode sets the inference mode of later turns, even mid-turn: a
+// running turn keeps the one it started with. Empty means the server's
+// default. A change publishes the state.
+func (e *Engine) SetInferenceMode(mode string) error {
+	err := ErrClosed
+	e.do(func() {
+		err = nil
+		if mode == e.opts.InferenceMode {
+			return
+		}
+		e.opts.InferenceMode = mode
+		e.publish()
+	})
+	return err
 }
 
 // CurrentUser loads the authenticated Datadog identity when the backend
@@ -797,6 +989,14 @@ func (e *Engine) CurrentUser(ctx context.Context) (assistant.CurrentUser, error)
 		return assistant.CurrentUser{}, ErrCurrentUserUnsupported
 	}
 	return backend.CurrentUser(ctx)
+}
+
+func (e *Engine) ServerSkills(ctx context.Context) ([]assistant.Skill, error) {
+	backend, ok := e.backend.(SkillsBackend)
+	if !ok {
+		return nil, ErrSkillsUnsupported
+	}
+	return backend.ListSkills(ctx)
 }
 
 // PreviousConversationID reports the most recent non-empty conversation that
@@ -825,7 +1025,11 @@ func (e *Engine) NewConversation() error {
 		e.resetContext()
 		e.transcript = NewTranscript()
 		e.usage = nil
+		e.title = ""
+		e.sharedUntil = nil
+		e.readOnly = false
 		e.continuation = nil
+		e.queue = nil
 		clear(e.gate.grants)
 		e.setTasks(nil)
 		e.publish()
@@ -952,11 +1156,13 @@ type turn struct {
 	handlers     context.Context
 	stopHandlers context.CancelFunc
 	tools        *ToolSet
+	mode         string // the inference mode, as set when the turn started
 	ex           exchange
 	request      *userRequest // acknowledged on first response or request success
 	onDeny       DenyPolicy
 	run          RunID
 	round        int
+	base         int           // rounds the run's earlier turns used
 	calls        []*clientCall // the current round's calls, in wire order
 	byID         map[string]*clientCall
 	results      chan toolDone
@@ -1087,11 +1293,17 @@ func (t *turn) apply(event exchangeEvent) error {
 	if event.err != nil {
 		return event.err
 	}
-	if event.round > t.round {
+	if round := t.base + event.round; round > t.round {
 		// A new round starts afresh: its calls may reuse the IDs of answered
 		// ones, and an earlier denial no longer excuses a handler failure. A
 		// stop spans the rounds that drain it.
-		t.round = event.round
+		t.round = round
+		// A multi-agent stream ends its run its own way.
+		if _, rounds := t.ex.(*roundsExchange); rounds {
+			t.e.sent.run, t.e.sent.conversation = t.run, t.e.opts.ConversationID
+		} else {
+			t.e.sent.run = 0
+		}
 		t.calls = slices.DeleteFunc(t.calls, resolved)
 		maps.DeleteFunc(t.byID, func(_ string, c *clientCall) bool { return resolved(c) })
 		t.denied = false
@@ -1104,6 +1316,11 @@ func (t *turn) apply(event exchangeEvent) error {
 				t.publish()
 			}
 		}
+	}
+	// The server saved the title, so it stands even when the turn stops.
+	if event.title != "" && event.title != t.e.title {
+		t.e.title = event.title
+		t.publish()
 	}
 	if event.message != nil {
 		t.acknowledge()
@@ -1165,7 +1382,7 @@ func (t *turn) dispatch(c *clientCall) {
 		t.resolve(c, cancelledResult())
 		return
 	}
-	if c.call.Name == assistant.ApprovalRequestTool {
+	if c.call.Name == spec.ApprovalRequest {
 		// The server write gate never runs a handler; it is answered locally.
 		if _, err := parseServerGateInput(c.call); err != nil {
 			t.deny(c, invalidServerGateResult())
@@ -1227,7 +1444,7 @@ func (t *turn) admit(c *clientCall, allowOnce bool) {
 // start begins c: the server gate is answered as approved; any other call
 // launches its handler, shown running if it waited for approval.
 func (t *turn) start(c *clientCall, wasParked bool) {
-	if c.call.Name == assistant.ApprovalRequestTool {
+	if c.call.Name == spec.ApprovalRequest {
 		t.resolve(c, approvedResult())
 		return
 	}

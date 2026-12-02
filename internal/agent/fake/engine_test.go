@@ -13,6 +13,8 @@ import (
 	"github.com/datadog-labs/bits-cli/internal/agent"
 	"github.com/datadog-labs/bits-cli/internal/assistant"
 	"github.com/datadog-labs/bits-cli/internal/tools"
+	exectool "github.com/datadog-labs/bits-cli/internal/tools/exec"
+	toolspec "github.com/datadog-labs/bits-cli/internal/tools/spec"
 	"github.com/datadog-labs/bits-cli/internal/tui/chat"
 	"github.com/datadog-labs/bits-cli/internal/workspace"
 )
@@ -35,7 +37,9 @@ func workspaceTools(t *testing.T) *agent.ToolSet {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = ws.Close() })
-	set, err := agent.NewToolSet(tools.NewClientTools(ws)...)
+	commands := exectool.NewExecService(ws.DefaultShellPath())
+	t.Cleanup(commands.Close)
+	set, err := agent.NewToolSet(tools.NewClientTools(ws, commands)...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -115,7 +119,7 @@ func TestParallelClientCalls(t *testing.T) {
 func TestServerGateWithClientCall(t *testing.T) {
 	script := `g, f = call([("approval_request", {"tool_name": "create_monitor", "tool_args": {}}), ("read_file", {"path": "go.mod"})]); say("created" if g.ok else "not created")`
 	decide := func(b agent.Block) agent.ApprovalDecision {
-		if b.Tool.Name == assistant.ApprovalRequestTool {
+		if b.Tool.Name == toolspec.ApprovalRequest {
 			return agent.ApprovalDeny
 		}
 		return agent.ApprovalAllowOnce
@@ -134,7 +138,7 @@ func TestServerGateWithClientCall(t *testing.T) {
 	t.Run("deny stop", func(t *testing.T) {
 		engine := agent.New(&Fake{}, agent.Config{})
 		blocks, _ := runTurn(t, engine, script, workspaceTools(t), agent.DenyStop, decide)
-		if gate := toolBlock(t, blocks, assistant.ApprovalRequestTool); gate.Status != agent.ToolDenied || len(texts(blocks)) != 0 {
+		if gate := toolBlock(t, blocks, toolspec.ApprovalRequest); gate.Status != agent.ToolDenied || len(texts(blocks)) != 0 {
 			t.Fatalf("gate status = %v, answers = %q", gate.Status, texts(blocks))
 		}
 		if read := toolBlock(t, blocks, "read_file"); read.Status != agent.ToolCancelled {
@@ -143,34 +147,48 @@ func TestServerGateWithClientCall(t *testing.T) {
 	})
 }
 
-// TestDisclosureScript runs the disclosure QA script against the real tools,
-// so schema drift fails here rather than during manual QA.
-func TestDisclosureScript(t *testing.T) {
-	engine := agent.New(&Fake{ScriptRoot: "testdata"}, agent.Config{PermissionsMode: agent.ModeSkipPermissions})
-	script := `load("disclosure.star", "all"); all()`
+// TestQAScripts runs the bundled QA scripts against the real tools, so schema
+// drift fails here rather than during manual QA.
+func TestQAScripts(t *testing.T) {
+	t.Parallel()
+	windows := "False"
 	if runtime.GOOS == "windows" {
-		script = `load("disclosure.star", "all"); all(windows=True)`
+		windows = "True"
 	}
-	blocks, _ := runTurn(t, engine, script, workspaceTools(t), agent.DenyContinue, nil)
-	var calls int
-	for _, block := range blocks {
-		if block.Kind == assistant.KindText && strings.Contains(block.Markdown.Content, "fake script error") {
-			t.Fatalf("script failed:\n%s", block.Markdown.Content)
-		}
-		if block.Tool == nil || !block.Tool.IsClientSide {
-			continue
-		}
-		calls++
-		want := agent.ToolSuccess
-		if strings.Contains(block.Tool.Input, "missing.txt") || strings.Contains(block.Tool.Input, "does-not-exist") {
-			want = agent.ToolError
-		}
-		if block.Tool.Status != want {
-			t.Errorf("%s %s status = %v, want %v: %s", block.Tool.Name, block.Tool.Input, block.Tool.Status, want, block.Tool.Output)
-		}
-	}
-	if calls != 14 {
-		t.Errorf("disclosure script ran %d client calls, want 14", calls)
+	for _, tc := range []struct {
+		script string
+		calls  int
+	}{
+		{`load("disclosure.star", "all"); all(windows=` + windows + `)`, 14},
+		{`load("grouping.star", "investigation"); investigation(delay="1ms", windows=` + windows + `)`, 6},
+		{`load("exec_wrap.star", "background"); background(windows=` + windows + `)`, 5},
+		{`load("code_exec.star", "all"); all(delay="1ms")`, 0},
+	} {
+		t.Run(tc.script, func(t *testing.T) {
+			t.Parallel()
+			engine := agent.New(&Fake{ScriptRoot: "testdata"}, agent.Config{PermissionsMode: agent.ModeSkipPermissions})
+			blocks, _ := runTurn(t, engine, tc.script, workspaceTools(t), agent.DenyContinue, nil)
+			var calls int
+			for _, block := range blocks {
+				if block.Kind == assistant.KindText && strings.Contains(block.Markdown.Content, "fake script error") {
+					t.Fatalf("script failed:\n%s", block.Markdown.Content)
+				}
+				if block.Tool == nil || !block.Tool.IsClientSide {
+					continue
+				}
+				calls++
+				want := agent.ToolSuccess
+				if strings.Contains(block.Tool.Input, "missing.txt") || strings.Contains(block.Tool.Input, "does-not-exist") {
+					want = agent.ToolError
+				}
+				if block.Tool.Status != want {
+					t.Errorf("%s %s status = %v, want %v: %s", block.Tool.Name, block.Tool.Input, block.Tool.Status, want, block.Tool.Output)
+				}
+			}
+			if calls != tc.calls {
+				t.Errorf("ran %d client calls, want %d", calls, tc.calls)
+			}
+		})
 	}
 }
 
@@ -186,11 +204,50 @@ func TestKitchen(t *testing.T) {
 		}
 	}
 	for _, kind := range []assistant.ContentKind{
-		assistant.KindText, assistant.KindReasoning, assistant.KindToolCall, assistant.KindWidget,
-		assistant.KindDashboard, assistant.KindProgress, assistant.KindUnknown,
+		assistant.KindText, assistant.KindReasoning, assistant.KindToolCall, assistant.KindApp,
+		assistant.KindDashboard, assistant.KindProgress, assistant.KindMemory,
 	} {
 		if !kinds[kind] {
 			t.Errorf("kitchen produced no %s block", kind)
 		}
+	}
+	if kinds[assistant.KindUnknown] {
+		t.Error("kitchen showed its future content type")
+	}
+}
+
+// TestTaskScript follows a scripted investigation to its final update, live
+// and once restored from history.
+func TestTaskScript(t *testing.T) {
+	f := &Fake{ScriptRoot: "testdata"}
+	engine := agent.New(f, agent.Config{})
+	t.Cleanup(engine.Close)
+	events, unsubscribe := engine.Subscribe()
+	t.Cleanup(unsubscribe)
+	allow := func(agent.Block) agent.ApprovalDecision { return agent.ApprovalAllowOnce }
+	runTurn(t, engine, `load("tasks.star", "investigation"); investigation(every="0s")`, workspaceTools(t), agent.DenyContinue, allow)
+
+	var live agent.Task
+	for ev := range events {
+		if tasks := ev.State.Tasks; len(tasks) == 1 && tasks[0].Status == agent.TaskDone {
+			live = tasks[0]
+			break
+		}
+	}
+	if live.Name != "Investigate ad-server error rate on GET /ads" || live.AgentID != "investigation" || live.StartedAt.IsZero() {
+		t.Errorf("task = %+v", live)
+	}
+	if n := len(live.Blocks); n != 7 {
+		t.Errorf("task posted %d updates, want 7", n)
+	}
+
+	restored := agent.New(f, agent.Config{ConversationID: engine.State().ConversationID})
+	t.Cleanup(restored.Close)
+	for range follow(t, restored, func() (agent.RunID, error) { return restored.Restore(context.Background()) }) {
+	}
+	tasks := restored.State().Tasks
+	// History times its messages, so the restored task knows when it started.
+	if len(tasks) != 1 || tasks[0].Status != agent.TaskDone || len(tasks[0].Blocks) != len(live.Blocks) || tasks[0].StartedAt.IsZero() {
+		t.Fatalf("restored tasks = %+v, want the finished task", tasks)
 	}
 }

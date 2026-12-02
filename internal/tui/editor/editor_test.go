@@ -2,6 +2,7 @@ package editor
 
 import (
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -436,7 +437,7 @@ var testCommands = []CommandSpec{
 	{Name: "quit", Aliases: []string{"exit"}, Detail: "exit bits"},
 }
 
-func TestEscapeDismissesCompletionWithoutChangingPrompt(t *testing.T) {
+func TestDismissingCompletionKeepsThePrompt(t *testing.T) {
 	tests := []struct {
 		name  string
 		value string
@@ -469,19 +470,26 @@ func TestEscapeDismissesCompletionWithoutChangingPrompt(t *testing.T) {
 				t.Fatal("menu did not open")
 			}
 
-			e.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
-			if e.MenuOpen() {
-				t.Fatal("Esc did not close menu")
-			}
-			if got := e.Value(); got != test.value {
-				t.Fatalf("value after Esc = %q, want %q", got, test.value)
-			}
+			for name, dismiss := range map[string]func(){
+				"esc":   func() { e.Update(tea.KeyPressMsg{Code: tea.KeyEscape}) },
+				"click": e.DismissMenu,
+			} {
+				e.ReopenCompletion()
+				dismiss()
+				if e.MenuOpen() {
+					t.Fatalf("%s did not close menu", name)
+				}
+				if got := e.Value(); got != test.value {
+					t.Fatalf("value after %s = %q, want %q", name, got, test.value)
+				}
 
-			// Theme and result updates can recompute completions without editing
-			// the prompt. They must not reopen a menu the user dismissed.
-			e.recompute()
-			if e.MenuOpen() {
-				t.Fatal("dismissed menu reopened without a prompt change")
+				// Theme and result updates can recompute completions without
+				// editing the prompt. They must not reopen a menu the user
+				// dismissed.
+				e.recompute()
+				if e.MenuOpen() {
+					t.Fatalf("menu dismissed by %s reopened without a prompt change", name)
+				}
 			}
 		})
 	}
@@ -673,6 +681,7 @@ func TestEntityTriggerSupportsSpacesAndRejectsMiddleOfWord(t *testing.T) {
 
 func TestMixedCandidatesAttachCanonicalEntityAndCanRemoveIt(t *testing.T) {
 	e := New()
+	e.Focus()
 	e.ta.SetValue("@engine")
 	e.ta.SetCursorColumn(len([]rune("@engine")))
 	setTestFileResults(e, "engine", "internal/agent/engine.go")
@@ -920,6 +929,13 @@ func TestAcceptedMentionStopsSearchAtItsBoundary(t *testing.T) {
 					t.Fatalf("accepted mention restarted search: query=%q, value=%q", query, e.Value())
 				}
 			}
+			// A recovered queue goes in front of the mention, which must move with it.
+			draft, _ := e.ComposeQueued([]QueuedPrompt{{HistoryEntry: HistoryEntry{Text: "préface"}}})
+			e.LoadDraft(draft)
+			e.Update(tea.PasteMsg{Content: " after recovery"})
+			if query, active := e.ActiveEntityQuery(); active || e.MenuOpen() {
+				t.Fatalf("recovering a draft restarted its accepted mention: query=%q, value=%q", query, e.Value())
+			}
 			e.Update(tea.PasteMsg{Content: " @next"})
 			if query, active := e.ActiveEntityQuery(); !active || query != "next" {
 				t.Fatalf("new trigger = (%q, %v), want next", query, active)
@@ -1105,24 +1121,42 @@ func TestPromptHistorySnapshotsOnEntry(t *testing.T) {
 }
 
 // TestPromptHistoryTallRecallShowsItsEnd pins E14: a recall taller than the
-// visible rows scrolls to its end, where the cursor is.
+// visible rows scrolls to its end, where the cursor is. A draft loaded while
+// another surface has focus scrolls there once the editor is focused again.
 func TestPromptHistoryTallRecallShowsItsEnd(t *testing.T) {
 	lines := make([]string, 3*maxHeight)
 	for i := range lines {
 		lines[i] = "line " + strconv.Itoa(i)
 	}
-	e := New()
-	e.SetWidth(80)
-	e.Focus()
-	e.SetHistorySource(func() []HistoryEntry { return textEntries(strings.Join(lines, "\n")) })
-	e.Update(historyKeyMsg("up"))
-	view := ansi.Strip(e.View())
-	visible := map[string]bool{}
-	for row := range strings.SplitSeq(view, "\n") {
-		visible[strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(row), "›"))] = true
-	}
-	if !visible[lines[len(lines)-1]] || visible[lines[0]] {
-		t.Fatalf("recalled view does not show the end of the prompt:\n%s", view)
+	text := strings.Join(lines, "\n")
+	for _, tc := range []struct {
+		name string
+		load func(e *Editor)
+	}{
+		{"recalled", func(e *Editor) {
+			e.Focus()
+			e.SetHistorySource(func() []HistoryEntry { return textEntries(text) })
+			e.Update(historyKeyMsg("up"))
+		}},
+		{"loaded while blurred", func(e *Editor) {
+			e.Blur()
+			e.LoadDraft(HistoryEntry{Text: text})
+			e.Focus()
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := New()
+			e.SetWidth(80)
+			tc.load(e)
+			view := ansi.Strip(e.View())
+			visible := map[string]bool{}
+			for row := range strings.SplitSeq(view, "\n") {
+				visible[strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(row), "›"))] = true
+			}
+			if !visible[lines[len(lines)-1]] || visible[lines[0]] {
+				t.Fatalf("view does not show the end of the prompt:\n%s", view)
+			}
+		})
 	}
 }
 
@@ -1149,5 +1183,114 @@ func TestPromptMarkerOnlyOnFirstRow(t *testing.T) {
 		if got, want := strings.HasPrefix(row, theme.Input.Prompt), i == 0; got != want {
 			t.Fatalf("row %d has marker = %v, want %v:\n%s", i, got, want, strings.Join(rows, "\n"))
 		}
+	}
+}
+
+func pickerTestEditor(t *testing.T) *Editor {
+	t.Helper()
+	e := New()
+	e.SetCommands(append(slices.Clone(testCommands), CommandSpec{Name: "skills-library", Detail: "browse the Skills Library"}))
+	items := make([]Candidate, 0, 12)
+	for _, name := range []string{"clear-writing", "slo-review", "onboarding", "a1", "a2", "a3", "a4", "a5", "a6", "a7", "a8", "a9"} {
+		detail := "about " + name
+		if name == "onboarding" {
+			detail = "explain kubernetes"
+		}
+		items = append(items, Candidate{Kind: CandidateCommandArgument, ID: name, Label: name, Detail: detail, Insert: "/skills-library:" + name})
+	}
+	e.SetCommandPicker("skills-library", items, "")
+	return e
+}
+
+func setEditorText(e *Editor, value string) {
+	e.ta.SetValue(value)
+	e.ta.SetCursorColumn(len([]rune(value)))
+	e.recompute()
+}
+
+func menuIDs(e *Editor) []string {
+	ids := make([]string, 0, len(e.menu.items))
+	for _, item := range e.menu.items {
+		ids = append(ids, item.ID)
+	}
+	return ids
+}
+
+func TestCommandPickerFiltersBothForms(t *testing.T) {
+	for _, tc := range []struct {
+		value string
+		want  []string
+	}{
+		{value: "/skills-library ", want: nil}, // every row
+		{value: "/skills-library:", want: nil},
+		{value: "/skills-library slo", want: []string{"slo-review"}},
+		{value: "/skills-library:slo", want: []string{"slo-review"}},
+		{value: "/skills-library KUBER", want: []string{"onboarding"}},
+		{value: "/skills-library:kuber", want: []string{"onboarding"}},
+		{value: "/skills-library zzz", want: []string{}},
+	} {
+		t.Run(tc.value, func(t *testing.T) {
+			e := pickerTestEditor(t)
+			setEditorText(e, tc.value)
+			if !e.CommandPickerActive() || !e.MenuOpen() {
+				t.Fatal("picker did not open")
+			}
+			got := menuIDs(e)
+			if tc.want == nil {
+				if len(got) != 12 {
+					t.Fatalf("rows = %d, want all 12 uncapped", len(got))
+				}
+				return
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("rows = %v, want %v", got, tc.want)
+			}
+			if len(tc.want) == 0 && e.menu.status != "No matches" {
+				t.Fatalf("status = %q", e.menu.status)
+			}
+			if _, ok := e.SelectedCommand(); ok {
+				t.Fatal("picker row reported as a command")
+			}
+		})
+	}
+}
+
+func TestCommandPickerAcceptAndEscape(t *testing.T) {
+	for _, value := range []string{"/skills-library clear", "/skills-library:cle"} {
+		e := pickerTestEditor(t)
+		setEditorText(e, value)
+		e.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+		if got := e.Value(); got != "/skills-library:clear-writing " {
+			t.Fatalf("%q accepted as %q", value, got)
+		}
+		if e.MenuOpen() || e.CommandPickerActive() {
+			t.Fatalf("%q: menu still open after accept", value)
+		}
+	}
+
+	e := pickerTestEditor(t)
+	setEditorText(e, "/skills-library draft")
+	e.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
+	if e.MenuOpen() || e.Value() != "/skills-library draft" {
+		t.Fatalf("Esc: open=%v value=%q", e.MenuOpen(), e.Value())
+	}
+	e.ReopenCompletion()
+	if !e.MenuOpen() {
+		t.Fatal("ReopenCompletion did not reopen the picker")
+	}
+}
+
+func TestBareSkillsLibraryWordShowsOneCommandRow(t *testing.T) {
+	e := pickerTestEditor(t)
+	setEditorText(e, "/skills-library")
+	if e.CommandPickerActive() {
+		t.Fatal("picker opened before the separator")
+	}
+	if name, ok := e.SelectedCommand(); !ok || name != "skills-library" || len(e.menu.items) != 1 {
+		t.Fatalf("SelectedCommand = %q, %v; rows %v", name, ok, menuIDs(e))
+	}
+	e.Update(tea.KeyPressMsg{Code: tea.KeyTab})
+	if e.Value() != "/skills-library " || !e.CommandPickerActive() || len(e.menu.items) != 12 {
+		t.Fatalf("value %q, picker %v, rows %d", e.Value(), e.CommandPickerActive(), len(e.menu.items))
 	}
 }

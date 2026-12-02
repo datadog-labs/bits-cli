@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"image"
 	"slices"
 	"strings"
 	"testing"
@@ -16,6 +17,7 @@ import (
 	"github.com/datadog-labs/bits-cli/internal/assistant"
 	"github.com/datadog-labs/bits-cli/internal/tools/spec"
 	"github.com/datadog-labs/bits-cli/internal/tui/chat"
+	"github.com/datadog-labs/bits-cli/internal/tui/editor"
 	"github.com/datadog-labs/bits-cli/internal/tui/styles"
 )
 
@@ -62,7 +64,7 @@ func (b *approvalBackend) Send(_ context.Context, message any, _ assistant.SendO
 	if b.calls == 1 {
 		content := assistant.ToolCallContent("tool-call", approvalToolName, `{}`)
 		if b.serverGate {
-			content = assistant.ToolCallContent("tool-call", assistant.ApprovalRequestTool, `{"tool_name":"delete_dashboard","tool_args":{"dashboard_id":"abc"},"tool_call_id":"tool-call","approval_message":"Delete it?"}`)
+			content = assistant.ToolCallContent("tool-call", spec.ApprovalRequest, `{"tool_name":"delete_dashboard","tool_args":{"dashboard_id":"abc"},"tool_call_id":"tool-call","approval_message":"Delete it?"}`)
 		}
 		content.Type = assistant.ContentClientToolCall
 		var response assistant.AssistantResponse
@@ -432,11 +434,6 @@ func TestToolApprovalComposerE2E(t *testing.T) {
 					t.Fatalf("approval view width = %d, want <= 80", width)
 				}
 			}
-			_, _ = model.handleKey(tea.KeyPressMsg{Code: 'x', Text: "x"})
-			if model.editor.Value() != "" {
-				t.Fatal("approval input leaked into the editor")
-			}
-
 			_, _ = model.handleKey(tea.KeyPressMsg{Code: tea.KeyEnter})
 			drainConversationRemote(t, model)
 
@@ -521,7 +518,8 @@ func TestApprovalKeepsTranscriptScrollable(t *testing.T) {
 	}
 }
 
-// ctrl+x stops the tool round from any docked prompt, an approval included.
+// ctrl+x stops the tool round from any docked prompt, an approval included,
+// and returns unsent prompts to the composer as Esc does.
 func TestCtrlXStopsTheToolsFromAnApproval(t *testing.T) {
 	backend := &approvalBackend{t: t}
 	tool := newApprovalTool()
@@ -540,6 +538,9 @@ func TestCtrlXStopsTheToolsFromAnApproval(t *testing.T) {
 	for waitingApprovals(model) == 0 {
 		_, _ = model.Update(runConversationCmd(t, waitEvent(model.events)))
 	}
+	if _, err := model.engine.Queue(agent.TurnInput{Message: "follow-up"}); err != nil {
+		t.Fatal(err)
+	}
 
 	_, _ = model.Update(tea.KeyPressMsg{Code: 'x', Mod: tea.ModCtrl})
 	if model.op.stop != stopTools {
@@ -548,6 +549,9 @@ func TestCtrlXStopsTheToolsFromAnApproval(t *testing.T) {
 	drainConversationRemote(t, model)
 	if waitingApprovals(model) > 0 || model.focus() != focusEditor {
 		t.Fatal("the approval outlived the stopped tool round")
+	}
+	if model.editor.Value() != "follow-up" || len(model.state.Queued) != 0 {
+		t.Fatalf("draft = %q, queue = %+v", model.editor.Value(), model.state.Queued)
 	}
 }
 
@@ -603,7 +607,7 @@ func TestApprovalFullAccessShowsDisclaimerOnlyWhenFocused(t *testing.T) {
 			for range approvalChoices {
 				model.Update(tea.KeyPressMsg{Code: tea.KeyRight})
 				plain := ansi.Strip(model.frame.promptView)
-				focused := approvalChoices[model.approvals[model.shown.callID()].panel.selected]
+				focused := approvalChoices[model.approvals[model.shown.callID()].panel.choices.Selected]
 				hasDisclaimer := strings.Contains(plain, "Full access skips")
 				if focused.fullAccess() != hasDisclaimer {
 					t.Fatalf("focused=%q fullAccess=%v disclaimer-shown=%v:\n%s", focused.label, focused.fullAccess(), hasDisclaimer, plain)
@@ -627,37 +631,38 @@ func TestApprovalFullAccessShowsDisclaimerOnlyWhenFocused(t *testing.T) {
 					}
 				}
 			}
+
+			// Drafting puts its hint on the same row, at the same height.
+			model.Update(tea.KeyPressMsg{Code: 'x', Text: "x"})
+			plain = ansi.Strip(model.frame.promptView)
+			if !strings.Contains(plain, draftingHint) || lipgloss.Height(model.frame.promptView) != unfocusedHeight {
+				t.Fatalf("drafting panel lacks its hint or changed height:\n%s", plain)
+			}
 		})
 	}
 }
 
-// TestApprovalFocusCycleNeverLandsOnAHiddenChoice guards the safety bug the
-// plan calls out explicitly: at a narrow width "Allow for session" is
-// dropped from the row, so it must also leave the keyboard focus cycle.
-// Cycling past the end more times than there are visible choices must never
-// land the cursor on it.
-func TestApprovalFocusCycleNeverLandsOnAHiddenChoice(t *testing.T) {
-	backend := &approvalBackend{t: t}
-	tools, err := agent.NewToolSet(newApprovalTool())
-	if err != nil {
-		t.Fatal(err)
-	}
-	model := New(agent.New(backend, agent.Config{}), Config{Tools: tools})
-	awaitApproval(t, model, approvalMinWidth)
-
-	panel := model.approvals[model.shown.callID()].panel
-	// Cycle past the end more times than there are visible choices at this
-	// width (3, per the geometry in approval.go): a cycle with no notion of
-	// visibility would eventually land on the hidden "Allow for session".
-	for range 20 {
-		_, _ = model.handleKey(tea.KeyPressMsg{Code: tea.KeyRight})
-		if !slices.Contains(panel.visible, panel.selected) {
-			t.Fatalf("focus landed on a hidden choice: selected=%d visible=%v", panel.selected, panel.visible)
+// At a narrow width "Allow for session" gives way; the keyboard must never
+// answer with it unseen.
+func TestApprovalNeverAnswersWithAHiddenChoice(t *testing.T) {
+	for presses := range approvalChoices {
+		tools, err := agent.NewToolSet(newApprovalTool())
+		if err != nil {
+			t.Fatal(err)
 		}
-	}
-	_, _ = model.handleKey(tea.KeyPressMsg{Code: tea.KeyEnter})
-	if panel.grant == grantSession {
-		t.Fatal("enter on a hidden choice granted a session-wide allow")
+		model := New(agent.New(&approvalBackend{t: t}, agent.Config{}), Config{Tools: tools})
+		awaitApproval(t, model, approvalMinWidth)
+		panel := model.approvals[model.shown.callID()].panel
+		if strings.Contains(model.frame.promptView, "Session") {
+			t.Fatal("fixture: Allow for session is drawn at this width")
+		}
+		for range presses {
+			model.Update(tea.KeyPressMsg{Code: tea.KeyRight})
+		}
+		model.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+		if panel.decision == "" || panel.grant == grantSession {
+			t.Fatalf("enter after %d presses: decision %q, grant %d", presses, panel.decision, panel.grant)
+		}
 	}
 }
 
@@ -744,13 +749,15 @@ func TestApprovalCompactFormKeepsFocusOnEveryChoice(t *testing.T) {
 			model.Update(tea.WindowSizeMsg{Width: size[0], Height: size[1]})
 
 			panel := model.approvals[model.shown.callID()].panel
-			if !slices.Equal(panel.visible, allChoiceIndices()) {
-				t.Fatalf("visible = %v, want every choice in the compact form", panel.visible)
+			for _, choice := range approvalChoices {
+				if plain := ansi.Strip(model.frame.promptView); !strings.Contains(plain, " "+choice.compactLabel+" ") {
+					t.Fatalf("the compact form hides %q:\n%s", choice.compactLabel, plain)
+				}
 			}
 			for want := 1; want < len(approvalChoices); want++ {
 				model.Update(tea.KeyPressMsg{Code: tea.KeyRight})
-				if panel.selected != want {
-					t.Fatalf("selected = %d, want %d after %d tabs", panel.selected, want, want)
+				if panel.choices.Selected != want {
+					t.Fatalf("selected = %d, want %d after %d tabs", panel.choices.Selected, want, want)
 				}
 				plain := ansi.Strip(model.frame.promptView)
 				if approvalChoices[want].fullAccess() != strings.Contains(plain, "Full access") {
@@ -758,5 +765,211 @@ func TestApprovalCompactFormKeepsFocusOnEveryChoice(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A user writing a message when the panel opens keeps writing it: their keys
+// go to the draft and their Enter sends it, never answering the prompt, until
+// tab picks a choice.
+func TestDraftingOverAnApproval(t *testing.T) {
+	typed := func(s string) []tea.Msg {
+		var keys []tea.Msg
+		for _, r := range s {
+			keys = append(keys, tea.KeyPressMsg{Code: r, Text: string(r)})
+		}
+		return keys
+	}
+	press := func(code rune, mod ...tea.KeyMod) []tea.Msg {
+		key := tea.KeyPressMsg{Code: code}
+		for _, m := range mod {
+			key.Mod |= m
+		}
+		return []tea.Msg{key}
+	}
+	enter, tab, esc, left := press(tea.KeyEnter), press(tea.KeyTab), press(tea.KeyEscape), press(tea.KeyLeft)
+	allow, deny := []agent.ApprovalDecision{agent.ApprovalAllowOnce}, []agent.ApprovalDecision{agent.ApprovalDeny}
+	tests := []struct {
+		name      string
+		draft     string // in the composer when the approval opens
+		attach    bool   // the draft also holds an attachment
+		keys      []tea.Msg
+		editor    string
+		queued    []string
+		decisions []agent.ApprovalDecision
+		menu      bool // the completion menu is open at the end
+		stopped   bool // the tools were stopped
+	}{
+		{name: "enter allows without a draft", keys: enter, decisions: allow},
+		{name: "typing continues the draft", draft: "fix the", keys: typed(" bug"), editor: "fix the bug"},
+		{name: "enter sends the draft", draft: "fix the", keys: enter, queued: []string{"fix the"}},
+		{name: "arrows move the draft's cursor", draft: "ab", keys: slices.Concat(left, typed("X")), editor: "aXb"},
+		{name: "typing starts a draft", keys: slices.Concat(typed("ok"), enter), queued: []string{"ok"}},
+		{name: "paste starts a draft", keys: []tea.Msg{tea.PasteMsg{Content: "ok"}}, editor: "ok"},
+		{name: "tab picks the first choice", draft: "fix the", keys: slices.Concat(tab, enter), editor: "fix the", decisions: allow},
+		{name: "shift+tab picks the last choice", draft: "fix the", keys: slices.Concat(press(tea.KeyTab, tea.ModShift), enter), editor: "fix the", decisions: deny},
+		{name: "typing after a pick drafts again", keys: slices.Concat(tab, typed("x"), enter), queued: []string{"x"}},
+		{name: "esc denies while drafting", draft: "fix the", keys: esc, editor: "fix the", decisions: deny},
+		{name: "ctrl+x stops the tools while drafting", draft: "fix the", attach: true, keys: press('x', tea.ModCtrl), editor: "fix the", stopped: true},
+		{name: "esc on a chip returns to the text", attach: true, keys: slices.Concat(press(tea.KeyBackspace), esc)},
+		{name: "the completion menu stays open", draft: "/sta", editor: "/sta", menu: true},
+		{name: "a command prompt returns to the draft", draft: "/permissions", keys: slices.Concat(enter, esc, enter)},
+		{name: "ctrl+x stops the tools over the menu", draft: "/sta", attach: true, keys: press('x', tea.ModCtrl), editor: "/sta", menu: true, stopped: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tools, err := agent.NewToolSet(newApprovalTool())
+			if err != nil {
+				t.Fatal(err)
+			}
+			m := New(agent.New(&approvalBackend{t: t}, agent.Config{}), Config{Tools: tools})
+			m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+			setConversationInput(m, "Run the action")
+			_, _ = m.submit()
+			setConversationInput(m, tt.draft)
+			if tt.attach {
+				m.editor.AddAttachment(editor.Attachment{Type: "service", ID: "api", Label: "API"})
+			}
+			for waitingApprovals(m) == 0 {
+				m.Update(runConversationCmd(t, waitEvent(m.events)))
+			}
+			sent := stubDecisions(m, func(int) bool { return true })
+			for _, msg := range tt.keys {
+				m.View() // lays the panel out as the program does between keys
+				m.Update(msg)
+			}
+			var queued []string
+			for _, q := range m.engine.State().Queued {
+				queued = append(queued, q.Message)
+			}
+			if m.editor.Value() != tt.editor || !slices.Equal(queued, tt.queued) || !slices.Equal(*sent, tt.decisions) {
+				t.Fatalf("editor %q, queued %q, decisions %v; want %q, %q, %v", m.editor.Value(), queued, *sent, tt.editor, tt.queued, tt.decisions)
+			}
+			if m.editor.MenuOpen() != tt.menu || (m.op.stop == stopTools) != tt.stopped {
+				t.Fatalf("menu open = %t, stop = %v; want menu %t, stopped %t", m.editor.MenuOpen(), m.op.stop, tt.menu, tt.stopped)
+			}
+			if tt.attach && len(m.editor.Attachments()) != 1 {
+				t.Fatal("the attachment was removed")
+			}
+		})
+	}
+}
+
+// tap presses and releases the left button at p, as a click does.
+func tap(m *Model, p image.Point) {
+	m.Update(clickAt(p))
+	m.Update(tea.MouseReleaseMsg(tea.Mouse{X: p.X, Y: p.Y, Button: tea.MouseLeft}))
+}
+
+// newClickApproval docks an approval at width×height and returns its panel.
+func newClickApproval(t *testing.T, width, height int) (*Model, *approvalPrompt) {
+	t.Helper()
+	tools, err := agent.NewToolSet(newApprovalTool())
+	if err != nil {
+		t.Fatal(err)
+	}
+	model := New(agent.New(&approvalBackend{t: t}, agent.Config{}), Config{Tools: tools})
+	awaitApproval(t, model, width)
+	model.Update(tea.WindowSizeMsg{Width: width, Height: height})
+	return model, model.approvals[model.shown.callID()].panel
+}
+
+// TestApprovalClicks answers by clicking: a click on a choice selects it, one
+// on the selected choice answers, one on "ESC x" denies, and one elsewhere
+// leaves the request open. Allow starts selected.
+func TestApprovalClicks(t *testing.T) {
+	for _, tt := range []struct {
+		name          string
+		width, height int
+		target        string
+		clicks        int
+		decision      agent.ApprovalDecision
+		grant         approvalGrant
+	}{
+		{name: "allow", width: 80, height: 24, target: " Allow ", clicks: 1, decision: agent.ApprovalAllowOnce},
+		{name: "full access", width: 80, height: 24, target: " Switch to full access ", clicks: 2, decision: agent.ApprovalAllowOnce, grant: grantFullAccess},
+		{name: "compact session", width: 40, height: 14, target: " Session ", clicks: 2, decision: agent.ApprovalAllowOnce, grant: grantSession},
+		{name: "dismiss", width: 80, height: 24, target: "ESC x", clicks: 1, decision: agent.ApprovalDeny},
+		{name: "body", width: 80, height: 24, target: "Run the test action?", clicks: 2},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			model, panel := newClickApproval(t, tt.width, tt.height)
+			at := labelAt(t, model, tt.target)
+			for n := range tt.clicks {
+				if panel.decision != "" {
+					t.Fatalf("click %d of %d already decided %q", n+1, tt.clicks, panel.decision)
+				}
+				model.Update(clickAt(at))
+			}
+			if panel.decision != tt.decision || panel.grant != tt.grant {
+				t.Fatalf("decision %q, grant %d; want %q, %d", panel.decision, panel.grant, tt.decision, tt.grant)
+			}
+			if answered := waitingApprovals(model) == 0; answered != (tt.decision != "") {
+				t.Fatalf("answered = %v", answered)
+			}
+		})
+	}
+}
+
+// A click moves the keyboard between the composer and the panel, and only
+// moves it: whatever the click lands on acts on the next one.
+func TestApprovalClickMovesTheKeyboard(t *testing.T) {
+	model, panel := newClickApproval(t, 80, 24)
+	composer := model.frame.composer.Min.Add(image.Pt(4, 1))
+	model.Update(tea.MouseClickMsg(tea.Mouse{X: composer.X, Y: composer.Y, Button: tea.MouseRight}))
+	if model.focus() != focusPrompt {
+		t.Fatal("a right click on the composer took the keyboard")
+	}
+	tap(model, composer)
+	if model.focus() != focusEditor || !model.editor.Focused() {
+		t.Fatalf("a click on the composer left the keyboard with %v", model.focus())
+	}
+	model.Update(tea.KeyPressMsg{Code: 'x', Text: "x"})
+	if got := model.editor.Value(); got != "x" {
+		t.Fatalf("typing after the click wrote %q to the composer", got)
+	}
+
+	// The completion menu floats over the panel: a click on it closes it and
+	// reaches nothing under it.
+	model.Update(tea.KeyPressMsg{Code: tea.KeyBackspace})
+	model.Update(tea.KeyPressMsg{Code: '/', Text: "/"})
+	covered := model.frame.popup.Intersect(model.frame.prompt)
+	if !model.editor.MenuOpen() || covered.Empty() {
+		t.Fatalf("fixture: menu open %v covering %v of the panel", model.editor.MenuOpen(), covered)
+	}
+	tap(model, covered.Min)
+	model.Update(tea.KeyPressMsg{Code: tea.KeyRight}) // the editor recomputes its menu
+	if model.editor.MenuOpen() || model.focus() != focusEditor || panel.decision != "" {
+		t.Fatalf("a click on the menu: open %v, focus %v, decision %q", model.editor.MenuOpen(), model.focus(), panel.decision)
+	}
+
+	// Allow starts selected, yet while the user drafts it takes two clicks.
+	allow := labelAt(t, model, " Allow ")
+	tap(model, allow)
+	if model.focus() != focusPrompt || panel.decision != "" {
+		t.Fatalf("the first click on Allow: focus %v, decision %q", model.focus(), panel.decision)
+	}
+	tap(model, allow)
+	if panel.decision != agent.ApprovalAllowOnce {
+		t.Fatalf("the second click on Allow decided %q", panel.decision)
+	}
+}
+
+// A click on the panel takes the keyboard from the composer, and with it the
+// completion menu and any text selection, which would otherwise stay open
+// unseen and keep blocking link clicks and popups.
+func TestApprovalClickLeavesNothingOfTheComposerBehind(t *testing.T) {
+	model, panel := newClickApproval(t, 80, 24)
+	tap(model, model.frame.composer.Min.Add(image.Pt(4, 1)))
+	for _, r := range "/fork" { // one candidate keeps the menu short, clear of the choices
+		model.Update(tea.KeyPressMsg{Code: r, Text: string(r)})
+	}
+	deny := labelAt(t, model, " Deny ")
+	if !model.editor.MenuOpen() || deny.In(model.frame.popup) {
+		t.Fatalf("fixture: menu open %v at %v, Deny at %v", model.editor.MenuOpen(), model.frame.popup, deny)
+	}
+	model.selection.begin(testSelectionFrame("abc", 3, 1), 0, 0)
+	tap(model, deny)
+	if model.editor.MenuOpen() || model.selection.active() || model.focus() != focusPrompt || panel.decision != "" {
+		t.Fatalf("menu open %v, selection %v, focus %v, decision %q", model.editor.MenuOpen(), model.selection.active(), model.focus(), panel.decision)
 	}
 }

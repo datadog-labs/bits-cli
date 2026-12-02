@@ -12,15 +12,15 @@ import (
 	"github.com/datadog-labs/bits-cli/internal/tui/editor"
 )
 
-// activeTurnPolicy declares how a command behaves while a turn or history
-// restore is active. Keeping this policy beside command metadata lets submit
+// activeOperationPolicy declares how a command behaves while an exclusive
+// session operation is active. Keeping this beside command metadata lets submit
 // route commands before applying the ordinary-message busy guard.
-type activeTurnPolicy uint8
+type activeOperationPolicy uint8
 
 const (
-	commandAllowedDuringTurn activeTurnPolicy = iota + 1
-	commandRejectedDuringTurn
-	commandCancelsTurn
+	commandAllowedDuringOperation activeOperationPolicy = iota + 1
+	commandRejectedDuringOperation
+	commandCancelsOperation
 )
 
 type commandID uint8
@@ -30,87 +30,119 @@ const (
 	commandNew
 	commandResume
 	commandFork
+	commandRename
+	commandShare
 	commandStatus
 	commandCopy
+	commandExport
 	commandWeb
 	commandSettings
 	commandLogout
 	commandPermissions
+	commandTurbo
 	commandUpdate
+	commandSkillsLibrary
+	commandStopCommands
 )
 
 type commandDefinition struct {
-	id               commandID
-	name             string
-	aliases          []string
-	activeTurnPolicy activeTurnPolicy
-	description      string
+	id                    commandID
+	name                  string
+	aliases               []string
+	activeOperationPolicy activeOperationPolicy
+	description           string
 }
 
 var commandDefinitions = []commandDefinition{
-	{id: commandFork, name: "fork", aliases: []string{"branch"}, activeTurnPolicy: commandRejectedDuringTurn, description: "fork this conversation and continue in the copy"},
+	{id: commandFork, name: "fork", aliases: []string{"branch"}, activeOperationPolicy: commandRejectedDuringOperation, description: "fork this conversation and continue in the copy"},
+	{id: commandRename, name: "rename", activeOperationPolicy: commandRejectedDuringOperation, description: "rename this conversation"},
+	{id: commandShare, name: "share", activeOperationPolicy: commandRejectedDuringOperation, description: "share this conversation with your organization"},
 	{
-		id:               commandNew,
-		name:             "new",
-		aliases:          []string{"clear"},
-		activeTurnPolicy: commandCancelsTurn,
-		description:      "start a new conversation",
+		id:                    commandNew,
+		name:                  "new",
+		aliases:               []string{"clear"},
+		activeOperationPolicy: commandCancelsOperation,
+		description:           "start a new conversation",
 	},
 	{
-		id:               commandQuit,
-		name:             "quit",
-		aliases:          []string{"exit"},
-		activeTurnPolicy: commandCancelsTurn,
-		description:      "exit bits",
+		id:                    commandQuit,
+		name:                  "quit",
+		aliases:               []string{"exit"},
+		activeOperationPolicy: commandCancelsOperation,
+		description:           "exit bits",
 	},
 	{
-		id:               commandResume,
-		name:             "resume",
-		activeTurnPolicy: commandRejectedDuringTurn,
-		description:      "resume a conversation",
+		id:                    commandResume,
+		name:                  "resume",
+		activeOperationPolicy: commandRejectedDuringOperation,
+		description:           "resume a conversation",
 	},
 	{
-		id:               commandStatus,
-		name:             "status",
-		activeTurnPolicy: commandAllowedDuringTurn,
-		description:      "show session status",
+		id:                    commandStatus,
+		name:                  "status",
+		activeOperationPolicy: commandAllowedDuringOperation,
+		description:           "show session status",
 	},
 	{
-		id:               commandCopy,
-		name:             "copy",
-		activeTurnPolicy: commandRejectedDuringTurn,
-		description:      "copy the latest assistant response",
+		id:                    commandCopy,
+		name:                  "copy",
+		activeOperationPolicy: commandRejectedDuringOperation,
+		description:           "copy the latest assistant response",
 	},
 	{
-		id:               commandWeb,
-		name:             "web",
-		activeTurnPolicy: commandAllowedDuringTurn,
-		description:      "open this conversation in Datadog",
+		id:                    commandExport,
+		name:                  "export",
+		activeOperationPolicy: commandRejectedDuringOperation,
+		description:           "copy the whole conversation as markdown",
 	},
 	{
-		id:               commandSettings,
-		name:             "settings",
-		activeTurnPolicy: commandAllowedDuringTurn,
-		description:      "open assistant settings",
+		id:                    commandWeb,
+		name:                  "web",
+		activeOperationPolicy: commandAllowedDuringOperation,
+		description:           "open this conversation in Datadog",
 	},
 	{
-		id:               commandLogout,
-		name:             "logout",
-		activeTurnPolicy: commandCancelsTurn,
-		description:      "sign out from your Datadog account",
+		id:                    commandSettings,
+		name:                  "settings",
+		activeOperationPolicy: commandAllowedDuringOperation,
+		description:           "open assistant settings",
 	},
 	{
-		id:               commandPermissions,
-		name:             "permissions",
-		activeTurnPolicy: commandAllowedDuringTurn,
-		description:      "choose what Bits is allowed to do",
+		id:                    commandLogout,
+		name:                  "logout",
+		activeOperationPolicy: commandCancelsOperation,
+		description:           "sign out from your Datadog account",
 	},
 	{
-		id:               commandUpdate,
-		name:             "update",
-		aliases:          []string{"upgrade"},
-		activeTurnPolicy: commandCancelsTurn,
-		description:      "exit and update bits",
+		id:                    commandPermissions,
+		name:                  "permissions",
+		activeOperationPolicy: commandAllowedDuringOperation,
+		description:           "choose what Bits is allowed to do",
+	},
+	{
+		id:                    commandTurbo,
+		name:                  "turbo",
+		activeOperationPolicy: commandAllowedDuringOperation,
+		description:           "switch to faster responses that cost more",
+	},
+	{
+		id:                    commandSkillsLibrary,
+		name:                  skillsLibraryCommand,
+		activeOperationPolicy: commandAllowedDuringOperation,
+		description:           "browse the bits Skills Library",
+	},
+	{
+		id:                    commandStopCommands,
+		name:                  "stop",
+		activeOperationPolicy: commandAllowedDuringOperation,
+		description:           "stop the commands running in the background",
+	},
+	{
+		id:                    commandUpdate,
+		name:                  "update",
+		aliases:               []string{"upgrade"},
+		activeOperationPolicy: commandCancelsOperation,
+		description:           "exit and update bits",
 	},
 }
 
@@ -137,7 +169,7 @@ func lookupCommand(name string) (commandDefinition, bool) {
 }
 
 // parseCommand recognizes a submitted slash command. It returns the command
-// name (lowercased, no leading "/") and its lowercased argument remainder
+// name (lowercased, no leading "/") and its argument remainder, with case kept
 // when the input is a single leading "/token" at the beginning of the
 // prompt. A bare "/", a "/ word" form, or leading whitespace before the
 // slash is not a command, so it falls through to a normal agent turn.
@@ -155,7 +187,7 @@ func parseCommand(input string) (string, string, bool) {
 	}
 	argument := ""
 	if len(fields) > 1 {
-		argument = strings.ToLower(strings.Join(fields[1:], " "))
+		argument = strings.Join(fields[1:], " ")
 	}
 	return name, argument, true
 }
@@ -186,13 +218,13 @@ func (m *Model) dispatchCommand(name, argument string) (tea.Model, tea.Cmd) {
 	}
 
 	if m.op.busy() {
-		switch definition.activeTurnPolicy {
-		case commandRejectedDuringTurn:
-			if definition.id == commandCopy {
-				return m, m.postNotice(notice(chat.NoticeWarn, nil, "Wait for the assistant response to finish before using /copy."))
+		switch definition.activeOperationPolicy {
+		case commandRejectedDuringOperation:
+			if definition.id == commandCopy || definition.id == commandExport {
+				return m, m.postNotice(notice(chat.NoticeWarn, nil, "Wait for the current operation to finish before using /%s.", definition.name))
 			}
-			return m, m.postNotice(notice(chat.NoticeWarn, nil, "Command unavailable during an active turn: /%s", name))
-		case commandCancelsTurn:
+			return m, m.postNotice(notice(chat.NoticeWarn, nil, "Command unavailable during an active operation: /%s", name))
+		case commandCancelsOperation:
 			switch definition.id {
 			case commandNew:
 				return m, m.requestNewConversation()
@@ -203,10 +235,10 @@ func (m *Model) dispatchCommand(name, argument string) (tea.Model, tea.Cmd) {
 			default:
 				panic("unhandled command cancellation policy")
 			}
-		case commandAllowedDuringTurn:
-			// Continue to the handler without disturbing the active turn.
+		case commandAllowedDuringOperation:
+			// Continue without disturbing the active operation.
 		default:
-			panic("invalid active-turn command policy")
+			panic("invalid active-operation command policy")
 		}
 	}
 
@@ -217,12 +249,20 @@ func (m *Model) dispatchCommand(name, argument string) (tea.Model, tea.Cmd) {
 		return m.quit()
 	case commandFork:
 		return m, m.startFork(argument)
+	case commandRename:
+		return m, m.startRename(argument)
+	case commandShare:
+		return m, m.startShare(argument)
+	case commandSkillsLibrary:
+		return m, m.openSkillsLibrary()
 	case commandResume:
 		return m, tea.Batch(m.stopCompletionSearches(), m.openConversationPicker())
 	case commandStatus:
 		return m, tea.Batch(m.stopCompletionSearches(), m.openStatus())
 	case commandCopy:
 		return m, m.copyLatestAssistantResponse()
+	case commandExport:
+		return m, m.exportConversation()
 	case commandWeb:
 		return m, tea.Batch(m.stopCompletionSearches(), m.openConversationInBrowser())
 	case commandSettings:
@@ -230,9 +270,13 @@ func (m *Model) dispatchCommand(name, argument string) (tea.Model, tea.Cmd) {
 	case commandLogout:
 		return m, m.startLogout()
 	case commandPermissions:
-		return m, tea.Batch(m.stopCompletionSearches(), m.switchPermissions(argument))
+		return m, tea.Batch(m.stopCompletionSearches(), m.switchPermissions(strings.ToLower(argument)))
+	case commandTurbo:
+		return m, tea.Batch(m.stopCompletionSearches(), m.switchTurbo(strings.ToLower(argument)))
 	case commandUpdate:
 		return m.requestUpgrade()
+	case commandStopCommands:
+		return m, m.postNotice(notice(chat.NoticeInfo, nil, "%s", stopCommandsNotice(m.backgroundCommands.stopAll())))
 	default:
 		panic("unhandled registered command")
 	}

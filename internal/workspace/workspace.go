@@ -2,11 +2,13 @@
 package workspace
 
 import (
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 )
 
 // Workspace owns a confined filesystem root, its display path, and the shell
@@ -19,7 +21,10 @@ type Workspace struct {
 	path             string
 	displayPath      string
 	defaultShellPath string
-	root             *os.Root
+	// shellVersion probes the default shell's version once, on first use,
+	// so opening a workspace never waits for PowerShell to start.
+	shellVersion func() (string, error)
+	root         *os.Root
 }
 
 // Open resolves path, opens it as a confined workspace, and selects its shell.
@@ -36,7 +41,14 @@ func Open(path string) (*Workspace, error) {
 	if home, homeErr := os.UserHomeDir(); homeErr == nil {
 		displayPath = userRelativePath(abs, home)
 	}
-	return &Workspace{path: abs, displayPath: displayPath, defaultShellPath: resolveDefaultShellPath(), root: root}, nil
+	shell := resolveDefaultShellPath()
+	return &Workspace{
+		path:             abs,
+		displayPath:      displayPath,
+		defaultShellPath: shell,
+		shellVersion:     sync.OnceValues(func() (string, error) { return probeShellVersion(shell) }),
+		root:             root,
+	}, nil
 }
 
 // Path returns the absolute path used to identify the workspace to processes
@@ -48,6 +60,13 @@ func (w *Workspace) Path() string {
 // DefaultShellPath returns the shell selected when this workspace was opened.
 func (w *Workspace) DefaultShellPath() string {
 	return w.defaultShellPath
+}
+
+// DefaultShellVersion returns the major.minor version of a PowerShell
+// default shell, or "" for other shells. Only the first call runs the
+// shell, for at most a couple of seconds.
+func (w *Workspace) DefaultShellVersion() (string, error) {
+	return w.shellVersion()
 }
 
 // DisplayPath returns the stable user-facing form of Path. Locations inside
@@ -70,6 +89,43 @@ func (w *Workspace) OSRoot() *os.Root {
 // Close releases the workspace root.
 func (w *Workspace) Close() error {
 	return w.root.Close()
+}
+
+// LocalPath converts name, a path relative to the workspace at root written
+// in the platform's syntax, to the slash-separated form fs.FS and os.Root take.
+// It rejects absolute paths, paths that leave the workspace, and names the
+// platform cannot store, so every tool reports them the same way.
+func LocalPath(root, name string) (string, error) {
+	if name == "" {
+		return "", errors.New("path must not be empty")
+	}
+	if filepath.IsAbs(name) || filepath.VolumeName(name) != "" || os.IsPathSeparator(name[0]) {
+		if rel, err := filepath.Rel(root, name); err == nil && filepath.IsAbs(name) && filepath.IsLocal(rel) {
+			return "", fmt.Errorf("path must be workspace-relative, not absolute: use %q", filepath.ToSlash(rel))
+		}
+		return "", errors.New("path must be workspace-relative, not absolute")
+	}
+	// On Windows, Abs cleans names as os.Root does, dropping trailing dots and
+	// spaces, so callers report the name the file actually gets.
+	base, err := filepath.Abs(root)
+	if err != nil {
+		return "", err
+	}
+	full, err := filepath.Abs(filepath.Join(base, name))
+	if err != nil {
+		return "", err
+	}
+	rel, err := filepath.Rel(base, full)
+	if err != nil {
+		return "", fmt.Errorf("%q is not a valid file name", name)
+	}
+	if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", errors.New("path is outside the workspace")
+	}
+	if !filepath.IsLocal(rel) {
+		return "", fmt.Errorf("%q is not a valid file name", name)
+	}
+	return filepath.ToSlash(rel), nil
 }
 
 func userRelativePath(path, home string) string {

@@ -12,6 +12,9 @@ BITS_FAKE_BACKEND=1 bits run --delivery adeep --prompt 'say("hi")'
 
 Conversations live in memory for the process: `/resume` works within a
 session, but an id from a previous run is not found.
+Each is titled by its first message until its first turn ends, which then
+saves and streams `Fake generated title N`, N counting the session's
+conversations, as the server does with the title it generates.
 
 ## Scripts
 
@@ -22,6 +25,7 @@ a, b = call([("list_files", {"path": "."}), ("grep_files", {"pattern": "TODO"})]
 g = call("approval_request", {"tool_name": "delete_dashboard", "tool_args": {}}); say("deleted" if g.ok else "kept")
 load("questions.star", "ask_user_question"); ask_user_question()
 load("disclosure.star", "all"); all()
+load("grouping.star", "investigation"); investigation()
 ```
 
 Reusable scripts for tests and manual TUI previews live together in
@@ -29,24 +33,43 @@ Reusable scripts for tests and manual TUI previews live together in
 `load("notices.star", "rate_limit"); rate_limit()` from any working directory.
 The runner bundles these scripts; a file with the same name in the working
 directory takes precedence. Full paths below the working directory also work.
-The files cover approvals, command wrapping, links, notices, disclosure, and
-questions.
+The files cover approvals, command wrapping and background commands, links,
+notices, disclosure, tool grouping, questions, follow-up suggestions
+(`load("follow_ups.star", "suggest"); suggest()`), code execution
+(`load("code_exec.star", "all"); all()`), background tasks
+(`load("tasks.star", "investigation"); investigation()`), and injected memories
+(`load("memories.star", "injected"); injected()`).
 
-For visualizations, run `BITS_FAKE_BACKEND=1` with a built ddviz helper and
-load `widgets.star`. Only assistant messages are faked: rendering still requires
-a stored Bits login with Datadog MCP visualization access and macOS 13+.
+For visualizations, run `BITS_FAKE_BACKEND=1 BITS_VIZ=snapshot` and load
+`widgets.star`. Only assistant messages are faked: rendering still requires a
+stored Bits login with snapshot access. ddviz can render legacy charts with
+a Bits login that has read-only MCP access. The fake opens no app relay session.
+
+To see a real app in ddviz, pass a real conversation to `--conversation`: the
+fake opens it empty, and `saved()` shows the app saved at one of its messages.
+Opening the app restores it from Datadog with a live relay session, so its
+tool calls and data are real. The ids come from a conversation where the
+assistant answered with an app (`BITS_PROFILE=web_ui`).
+
+```sh
+BITS_FAKE_BACKEND=1 bits --conversation CONVERSATION_ID
+```
+
+```text
+load("widgets.star", "saved"); saved("MESSAGE_ID")
+```
 
 ```text
 load("widgets.star", "gallery"); gallery()
-load("widgets.star", "timing"); timing(1700000000000, 1700003600000)
+load("widgets.star", "timing"); timing(1700000000, 1700003600)
 load("widgets.star", "burst"); burst()
 load("widgets.star", "revision"); revision()
 load("widgets.star", "failures"); failures()
 ```
 
 Replace the timing example with a historical interval within your account's
-metric retention, in Unix milliseconds. Check its axis in both the preview and
-interactive pane. The gallery exercises scrolling, resizing, and reopening;
+metric retention, in Unix seconds. The fixture sends the same interval for an
+app and a legacy chart so their previews and links can be compared. The gallery exercises scrolling, resizing, and reopening;
 the burst exercises queued previews and conversation changes. `revision()`
 replaces a widget after two seconds (`delay="10s"` gives more time to open it).
 Failures include invalid definitions and a legacy tile without a definition;
@@ -58,12 +81,16 @@ inline preview.
 | --- | --- |
 | `say(text)`, `think(text)` | streamed answer text or reasoning |
 | `random(seed=None, size=None)` | a pseudo-random answer, at least `size` Markdown bytes |
-| `tool(name, input, out=, err=, ns=, title=, detail=, stream=)` or `tool([(name, input, out), …])` | server tool calls, then their results |
+| `tool(name, input, out=, err=, ns=, title=, detail=, stream=, delay=)` or `tool([(name, input, out), …])` | server tool calls, then their results; `delay="3s"` keeps the calls running that long |
 | `call(name, input, stream=)` or `call([(name, input), …])` | one round of client tool calls, run by the real engine; returns results with `ok`, `status`, `title`, `output` |
-| `raw(content, results=, id=)` | any other wire content, through the real decoder |
+| `raw(content, results=, id=, is_error=)` | any other wire content, through the real decoder; `is_error=True` marks a turn error, as the server does for rate and context limits |
+| `task(name, updates, agent=, every=, status=, follow_ups=)` | a started background task, then one update every `every` (`2s`) and a final one with `status` (`succeeded`); a succeeded final update carries `follow_ups` as a `suggest_follow_ups` call, as an investigation's does; returns its id |
 | `fail(status)`, `fail("net")`, `fail("timeout")` | a backend failure after the output so far |
 | `sleep("2s")` | a stall |
 | `breakpoint(name)` | nothing; stops until continued ([Breakpoints](#breakpoints)) |
+| `shared_by(user)` | nothing; the conversation now belongs to `user`, who shared it with you ([Shared conversations](#shared-conversations)) |
+| `stops()` | nothing; returns how many times Esc asked to stop one of the conversation's turns |
+| `fail_stop()` | nothing; later stop requests fail, so Esc cannot confirm the stop |
 | `push_conversation(fn, …, title=)` | nothing; records a new conversation, returns its id ([Pushed conversations](#pushed-conversations)) |
 | `load("file.star", "name", …)` | imports definitions from a module below the script root (the working directory), or a bundled fixture by filename |
 | `help()` | the built-ins and the client tools' input schemas |
@@ -135,6 +162,8 @@ the only turn of the conversation that opens:
 BITS_FAKE_BACKEND=1 bits --conversation 'load("questions.star", "ask_user_question"); ask_user_question()'
 ```
 
+An id opens an empty conversation under it instead, as `saved()` needs.
+
 In a session, `push_conversation` takes functions as the turns, in order,
 and returns the id to open with `/resume`:
 
@@ -150,6 +179,20 @@ load("questions.star", "ask_user_question"); say(push_conversation(lambda: say("
 - A turn is called again when it resumes, so its function and the globals it
   reaches are frozen when pushed.
 - A replayed round returns its earlier id instead of pushing again.
+
+## Shared conversations
+
+`shared_by(user)` gives the conversation it runs in to `user`, who shares it
+with you for the server's default 456 days. As on the server, its history
+names `user` as the owner, it leaves your `/resume` list, `/share` and
+`/rename` get 403, and a turn gets 404. Open one at startup to see the
+read-only view:
+
+```sh
+BITS_FAKE_BACKEND=1 bits --conversation 'say("Findings"); shared_by("coworker")'
+```
+
+The fake does not fork, so `/fork` is unsupported there.
 
 ## Tests
 

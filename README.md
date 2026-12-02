@@ -30,6 +30,7 @@ Open your project and launch Bits:
 ```sh
 cd your-project
 bits
+bits "why is checkout latency up?"   # start with a first message
 ```
 
 On first launch, choose your Datadog site and sign in through your browser.
@@ -45,15 +46,24 @@ server. Type `@` to find services, monitors, incidents, and dashboards.
 - `/resume` selects a saved conversation.
 - `/fork` (or `/branch`) copies the saved conversation and continues in the copy.
   It leaves the original conversation and your working directory unchanged.
+- `/rename [title]` renames the current conversation. Without a title, Bits
+  asks for one.
 - `/web` opens the current conversation in Datadog.
+- `/share [30d|off]` shares the conversation with your org; `off` unshares it.
+- `/export` copies the whole conversation to your clipboard as Markdown
+- `/skills-library` opens the Skills Library.
 
-You can also resume by ID:
+You can also resume by ID or by its Datadog link:
 
 ```sh
 bits --conversation YOUR_CONVERSATION_ID
+bits --conversation https://app.datadoghq.com/bits/chat/YOUR_CONVERSATION_ID
 ```
 
 Run `bits --help` for CLI commands, or type `/` in chat to find chat commands.
+
+See [widget previews](CONTRIBUTING.md#widget-previews) for inline image
+requirements and the `BITS_GRAPHICS=auto|on|off` override.
 
 ## Permissions
 
@@ -72,6 +82,20 @@ bits --permissions skip-permissions
 ```
 
 Full access allows actions without asking for approval.
+
+## Turbo mode
+
+Turbo answers faster at the same quality, and costs more. Use `/turbo` to pick
+Standard or Turbo, or `/turbo on` and `/turbo off`. A change applies from the
+next turn, and the footer shows `Turbo` while it is on. To start in Turbo:
+
+```sh
+bits --turbo
+```
+
+Your organization must have Turbo enabled. When it does not, Bits runs Standard
+without an error, so the footer cannot tell. HIPAA-compliant organizations
+cannot use Turbo: their turns fail with an error until you switch it off.
 
 ## Project instructions
 
@@ -144,6 +168,31 @@ Actions that need approval are denied by default. Add
 `--permissions skip-permissions` to allow them without prompts.
 See the [noninteractive guide](internal/headless/adeep/README.md) for output fields,
 exit codes, and authentication details.
+
+## Use Bits in your editor
+
+`bits acp` serves the [Agent Client Protocol](https://agentclientprotocol.com)
+on stdio, so editors such as Zed run Bits as an agent. In Zed, add it to your
+settings:
+
+```json
+{
+  "agent_servers": {
+    "Bits": { "type": "custom", "command": "bits", "args": ["acp"] }
+  }
+}
+```
+
+Each editor thread is a Bits conversation in the thread's project folder, and
+reopening a thread restores it. The editor asks before gated actions, and its
+thread settings pick the permissions mode and the reasoning level, which the
+backend feature-flags. Sign in with `bits login` first, or from the editor,
+which offers it when you are signed out: Zed runs the login in a terminal, and
+other editors have Bits open your browser. To sign in from the editor to a site
+other than US1, add `"--site", "datadoghq.eu"` (your site) after `"acp"` in
+`args`.
+Questions Bits asks need an editor that renders forms, as Zed does. Editor MCP
+servers and listing past conversations are not supported yet.
 
 ## Contributing
 

@@ -13,9 +13,13 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"uuid"
 
 	"github.com/datadog-labs/bits-cli/internal/textsafe"
 )
+
+// testConversationID names the conversation of a test turn.
+const testConversationID = "0b6f1a52-2f2c-4c43-9a3e-1d2b3c4d5e6f"
 
 // testClient points a Client at h with the httptest server's client for both
 // the streaming and non-streaming paths. StreamIdleTimeout is left zero so it
@@ -63,6 +67,11 @@ func textLine(convID, content string) string {
 // keepaliveLine builds one server keepalive line (no structured_message).
 func keepaliveLine(convID string) string {
 	return fmt.Sprintf(`{"data":{"type":"assistant-response","attributes":{"conversation_id":%q,"structured_message":null}}}`+"\n\n", convID)
+}
+
+// titleLine builds one title update line, which carries no structured_message.
+func titleLine(convID, title string) string {
+	return fmt.Sprintf(`{"data":{"type":"assistant-response","attributes":{"conversation_id":%q,"structured_message":null,"conversation_title":%q}}}`+"\n\n", convID, title)
 }
 
 func writeStream(t *testing.T, w http.ResponseWriter, lines ...string) {
@@ -142,7 +151,7 @@ func TestDo_FallsBackToRawBodyWhenNotJSONAPI(t *testing.T) {
 		w.WriteHeader(http.StatusBadGateway)
 		_, _ = fmt.Fprint(w, "upstream exploded")
 	})
-	_, err := c.UserConversations(context.Background())
+	_, err := c.UserConversations(context.Background(), UserConversationsInput{})
 	var apiErr *APIError
 	if !errors.As(err, &apiErr) {
 		t.Fatalf("expected *APIError, got %v", err)
@@ -155,6 +164,23 @@ func TestDo_FallsBackToRawBodyWhenNotJSONAPI(t *testing.T) {
 	}
 	if !errors.Is(err, ErrServer) {
 		t.Errorf("502 should unwrap to ErrServer")
+	}
+}
+
+// Without a page size the request stays bare, so the server keeps its default.
+func TestUserConversationsSendsPageSizeOnlyWhenSet(t *testing.T) {
+	for in, want := range map[UserConversationsInput]string{{}: "", {PageSize: 16}: "page_size=16"} {
+		var got string
+		c := testClient(t, func(w http.ResponseWriter, r *http.Request) {
+			got = r.URL.RawQuery
+			_, _ = fmt.Fprint(w, conversationsBody)
+		})
+		if _, err := c.UserConversations(context.Background(), in); err != nil {
+			t.Fatalf("%+v: %v", in, err)
+		}
+		if got != want {
+			t.Errorf("%+v: query = %q, want %q", in, got, want)
+		}
 	}
 }
 
@@ -204,6 +230,7 @@ func TestCurrentUserFetchesProfileAndMatchingOrganization(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := CurrentUser{
+		ID:             "user-uuid",
 		Name:           "Bits User",
 		Handle:         "bits.user@example.com",
 		Email:          "bits.user@example.com",
@@ -223,7 +250,7 @@ func TestSend_StreamsTextAndConversationID(t *testing.T) {
 		writeStream(t, w, textLine("conv-xyz", "hello "), textLine("conv-xyz", "world"))
 	})
 	var got strings.Builder
-	convID, err := c.Send(context.Background(), "hi", SendOptions{}, func(ar AssistantResponse) error {
+	convID, err := c.Send(context.Background(), "hi", SendOptions{ConversationID: testConversationID}, func(ar AssistantResponse) error {
 		if ct := ar.Data.Attributes.StructuredMessage.Content; ct.Kind() == KindText {
 			got.WriteString(ct.TextBody())
 		}
@@ -260,7 +287,7 @@ func TestSend_RequiresConfiguredResponseHeaderBeforeStreaming(t *testing.T) {
 			c.RequiredStreamHeaderName = "X-Request-Accepted"
 			c.RequiredStreamHeaderValue = "expected-value"
 			called := false
-			_, err := c.Send(context.Background(), "hi", SendOptions{}, func(AssistantResponse) error {
+			_, err := c.Send(context.Background(), "hi", SendOptions{ConversationID: testConversationID}, func(AssistantResponse) error {
 				called = true
 				return nil
 			})
@@ -283,7 +310,7 @@ func TestSend_RequiredResponseHeaderRejectsRedirect(t *testing.T) {
 	c.RequiredStreamHeaderName = "X-Request-Accepted"
 	c.RequiredStreamHeaderValue = "expected-value"
 	called := false
-	_, err := c.Send(context.Background(), "hi", SendOptions{}, func(AssistantResponse) error {
+	_, err := c.Send(context.Background(), "hi", SendOptions{ConversationID: testConversationID}, func(AssistantResponse) error {
 		called = true
 		return nil
 	})
@@ -299,7 +326,7 @@ func TestSubscribe_StreamsTaskReplayMarkerAndLive(t *testing.T) {
 			r.URL.Query().Get("subtask_id") != "assistant-task.1" {
 			t.Errorf("request = %s %s", r.Method, r.URL)
 		}
-		writeStream(t, w, textLine(id, "replayed"), keepaliveLine(id),
+		writeStream(t, w, textLine(id, "replayed"), keepaliveLine(id), titleLine(id, "Ignored"),
 			`{"data":{"type":"assistant-response","attributes":{"structured_message":{"role":"assistant","message_id":"replay_complete","content":{"type":"replay_complete","replay_kind":"full"}}}}}`+"\n\n",
 			textLine(id, "live"))
 	})
@@ -317,27 +344,47 @@ func TestSubscribe_StreamsTaskReplayMarkerAndLive(t *testing.T) {
 	}
 }
 
-func TestSend_EmptyConversationIDCreatesOnFirstTurn(t *testing.T) {
-	var request Request
-	c := testClient(t, func(w http.ResponseWriter, r *http.Request) {
-		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
-			t.Fatalf("decode request: %v", err)
-		}
-		writeStream(t, w, textLine("created-on-send", "hello"))
-	})
-
-	conversationID, err := c.Send(context.Background(), "first prompt", SendOptions{}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if request.Data.Attributes.ConversationID != "" {
-		t.Fatalf("request conversation id = %q, want empty", request.Data.Attributes.ConversationID)
-	}
-	if request.Data.Attributes.Message != "first prompt" {
-		t.Fatalf("request message = %#v", request.Data.Attributes.Message)
-	}
-	if conversationID != "created-on-send" {
-		t.Fatalf("returned conversation id = %q, want server-assigned id", conversationID)
+// A turn goes to its conversation's endpoint, named the same in the path and
+// the body. An id the path cannot carry unchanged never reaches the server.
+func TestSend_NamesTheConversationInPathAndBody(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		id      string
+		invalid bool
+	}{
+		{name: "new conversation", id: uuid.NewV4().String()},
+		{name: "existing conversation", id: testConversationID},
+		{name: "missing id", id: "", invalid: true},
+		{name: "id the path would change", id: "a/b", invalid: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var request Request
+			requests := 0
+			c := testClient(t, func(w http.ResponseWriter, r *http.Request) {
+				requests++
+				if want := "/api/v2/assistant/conversation/" + test.id; r.Method != http.MethodPost || r.URL.EscapedPath() != want {
+					t.Errorf("request = %s %s, want POST %s", r.Method, r.URL.EscapedPath(), want)
+				}
+				if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+					t.Errorf("decode request: %v", err)
+				}
+				writeStream(t, w, textLine(test.id, "hello"))
+			})
+			id, err := c.Send(context.Background(), "first prompt", SendOptions{ConversationID: test.id}, nil)
+			if test.invalid {
+				if err == nil || requests != 0 {
+					t.Fatalf("error = %v after %d requests, want a local rejection", err, requests)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			attrs := request.Data.Attributes
+			if attrs.ConversationID != test.id || attrs.Message != "first prompt" || id != test.id {
+				t.Fatalf("body conversation %q, message %#v, returned %q; want %q", attrs.ConversationID, attrs.Message, id, test.id)
+			}
+		})
 	}
 }
 
@@ -349,7 +396,7 @@ func TestSend_IncludesModelAndInferenceMode(t *testing.T) {
 		}
 		writeStream(t, w)
 	})
-	_, err := c.Send(context.Background(), "hello", SendOptions{Model: "openai/gpt-5.5", InferenceMode: "deep"}, nil)
+	_, err := c.Send(context.Background(), "hello", SendOptions{ConversationID: testConversationID, Model: "openai/gpt-5.5", InferenceMode: "deep"}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -412,7 +459,7 @@ func TestSend_DefaultsToCLIProfile(t *testing.T) {
 		writeStream(t, w)
 	})
 
-	if _, err := c.Send(context.Background(), "hi", SendOptions{}, nil); err != nil {
+	if _, err := c.Send(context.Background(), "hi", SendOptions{ConversationID: testConversationID}, nil); err != nil {
 		t.Fatalf("Send: %v", err)
 	}
 	if gotProfile != "cli" {
@@ -430,7 +477,7 @@ func TestSend_PreservesExplicitProfile(t *testing.T) {
 		writeStream(t, w)
 	})
 
-	if _, err := c.Send(context.Background(), "hi", SendOptions{Profile: ProfileWebUI}, nil); err != nil {
+	if _, err := c.Send(context.Background(), "hi", SendOptions{ConversationID: testConversationID, Profile: ProfileWebUI}, nil); err != nil {
 		t.Fatalf("Send: %v", err)
 	}
 	if got != "web_ui" {
@@ -446,7 +493,7 @@ func TestSend_SurfacesInBandError(t *testing.T) {
 		)
 	})
 	var lines int
-	convID, err := c.Send(context.Background(), "hi", SendOptions{}, func(ar AssistantResponse) error {
+	convID, err := c.Send(context.Background(), "hi", SendOptions{ConversationID: testConversationID}, func(ar AssistantResponse) error {
 		if ar.Data.Attributes.StructuredMessage.Content.Kind() == KindText {
 			lines++
 		}
@@ -485,7 +532,7 @@ func TestSend_IdleTimeout(t *testing.T) {
 	c.StreamIdleTimeout = 50 * time.Millisecond
 
 	start := time.Now()
-	_, err := c.Send(context.Background(), "hi", SendOptions{}, nil)
+	_, err := c.Send(context.Background(), "hi", SendOptions{ConversationID: testConversationID}, nil)
 	elapsed := time.Since(start)
 	if err == nil {
 		t.Fatal("expected an idle-timeout error")
@@ -512,7 +559,7 @@ func TestSend_CallerCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	go func() { time.Sleep(50 * time.Millisecond); cancel() }()
 
-	_, err := c.Send(ctx, "hi", SendOptions{}, nil)
+	_, err := c.Send(ctx, "hi", SendOptions{ConversationID: testConversationID}, nil)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("expected context.Canceled, got %v", err)
 	}
@@ -526,7 +573,7 @@ func TestSend_HandlesLargeLine(t *testing.T) {
 		writeStream(t, w, textLine("conv-1", big))
 	})
 	var got int
-	_, err := c.Send(context.Background(), "hi", SendOptions{}, func(ar AssistantResponse) error {
+	_, err := c.Send(context.Background(), "hi", SendOptions{ConversationID: testConversationID}, func(ar AssistantResponse) error {
 		got = len(ar.Data.Attributes.StructuredMessage.Content.TextBody())
 		return nil
 	})
@@ -544,20 +591,28 @@ func TestSend_SkipsKeepalive(t *testing.T) {
 			keepaliveLine("conv-1"),
 			textLine("conv-1", "real content"),
 			keepaliveLine("conv-1"),
+			titleLine("conv-1", "Checkout latency"),
 		)
 	})
 	var calls int
-	var got string
-	convID, err := c.Send(context.Background(), "hi", SendOptions{}, func(ar AssistantResponse) error {
+	var got, title string
+	convID, err := c.Send(context.Background(), "hi", SendOptions{ConversationID: testConversationID}, func(ar AssistantResponse) error {
 		calls++
+		if ar.Data.Attributes.ConversationTitle != "" {
+			title = ar.Data.Attributes.ConversationTitle
+			return nil
+		}
 		got = ar.Data.Attributes.StructuredMessage.Content.TextBody()
 		return nil
 	})
 	if err != nil {
 		t.Fatalf("Send: %v", err)
 	}
-	if calls != 1 {
-		t.Errorf("callback invoked %d times, want 1 (keepalives filtered)", calls)
+	if calls != 2 {
+		t.Errorf("callback invoked %d times, want 2 (keepalives filtered, title kept)", calls)
+	}
+	if title != "Checkout latency" {
+		t.Errorf("title = %q, want %q", title, "Checkout latency")
 	}
 	if got != "real content" {
 		t.Errorf("content = %q, want %q", got, "real content")
@@ -602,7 +657,7 @@ func TestSend_KeepalivesResetIdleTimeout(t *testing.T) {
 	var got strings.Builder
 	var calls int
 	start := time.Now()
-	_, err := c.Send(context.Background(), "hi", SendOptions{}, func(ar AssistantResponse) error {
+	_, err := c.Send(context.Background(), "hi", SendOptions{ConversationID: testConversationID}, func(ar AssistantResponse) error {
 		calls++
 		got.WriteString(ar.Data.Attributes.StructuredMessage.Content.TextBody())
 		return nil
@@ -626,7 +681,7 @@ func TestSend_RejectsOversizedLine(t *testing.T) {
 		writeStream(t, w, textLine("conv-1", big))
 	})
 	c.MaxLineBytes = 128 * 1024
-	_, err := c.Send(context.Background(), "hi", SendOptions{}, nil)
+	_, err := c.Send(context.Background(), "hi", SendOptions{ConversationID: testConversationID}, nil)
 	if err == nil {
 		t.Fatal("expected an error for an oversized line")
 	}
@@ -647,7 +702,7 @@ func TestDo_RetriesTransientStatusThenSucceeds(t *testing.T) {
 	})
 	c.MaxRetries = 2
 	c.RetryBaseDelay = time.Millisecond
-	if _, err := c.UserConversations(context.Background()); err != nil {
+	if _, err := c.UserConversations(context.Background(), UserConversationsInput{}); err != nil {
 		t.Fatalf("UserConversations: %v", err)
 	}
 	if got := n.Load(); got != 3 {
@@ -663,7 +718,7 @@ func TestDo_ExhaustsRetriesThenReturnsError(t *testing.T) {
 	})
 	c.MaxRetries = 2
 	c.RetryBaseDelay = time.Millisecond
-	_, err := c.UserConversations(context.Background())
+	_, err := c.UserConversations(context.Background(), UserConversationsInput{})
 	if !errors.Is(err, ErrServer) {
 		t.Fatalf("want ErrServer, got %v", err)
 	}
@@ -690,6 +745,40 @@ func TestDo_DoesNotRetryNonRetryableStatus(t *testing.T) {
 	}
 }
 
+func TestStopRetriesTransientFailures(t *testing.T) {
+	for _, test := range []struct {
+		name     string
+		statuses []int
+		want     error
+		attempts int32
+	}{
+		{name: "stopped", statuses: []int{http.StatusNoContent}, attempts: 1},
+		{name: "timed out then stopped", statuses: []int{http.StatusGatewayTimeout, http.StatusNoContent}, attempts: 2},
+		{name: "not permitted", statuses: []int{http.StatusForbidden}, want: ErrForbidden, attempts: 1},
+		{name: "keeps failing", statuses: []int{http.StatusGatewayTimeout}, want: ErrServer, attempts: 3},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var n atomic.Int32
+			c := testClient(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodPost || r.URL.Path != "/api/v2/assistant/conversation/cid/stop" {
+					t.Errorf("request = %s %s", r.Method, r.URL.Path)
+				}
+				i := min(int(n.Add(1)), len(test.statuses)) - 1
+				w.WriteHeader(test.statuses[i])
+			})
+			c.MaxRetries = 2
+			c.RetryBaseDelay = time.Millisecond
+			err := c.Stop(context.Background(), "cid")
+			if (test.want == nil) != (err == nil) || test.want != nil && !errors.Is(err, test.want) {
+				t.Fatalf("err = %v, want %v", err, test.want)
+			}
+			if got := n.Load(); got != test.attempts {
+				t.Errorf("attempts = %d, want %d", got, test.attempts)
+			}
+		})
+	}
+}
+
 func TestSend_DoesNotRetry(t *testing.T) {
 	// The streaming POST must never retry: the API has no idempotency key, so a
 	// retried turn would be recorded twice.
@@ -701,7 +790,7 @@ func TestSend_DoesNotRetry(t *testing.T) {
 	})
 	c.MaxRetries = 5
 	c.RetryBaseDelay = time.Millisecond
-	_, err := c.Send(context.Background(), "hi", SendOptions{}, nil)
+	_, err := c.Send(context.Background(), "hi", SendOptions{ConversationID: testConversationID}, nil)
 	if !errors.Is(err, ErrServer) {
 		t.Fatalf("want ErrServer, got %v", err)
 	}
@@ -728,7 +817,7 @@ func TestUnauthorizedMarksOAuthTokenStaleWithoutRetry(t *testing.T) {
 			c.MaxRetries = 3
 			var requestErr error
 			if streaming {
-				_, requestErr = c.Send(context.Background(), "hi", SendOptions{}, nil)
+				_, requestErr = c.Send(context.Background(), "hi", SendOptions{ConversationID: testConversationID}, nil)
 			} else {
 				_, requestErr = c.ExperimentalToolFlags(context.Background())
 			}
@@ -979,7 +1068,7 @@ func TestHTTPAPIErrorSanitizesEnvelopeText(t *testing.T) {
 		w.WriteHeader(http.StatusBadGateway)
 		_, _ = w.Write(body)
 	})
-	_, err := c.Send(context.Background(), "hi", SendOptions{}, nil)
+	_, err := c.Send(context.Background(), "hi", SendOptions{ConversationID: testConversationID}, nil)
 	assertSanitizedEnvelopeError(t, err)
 }
 
@@ -987,7 +1076,7 @@ func TestStreamAPIErrorSanitizesEnvelopeText(t *testing.T) {
 	c := testClient(t, func(w http.ResponseWriter, _ *http.Request) {
 		writeStream(t, w, string(envelopeJSON(t, envelopeDetail)))
 	})
-	_, err := c.Send(context.Background(), "hi", SendOptions{}, nil)
+	_, err := c.Send(context.Background(), "hi", SendOptions{ConversationID: testConversationID}, nil)
 	assertSanitizedEnvelopeError(t, err)
 }
 
@@ -996,7 +1085,7 @@ func TestSendDecodeErrorCapsRawLine(t *testing.T) {
 	c := testClient(t, func(w http.ResponseWriter, _ *http.Request) {
 		writeStream(t, w, long)
 	})
-	_, err := c.Send(context.Background(), "hi", SendOptions{}, nil)
+	_, err := c.Send(context.Background(), "hi", SendOptions{ConversationID: testConversationID}, nil)
 	if err == nil || !strings.Contains(err.Error(), "decode stream line") {
 		t.Fatalf("error = %v, want a decode stream line error", err)
 	}

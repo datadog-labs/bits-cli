@@ -1,7 +1,12 @@
 package chat
 
 import (
+	"cmp"
+	"fmt"
+	"slices"
 	"strings"
+
+	"charm.land/lipgloss/v2"
 
 	"github.com/datadog-labs/bits-cli/internal/agent"
 	"github.com/datadog-labs/bits-cli/internal/assistant"
@@ -35,6 +40,7 @@ type renderContext struct {
 	sty        Styles
 	frame      int
 	disclosure disclosure
+	live       bool // see presentationItem.live
 }
 
 // RenderBlock renders a block without a trailing newline.
@@ -45,6 +51,8 @@ func RenderBlock(it agent.Block, width int, sty Styles, frame int) string {
 
 type blockRenderer struct {
 	markdown markdownRenderer
+	// nested renders MarkdownNested; each renderer caches one style's setup.
+	nested markdownRenderer
 }
 
 // RenderBlock renders a block without a trailing newline.
@@ -56,12 +64,14 @@ func (r *blockRenderer) RenderBlock(it agent.Block, width int, sty Styles, frame
 		return renderReasoning(it, width, sty, frame)
 	case assistant.KindToolCall, assistant.KindToolResult:
 		return renderTool(it, width, sty, frame)
-	case assistant.KindWidget:
-		return renderWidget(it, width, sty)
 	case assistant.KindDashboard:
 		return renderDashboard(it, width, sty)
 	case assistant.KindProgress:
 		return r.renderProgress(it, width, sty)
+	case assistant.KindMemory:
+		return renderMemoryGroup(it, renderContext{width: width, sty: sty, frame: frame})
+	case assistant.KindApp, assistant.KindWidget:
+		return renderView(it, width, sty)
 	case assistant.KindTurnMarker, assistant.KindStop,
 		assistant.KindInternal, assistant.KindUnknown:
 		return fallback(it, width, sty)
@@ -85,34 +95,11 @@ func (r *blockRenderer) renderText(it agent.Block, width int, sty Styles) string
 // renderUser renders the user prompt with a hanging indent, below read-only
 // chips for the context it was sent with, laid out as in the composer.
 func renderUser(text string, context []assistant.ContextEntity, width int, sty Styles) string {
-	text = escape.Multiline(text)
-	marker := sty.Input.Prompt
-	w := sty.Input.PromptWidth()
-	indent := strings.Repeat(" ", w)
-
-	inner := max(1, width-sty.Input.Block.GetHorizontalFrameSize())
-
-	var lines []string
-	if len(context) > 0 {
-		chips := make([]components.Chip, len(context))
-		for i, entity := range context {
-			chips[i] = components.EntityChip(string(entity.Type), entity.ID, entity.Label, false)
-		}
-		placed := components.LayoutChips(sty.Input.Chip, chips, max(1, inner-w), 1, -1)
-		for _, row := range components.ChipRows(sty.Input.Chip, placed) {
-			lines = append(lines, sty.Input.Chip.Gap.Render(indent)+row)
-		}
-		// Same blank row as the composer between the chips and the prompt.
-		lines = append(lines, "")
+	chips := make([]components.Chip, len(context))
+	for i, entity := range context {
+		chips[i] = components.EntityChip(string(entity.Type), entity.ID, entity.Label, false)
 	}
-	for i, ln := range textwrap.WrapProse(inner-w, text, nil) {
-		if i == 0 {
-			lines = append(lines, sty.Input.Marker.Render(marker)+sty.Input.Text.Render(ln))
-			continue
-		}
-		lines = append(lines, sty.Input.Text.Render(indent+ln))
-	}
-	return sty.Input.Block.Width(width).Render(strings.Join(lines, "\n"))
+	return components.RenderInputMessage(components.InputMessage{Text: text, Chips: chips}, width, sty.Input).View
 }
 
 // renderReasoning renders model thinking in its compact, header-only view. An
@@ -128,12 +115,16 @@ func renderReasoning(it agent.Block, width int, sty Styles, frame int) string {
 // hasReasoningText reports whether a reasoning group has text to expand. It
 // skips escaping to stay cheap, since List asks on every layout pass.
 func hasReasoningText(blocks []agent.Block) bool {
-	for _, block := range blocks {
-		if block.Thinking != nil && strings.TrimSpace(block.Thinking.Content) != "" {
-			return true
-		}
+	return slices.ContainsFunc(blocks, func(block agent.Block) bool { return reasoningText(block) != "" })
+}
+
+// reasoningText is the thinking a block can show. Redacted thinking has none:
+// history stores a "[redacted]" placeholder in its content.
+func reasoningText(block agent.Block) string {
+	if block.Thinking == nil || block.Thinking.Redacted {
+		return ""
 	}
-	return false
+	return strings.TrimSpace(escape.Multiline(block.Thinking.Content))
 }
 
 // renderReasoningGroup renders adjacent thinking blocks as one activity row.
@@ -147,13 +138,17 @@ func renderReasoningGroup(blocks []agent.Block, c renderContext) string {
 			state = agent.ToolRunning
 			label = "Reasoning" + activityEllipsis(c.frame, c.sty.Motion)
 		}
-		if block.Thinking != nil {
-			if text := strings.TrimSpace(escape.Multiline(block.Thinking.Content)); text != "" {
-				parts = append(parts, text)
-			}
+		if text := reasoningText(block); text != "" {
+			parts = append(parts, text)
 		}
 	}
-	header := renderActivityHeader(state, label, "", c)
+	note := ""
+	if c.live && len(parts) > 0 {
+		// The newest thinking is the model's intent: a note on the work it
+		// leads to, so it takes the detail style rather than a tool name's.
+		label, note = "", collapseWS(parts[len(parts)-1])
+	}
+	header := renderActivityHeader(state, label, note, c)
 	if c.disclosure == compactView || len(parts) == 0 {
 		return header
 	}
@@ -161,11 +156,18 @@ func renderReasoningGroup(blocks []agent.Block, c renderContext) string {
 	return header + "\n" + renderRows(rows, c.width, c.sty.ToolDetail, c.sty)
 }
 
-// renderWidget summarizes a widget.
-func renderWidget(it agent.Block, width int, sty Styles) string {
-	label := "widget"
-	if title := widgetTitle(it); title != "" {
-		label = "widget: " + title
+// renderView summarizes a visualization until the widgets component gives it a view.
+func renderView(it agent.Block, width int, sty Styles) string {
+	label := "view"
+	if it.Widget != nil {
+		label = "widget"
+		if it.Widget.Title != "" {
+			label += ": " + escape.SingleLine(it.Widget.Title)
+		}
+	} else if it.App != nil {
+		if title := it.App.Summary().Title; title != "" {
+			label = "view: " + escape.Inline(title)
+		}
 	}
 	return textwrap.WrapProseText(width, "["+label+"]", sty.Meta)
 }
@@ -177,6 +179,34 @@ func renderDashboard(it agent.Block, width int, sty Styles) string {
 		label = "dashboard: " + escape.Inline(it.Dashboard.Title)
 	}
 	return textwrap.WrapProseText(width, "["+label+"]", sty.Meta)
+}
+
+// renderMemoryGroup renders the header of the memories added to the agent's
+// context. Its children are one renderMemory step per memory.
+func renderMemoryGroup(it agent.Block, c renderContext) string {
+	if it.Memory == nil {
+		return fallback(it, c.width, c.sty)
+	}
+	label := fmt.Sprintf("%d memories found", len(it.Memory.Memories))
+	if len(it.Memory.Memories) == 1 {
+		label = "1 memory found"
+	}
+	return renderActivityHeader(agent.ToolSuccess, label, "", c)
+}
+
+// renderMemory renders one memory as a step titled by the memory. Its full
+// view adds the memory's markdown as the model saw it.
+func (r *blockRenderer) renderMemory(memory assistant.RetrievedMemory, c renderContext) string {
+	header := renderActivityHeader(agent.ToolSuccess, cmp.Or(escape.Inline(memory.Title), "Untitled memory"), "", c)
+	if c.disclosure == compactView || !hasMemoryText(memory) {
+		return header
+	}
+	rows := strings.Split(r.nested.Render(memory.Preview, max(1, c.width-4), c.sty.MarkdownNested), "\n")
+	return header + "\n" + renderRows(rows, c.width, lipgloss.NewStyle(), c.sty)
+}
+
+func hasMemoryText(memory assistant.RetrievedMemory) bool {
+	return strings.TrimSpace(memory.Preview) != ""
 }
 
 // renderProgress renders a background task update, which is markdown, quoted

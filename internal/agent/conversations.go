@@ -5,9 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/datadog-labs/bits-cli/internal/assistant"
 )
+
+// ownerLookupTimeout bounds the optional check of who owns a loaded
+// conversation.
+const ownerLookupTimeout = 5 * time.Second
 
 var (
 	ErrConversationListUnsupported = errors.New("backend does not support listing conversations")
@@ -17,10 +22,8 @@ var (
 )
 
 // ConversationListBackend is the optional Assistant API list capability.
-// The current API returns the complete list in one response; it has no paging
-// request or response fields.
 type ConversationListBackend interface {
-	UserConversations(ctx context.Context) (*assistant.UserConversationsResponse, error)
+	UserConversations(ctx context.Context, in assistant.UserConversationsInput) (*assistant.UserConversationsResponse, error)
 }
 
 type ConversationListResult struct {
@@ -34,6 +37,9 @@ type ConversationListResult struct {
 // to the engine; a Conversation must only be installed once.
 type Conversation struct {
 	id           string
+	title        string
+	sharedUntil  *time.Time
+	readOnly     bool
 	fork         ForkBoundary
 	transcript   *Transcript
 	tasks        []*task
@@ -41,13 +47,15 @@ type Conversation struct {
 }
 
 // ListConversations reads and validates summaries without taking the engine's
-// operation gate. The returned slice does not alias backend storage.
-func (e *Engine) ListConversations(ctx context.Context) ConversationListResult {
+// operation gate. A positive limit asks for only the newest limit
+// conversations; zero asks for the backend's default. The returned slice does
+// not alias backend storage.
+func (e *Engine) ListConversations(ctx context.Context, limit int) ConversationListResult {
 	backend, ok := e.backend.(ConversationListBackend)
 	if !ok {
 		return ConversationListResult{Err: ErrConversationListUnsupported}
 	}
-	response, err := backend.UserConversations(ctx)
+	response, err := backend.UserConversations(ctx, assistant.UserConversationsInput{PageSize: limit})
 	if ctx.Err() != nil {
 		err = ctx.Err()
 	}
@@ -108,6 +116,20 @@ func (e *Engine) LoadConversation(ctx context.Context, conversationID string) (*
 	}
 	conversation := conversationFromHistory(response.Data.Attributes.ForkedFrom, response.Data.Attributes.Messages)
 	conversation.id = conversationID
+	conversation.title = response.Data.Attributes.Title
+	conversation.sharedUntil = unixMilli(response.Data.Attributes.SharedExpires)
+	if owner := response.Data.Attributes.OwnerUserUUID; owner != "" {
+		// The identity is a convenience: credentials may read the history but
+		// not the profile, and the server refuses other people's turns anyway.
+		// So a conversation whose owner is unknown opens writable, and a slow
+		// lookup must not spend the deadline the history load shares.
+		identityCtx, cancel := context.WithTimeout(ctx, ownerLookupTimeout)
+		user, err := e.CurrentUser(identityCtx)
+		cancel()
+		if err == nil {
+			conversation.readOnly = owner != user.ID
+		}
+	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -130,12 +152,16 @@ func (e *Engine) InstallConversation(ctx context.Context, conversation *Conversa
 // installConversation runs on the actor, while idle or restoring.
 func (e *Engine) installConversation(conversation *Conversation) {
 	e.opts.ConversationID = conversation.id
+	e.title = conversation.title
+	e.sharedUntil = conversation.sharedUntil
+	e.readOnly = conversation.readOnly
 	e.fork = conversation.fork
 	e.opts.MessageHistory = nil
 	e.resetContext()
 	e.transcript = conversation.transcript
 	e.usage = nil
 	e.continuation = conversation.continuation
+	e.queue = nil
 	e.setTasks(conversation.tasks)
 }
 
@@ -193,17 +219,25 @@ func validateHistoryMessage(message assistant.Message) error {
 		if message.Content.Tool == nil {
 			return errors.New("tool content has no payload")
 		}
-	case assistant.KindWidget:
-		if message.Content.Widget == nil {
-			return errors.New("widget content has no payload")
-		}
 	case assistant.KindDashboard:
 		if message.Content.Dashboard == nil {
 			return errors.New("dashboard content has no payload")
 		}
+	case assistant.KindWidget:
+		if message.Content.Widget == nil {
+			return errors.New("widget content has no payload")
+		}
+	case assistant.KindApp:
+		if message.Content.App == nil {
+			return errors.New("app content has no payload")
+		}
 	case assistant.KindProgress:
 		if message.Content.Progress == nil {
 			return errors.New("progress content has no payload")
+		}
+	case assistant.KindMemory:
+		if message.Content.Memory == nil {
+			return errors.New("memory content has no payload")
 		}
 	case assistant.KindTurnMarker:
 		if message.Content.TurnStatus == nil {
@@ -218,8 +252,7 @@ func validateHistoryMessage(message assistant.Message) error {
 			return errors.New("internal content has no payload")
 		}
 	case assistant.KindUnknown:
-		// Future discriminators are retained as safe fallback labels. Their raw
-		// fields are intentionally unavailable to the renderer.
+		// Future discriminators are valid history; Transcript.fold drops them.
 	}
 	return nil
 }
@@ -255,6 +288,73 @@ func (e *Engine) ForkConversation(ctx context.Context, sourceID string) (*assist
 	return summary, ctx.Err()
 }
 
+// ConversationRenameBackend is the optional capability to retitle saved conversations.
+type ConversationRenameBackend interface {
+	RenameConversation(context.Context, assistant.RenameConversationInput) error
+}
+
+// RenameConversation sets the title of a saved conversation, and the state's
+// title when it is the current one.
+func (e *Engine) RenameConversation(ctx context.Context, conversationID, title string) error {
+	if !ValidConversationID(conversationID) {
+		return ErrInvalidConversationID
+	}
+	backend, ok := e.backend.(ConversationRenameBackend)
+	if !ok {
+		return errors.New("backend does not support renaming conversations")
+	}
+	if err := backend.RenameConversation(ctx, assistant.RenameConversationInput{ConversationID: conversationID, Title: title}); err != nil {
+		return err
+	}
+	e.do(func() {
+		if conversationID == e.opts.ConversationID && title != e.title {
+			e.title = title
+			e.publish()
+		}
+	})
+	return nil
+}
+
+// ConversationShareBackend is the optional capability to share saved
+// conversations with the organization.
+type ConversationShareBackend interface {
+	ShareConversation(context.Context, assistant.ShareConversationInput) (*assistant.ConversationSummary, error)
+}
+
+// ShareConversation shares a saved conversation with its organization, or
+// makes it private, and returns when the share expires: nil once private. It
+// updates the state's share when it is the current conversation.
+func (e *Engine) ShareConversation(ctx context.Context, in assistant.ShareConversationInput) (*time.Time, error) {
+	if !ValidConversationID(in.ConversationID) {
+		return nil, ErrInvalidConversationID
+	}
+	backend, ok := e.backend.(ConversationShareBackend)
+	if !ok {
+		return nil, errors.New("backend does not support sharing conversations")
+	}
+	summary, err := backend.ShareConversation(ctx, in)
+	if err != nil {
+		return nil, err
+	}
+	until := unixMilli(summary.SharedExpires)
+	e.do(func() {
+		if in.ConversationID == e.opts.ConversationID {
+			e.sharedUntil = until
+			e.publish()
+		}
+	})
+	return until, nil
+}
+
+// unixMilli converts the API's optional Unix milliseconds.
+func unixMilli(ms *int64) *time.Time {
+	if ms == nil {
+		return nil
+	}
+	t := time.UnixMilli(*ms)
+	return &t
+}
+
 // ForkBoundary anchors server provenance to the CLI's folded transcript.
 // A zero After means there is no known boundary to display.
 type ForkBoundary struct {
@@ -286,7 +386,7 @@ func conversationFromHistory(source *assistant.ForkedFrom, messages []assistant.
 	views := make([]Task, 0, len(copiedTasks))
 	for _, task := range copiedTasks {
 		task.transcript.settleTools(nil)
-		views = append(views, Task{CallID: task.CallID, Blocks: task.transcript.Blocks()})
+		views = append(views, Task{Blocks: task.transcript.Blocks(), Places: task.Places})
 	}
 	// Copied task IDs still belong to the source, even if later history contains
 	// additional messages for them. Only tasks started in the fork are observed.

@@ -12,6 +12,7 @@ import (
 
 	"github.com/datadog-labs/bits-cli/internal/agent"
 	"github.com/datadog-labs/bits-cli/internal/assistant"
+	"github.com/datadog-labs/bits-cli/internal/browser"
 	"github.com/datadog-labs/bits-cli/internal/tui/components"
 	"github.com/datadog-labs/bits-cli/internal/tui/escape"
 	"github.com/datadog-labs/bits-cli/internal/tui/textwrap"
@@ -57,8 +58,9 @@ type List struct {
 	// widgets overrides how widget blocks render; see WidgetView.
 	widgets map[agent.BlockID]WidgetView
 
-	cache    map[agent.BlockID]listLineEntry
+	cache    map[agent.BlockID]*listLineEntry
 	renderer blockRenderer
+	linkBuf  uv.ScreenBuffer
 
 	// gutterWidth is the accordion control's width, fixed per style set; 0
 	// (before the first SetStyles) disables the gutter.
@@ -101,8 +103,13 @@ type presentationItem struct {
 	kind          itemKind
 	start, end    int
 	presentations []toolPresentation
+	group         *toolGroup // itemToolGroup only
+	memory        int        // itemMemory only: index into the block's memories
 	notice        *NoticeItem
 	indent        int // group children retain their normal rendering and disclosure
+	// live marks the run's newest reasoning: it shows its text as the model's
+	// intent, and stays visible in a closed group.
+	live bool
 }
 
 // itemKind is the shape of a presentation item, decided once when the
@@ -118,6 +125,10 @@ const (
 	itemReasoning
 	// itemToolGroup is a fixed header followed by ordinary indented children.
 	itemToolGroup
+	// itemMemories heads a memory block; each memory follows it as an
+	// indented itemMemory, shown once the header is opened.
+	itemMemories
+	itemMemory
 	// itemHeader is the synthetic header. Its start/end are headerSentinel:
 	// it has no backing block, and every reader of start must tolerate that.
 	itemHeader
@@ -134,6 +145,11 @@ var headerBlockID = agent.BlockID{Scope: agent.ScopeLocal, Key: "\x00header"}
 // including the accordion gutter and disclosure mode. An animated entry is valid only
 // for the frame that produced it; a settled entry remains valid as the global
 // animation frame advances.
+type linkSpan struct {
+	start, end int
+	url        string
+}
+
 type listLineEntry struct {
 	rev        uint64
 	width      int
@@ -141,12 +157,14 @@ type listLineEntry struct {
 	animated   bool
 	frame      int
 	disclosure disclosure
+	live       bool
 	lines      []string
+	rowLinks   map[int][]linkSpan
 }
 
 // NewList returns an empty list with a one-row gap between blocks.
 func NewList() *List {
-	return &List{gap: 1, follow: true, cache: map[agent.BlockID]listLineEntry{}, toggled: map[agent.BlockID]bool{}, pointerX: -1, pointerY: -1}
+	return &List{gap: 1, follow: true, cache: map[agent.BlockID]*listLineEntry{}, toggled: map[agent.BlockID]bool{}, pointerX: -1, pointerY: -1}
 }
 
 // Following reports whether the view is pinned to the tail.
@@ -160,6 +178,15 @@ func (l *List) SetWidth(w int) {
 	}
 	l.width = w
 	l.normalizeOffset()
+}
+
+// SetLinks sets how root-relative markdown links resolve and rerenders with
+// it.
+func (l *List) SetLinks(links browser.Links) {
+	changed := l.renderer.markdown.SetLinks(links)
+	if l.renderer.nested.SetLinks(links) || changed {
+		l.invalidateAll()
+	}
 }
 
 // SetHeight sets the visible height. It does not affect wrapping, so the cache
@@ -192,15 +219,47 @@ func (l *List) SetItems(items []agent.Block) {
 // and with session-only UI messages, without changing the source blocks or
 // their backend-facing transcript.
 func (l *List) SetTranscript(blocks []agent.Block, tasks []agent.Task, notices []NoticeItem) {
-	items := agent.BlocksWithTasks(blocks, tasks)
+	l.items = agent.BlocksWithTasks(blocks, tasks)
+	if slices.ContainsFunc(l.items, unlisted) {
+		l.items, notices = unlist(l.items, notices)
+	}
+	l.notices = notices
+	l.relayout()
+}
+
+// unlist drops the blocks the transcript leaves out, without changing the
+// caller's slices. A notice after a dropped block moves after the block
+// before it, so it keeps its place instead of reading as orphaned.
+func unlist(items []agent.Block, notices []NoticeItem) ([]agent.Block, []NoticeItem) {
+	kept := make([]agent.Block, 0, len(items))
+	before := make(map[agent.BlockID]agent.BlockID)
+	var last agent.BlockID
+	for _, block := range items {
+		if unlisted(block) {
+			before[block.ID] = last
+			continue
+		}
+		kept, last = append(kept, block), block.ID
+	}
+	notices = slices.Clone(notices)
+	for i := range notices {
+		if to, ok := before[notices[i].After]; ok {
+			notices[i].After = to
+		}
+	}
+	return kept, notices
+}
+
+// relayout rebuilds the view and keeps a scrolled viewport on the item it
+// showed. Besides the transcript, the view depends on the run state and on
+// which groups are open.
+func (l *List) relayout() {
 	var anchor agent.BlockID
 	anchored := !l.follow && l.offsetIdx < len(l.view)
 	if anchored {
 		anchor = l.view[l.offsetIdx].id
 	}
-	l.items = items
-	l.notices = notices
-	l.view = buildPresentationWithNotices(l.header, items, notices)
+	l.view = l.present()
 	// A new group header can shift a previously visible call down one item.
 	if anchored {
 		for i, it := range l.view {
@@ -228,7 +287,7 @@ func (l *List) SetHeader(header string) {
 	}
 	had, has := l.header != "", header != ""
 	l.header = header
-	l.view = buildPresentationWithNotices(l.header, l.items, l.notices)
+	l.view = l.present()
 	switch {
 	case had == has:
 	case has:
@@ -342,7 +401,7 @@ func (l *List) stacksTight(it presentationItem) bool {
 		return false
 	}
 	switch l.items[it.start].Kind {
-	case assistant.KindReasoning, assistant.KindToolCall, assistant.KindToolResult:
+	case assistant.KindReasoning, assistant.KindToolCall, assistant.KindToolResult, assistant.KindMemory:
 		return true
 	default:
 		return false
@@ -365,14 +424,20 @@ func (l *List) gutter(it presentationItem) int {
 
 // expandable reports whether an item has a full view to disclose. Every single
 // tool does, unless its renderer is static; a reasoning group does when it has
-// text. Group headers have no disclosure control.
+// text; memories open to their steps, and a step to its text. Tool group headers have no disclosure control.
 func (l *List) expandable(it presentationItem) bool {
 	switch it.kind {
 	case itemTool:
 		return !it.presentations[0].renderSpec.static
 	case itemReasoning:
 		return hasReasoningText(l.items[it.start:it.end])
-	case itemBlock, itemNotice, itemToolGroup, itemHeader:
+	case itemToolGroup:
+		return it.group.closed
+	case itemMemories:
+		return true
+	case itemMemory:
+		return hasMemoryText(l.items[it.start].Memory.Memories[it.memory])
+	case itemBlock, itemNotice, itemHeader:
 	}
 	return false
 }
@@ -382,6 +447,7 @@ func (l *List) expanded(id agent.BlockID) bool { return l.expandAll != l.toggled
 // ToggleDisclosure flips one block between its compact and full view.
 func (l *List) ToggleDisclosure(id agent.BlockID) {
 	l.toggled[id] = !l.toggled[id]
+	l.relayout() // a group's children appear or disappear
 	l.anchorOffset()
 }
 
@@ -390,6 +456,7 @@ func (l *List) ToggleDisclosure(id agent.BlockID) {
 func (l *List) ToggleAllDisclosure() {
 	l.expandAll = !l.expandAll
 	clear(l.toggled)
+	l.relayout()
 	l.anchorOffset()
 }
 
@@ -467,16 +534,13 @@ func (l *List) widgetAtRow(y int) (idx, line int, ok bool) {
 		return 0, 0, false
 	}
 	v, has := l.widgets[l.view[idx].id]
-	return idx, line, has && v.Action != WidgetNone
+	return idx, line, has && v.actionAt(line, l.itemHeight(idx)) != WidgetNone
 }
 
 // ClearWidgetViews drops every widget view, so blocks render as before and
 // take no clicks; the caller's widgets are gone.
 func (l *List) ClearWidgetViews() {
-	for id := range l.widgets {
-		delete(l.cache, id)
-	}
-	clear(l.widgets)
+	l.SetWidgetViews(nil)
 }
 
 // itemAtRow maps a viewport row to a rendered presentation item. Gaps and
@@ -508,35 +572,67 @@ func (l *List) LinkAt(x, y int) (LinkHit, bool) {
 		return LinkHit{}, false
 	}
 	item := l.view[idx]
+	// NOTE: a memory step's markdown keeps its hyperlinks for the terminal,
+	// but a plain click toggles the step, as on every accordion row.
 	if item.kind != itemBlock || item.start < 0 {
 		return LinkHit{}, false
 	}
 	hit := LinkHit{BlockID: item.id, Rev: item.rev, Row: row}
 	if v, ok := l.widgets[item.id]; ok {
-		hit.Action = v.Action
+		hit.Action = v.actionAt(row, l.itemHeight(idx))
 		return hit, hit.Action != WidgetNone
 	}
 	// Only the markdown renderer emits hyperlinks: every other renderer
 	// escapes what it shows, so a cell's link is one a block's markdown had.
+	// Glamour closes and reopens OSC 8 on every wrapped line, so each row is
+	// self-contained.
+	e := l.entry(idx)
+	spans, ok := e.rowLinks[row]
+	if !ok {
+		spans = l.parseRowLinks(e.lines[row])
+		if e.rowLinks == nil {
+			e.rowLinks = make(map[int][]linkSpan)
+		}
+		e.rowLinks[row] = spans
+	}
+	for _, span := range spans {
+		if x >= span.start && x < span.end {
+			hit.URL = span.url
+			return hit, true
+		}
+	}
+	return LinkHit{}, false
+}
 
-	buf := uv.NewScreenBuffer(l.width, l.height)
-	buf.Method = ansi.GraphemeWidth
-	uv.NewStyledString(l.renderSurface(false).Content).Draw(&buf, buf.Bounds())
-	line := buf.Line(y)
-	if x >= len(line) {
-		return LinkHit{}, false
+func (l *List) parseRowLinks(text string) []linkSpan {
+	if !strings.Contains(text, "\x1b]8;") {
+		return nil
 	}
-	// A wide grapheme's continuation column has zero width. Resolve it to
-	// the leading cell, which carries the hyperlink.
-	start := x
-	for start > 0 && line[start].Width == 0 {
-		start--
+	if l.linkBuf.RenderBuffer == nil || l.linkBuf.Width() != l.width {
+		l.linkBuf = uv.NewScreenBuffer(l.width, 1)
+		l.linkBuf.Method = ansi.GraphemeWidth
+	} else {
+		l.linkBuf.Clear()
 	}
-	if line[start].Width <= 0 || x >= start+line[start].Width || line[start].Link.URL == "" {
-		return LinkHit{}, false
+	uv.NewStyledString(text).Draw(&l.linkBuf, l.linkBuf.Bounds())
+	line := l.linkBuf.Line(0)
+	var spans []linkSpan
+	for col := 0; col < len(line); {
+		w := line[col].Width
+		if w <= 0 {
+			col++
+			continue
+		}
+		if url := line[col].Link.URL; url != "" {
+			if n := len(spans); n > 0 && spans[n-1].url == url && spans[n-1].end == col {
+				spans[n-1].end = col + w
+			} else {
+				spans = append(spans, linkSpan{start: col, end: col + w, url: url})
+			}
+		}
+		col += w
 	}
-	hit.URL = line[start].Link.URL
-	return hit, true
+	return spans
 }
 
 func (l *List) renderItem(idx int) []string { return l.entry(idx).lines }
@@ -545,7 +641,7 @@ func (l *List) renderItem(idx int) []string { return l.entry(idx).lines }
 // disclosure state. Animated entries additionally key on frame, so unrelated
 // model updates at the same frame do not render them again; settled entries
 // remain cached as the global animation frame advances.
-func (l *List) entry(idx int) listLineEntry {
+func (l *List) entry(idx int) *listLineEntry {
 	it := l.view[idx]
 	gutter := l.gutter(it)
 	indent := l.itemIndent(it)
@@ -556,18 +652,19 @@ func (l *List) entry(idx int) listLineEntry {
 		d = fullView
 	}
 	if e, ok := l.cache[it.id]; ok &&
-		e.rev == it.rev && e.width == width && e.indent == indent && e.animated == animated && e.disclosure == d &&
+		e.rev == it.rev && e.width == width && e.indent == indent && e.animated == animated && e.disclosure == d && e.live == it.live &&
 		(!animated || e.frame == l.frame) {
 		return e
 	}
-	content := l.renderPresentationItem(it, renderContext{width: width, sty: l.sty, frame: l.frame, disclosure: d})
-	e := listLineEntry{
+	content := l.renderPresentationItem(it, renderContext{width: width, sty: l.sty, frame: l.frame, disclosure: d, live: it.live})
+	e := &listLineEntry{
 		rev:        it.rev,
 		width:      width,
 		indent:     indent,
 		animated:   animated,
 		frame:      l.frame,
 		disclosure: d,
+		live:       it.live,
 		lines:      strings.Split(content, "\n"),
 	}
 	if gutter > 0 {
@@ -608,12 +705,16 @@ func (l *List) renderPresentationItem(it presentationItem, c renderContext) stri
 	case itemReasoning:
 		return renderReasoningGroup(l.items[it.start:it.end], c)
 	case itemToolGroup:
-		return renderToolGroupHeader(l.items[it.start:it.end], it.presentations, c)
+		return renderToolGroupHeader(it.group, l.items[it.start:it.end], it.presentations, c)
 	case itemTool:
 		return renderPresentedTool(l.items[it.start].Tool, it.presentations[0], c)
+	case itemMemories:
+		return renderMemoryGroup(l.items[it.start], c)
+	case itemMemory:
+		return l.renderer.renderMemory(l.items[it.start].Memory.Memories[it.memory], c)
 	case itemBlock:
 		if v, ok := l.widgets[it.id]; ok {
-			return renderWidgetView(l.items[it.start], v, c)
+			return renderWidgetView(v, c)
 		}
 	}
 	return l.renderer.RenderBlock(l.items[it.start], c.width, c.sty, c.frame)
@@ -665,24 +766,41 @@ func (l *List) HasAnimated() bool {
 	return false
 }
 
-// SetWidgetView replaces how a widget block renders, and reports whether the
-// view changed. Views are presentation state owned by the caller; Reset drops
-// them with the conversation.
-func (l *List) SetWidgetView(id agent.BlockID, v WidgetView) bool {
-	if old, ok := l.widgets[id]; ok && old == v {
-		return false
+// SetWidgetViews installs the widgets' current presentation. Batch visibility
+// changes so dropping several cards only rebuilds the presentation once.
+func (l *List) SetWidgetViews(views map[agent.BlockID]WidgetView) bool {
+	changed, relayout := false, false
+	for id, view := range views {
+		if old, ok := l.widgets[id]; !ok || old != view {
+			delete(l.cache, id)
+			changed = true
+			relayout = relayout || old.Hidden != view.Hidden
+		}
 	}
-	if l.widgets == nil {
-		l.widgets = make(map[agent.BlockID]WidgetView)
+	for id, old := range l.widgets {
+		if _, ok := views[id]; !ok {
+			delete(l.cache, id)
+			changed = true
+			relayout = relayout || old.Hidden
+		}
 	}
-	l.widgets[id] = v
-	delete(l.cache, id)
-	return true
+	l.widgets = views
+	if relayout {
+		l.relayout()
+	}
+	return changed
 }
 
 // SetRunning reports whether a run is active, so the list alone decides
 // whether the transcript animates.
-func (l *List) SetRunning(running bool) { l.running = running }
+func (l *List) SetRunning(running bool) {
+	// Called after every message; only a change affects the view.
+	if l.running == running {
+		return
+	}
+	l.running = running
+	l.relayout()
+}
 
 // SetFrame sets the animation step used by in-flight indicators. Cache entries
 // invalidate lazily: animated entries compare frames, settled entries do not.
@@ -868,7 +986,7 @@ func (l *List) renderSurface(withPosition bool) Surface {
 			if row == fill.header {
 				bg = l.sty.Accordion.HoverBackground
 			}
-			lines[row] = components.PaintRowBackground(lines[row], l.width, bg)
+			lines[row] = components.ShadeRow(lines[row], l.width, l.sty.Background, bg)
 		}
 	}
 	top := 0
@@ -887,6 +1005,20 @@ func (l *List) HeaderRows() int {
 		return 0
 	}
 	return len(l.renderItem(0)) + max(l.gapAfter(0), 0)
+}
+
+// NoticeRows measures rendered notices and the gap before each, including the
+// first notice's separation from a header. Welcome offers reserve this space
+// before sizing their rows. Use the presentation so omitted notices, wrapping,
+// and spacing agree with the transcript.
+func (l *List) NoticeRows() int {
+	rows := 0
+	for idx, item := range l.view {
+		if item.kind == itemNotice {
+			rows += l.itemHeight(idx) + l.gapAfter(idx-1)
+		}
+	}
+	return rows
 }
 
 // Document renders the complete transcript without viewport fill rows or
@@ -921,6 +1053,61 @@ func (l *List) ScrollByChanged(lines int) bool {
 	idx, line, follow := l.offsetIdx, l.offsetLine, l.follow
 	l.ScrollBy(lines)
 	return idx != l.offsetIdx || line != l.offsetLine || follow != l.follow
+}
+
+// present is the view: the transcript's presentation, less the children of
+// closed groups that are no longer working.
+func (l *List) present() []presentationItem {
+	items := buildPresentationWithNotices(l.header, l.items, l.notices)
+	if live := l.liveReasoning(items); live >= 0 {
+		items[live].live = true
+	}
+	view := items[:0]
+	closed := false
+	for _, it := range items {
+		if it.kind == itemBlock && l.widgets[it.id].Hidden {
+			continue
+		}
+		switch it.kind {
+		case itemToolGroup:
+			closed = it.group.closed && !l.expanded(it.id)
+		case itemMemories:
+			closed = !l.expanded(it.id)
+		case itemBlock, itemNotice, itemTool, itemReasoning, itemMemory, itemHeader:
+		}
+		// Children follow their header, so closed only ever applies to them.
+		if it.indent > 0 && closed && !it.live && !l.itemWorking(it) {
+			continue
+		}
+		view = append(view, it)
+	}
+	return view
+}
+
+// liveReasoning returns the index of the run's newest reasoning, or -1 when
+// it has no text to show. Any block after it, such as the answer, means the
+// model moved on; calls do not, since they are the work it leads to.
+func (l *List) liveReasoning(items []presentationItem) int {
+	if !l.running {
+		return -1
+	}
+	live := -1
+	for i, it := range items {
+		switch it.kind {
+		case itemReasoning:
+			live = i
+		case itemBlock:
+			live = -1
+		case itemTool, itemToolGroup, itemNotice, itemHeader, itemMemories, itemMemory:
+			// The backend adds memories while the model works; they do not
+			// mean it moved on.
+		}
+	}
+	// Redacted thinking has no text; an older note would be stale.
+	if live >= 0 && !hasReasoningText(l.items[items[live].start:items[live].end]) {
+		return -1
+	}
+	return live
 }
 
 func buildPresentation(header string, blocks []agent.Block) []presentationItem {
@@ -973,27 +1160,45 @@ func buildPresentationWithNotices(header string, blocks []agent.Block, notices [
 
 func appendBlockPresentations(items []presentationItem, blocks []agent.Block, from, to int) []presentationItem {
 	for i := from; i < to; {
-		if blocks[i].Kind == assistant.KindReasoning {
-			j := i + 1
-			for j < to && blocks[j].Kind == assistant.KindReasoning {
-				j++
-			}
-			items = append(items, newPresentationItem(blocks, itemReasoning, i, j, nil))
-			i = j
+		start := i
+		for i < to && blocks[i].Kind == assistant.KindReasoning {
+			i++
+		}
+		p, isTool := toolPresentation{}, false
+		if i < to {
+			p, isTool = presentationOfBlock(blocks[i])
+		}
+		var group *toolGroup
+		if isTool {
+			group = p.group(blocks[i].Tool)
+		}
+		// Reasoning opens the group of the call it leads to, so a burst of
+		// thinking and calls is one group; otherwise it stands alone.
+		if i > start && group == nil {
+			items = append(items, newPresentationItem(blocks, itemReasoning, start, i, nil))
 			continue
 		}
-
-		p, isTool := presentationOfBlock(blocks[i])
+		if !isTool && blocks[i].Kind == assistant.KindMemory {
+			header := newPresentationItem(blocks, itemMemories, i, i+1, nil)
+			items = append(items, header)
+			for k := range blocks[i].Memory.Memories {
+				child := newPresentationItem(blocks, itemMemory, i, i+1, nil)
+				child.id = agent.BlockID{Scope: agent.ScopeLocal, Key: "\x00memory:" + header.id.String() + ":" + strconv.Itoa(k)}
+				child.memory, child.indent = k, 2
+				items = append(items, child)
+			}
+			i++
+			continue
+		}
 		if !isTool {
 			items = append(items, newPresentationItem(blocks, itemBlock, i, i+1, nil))
 			i++
 			continue
 		}
 
-		presentations := []toolPresentation{p}
-		group := p.group(blocks[i].Tool)
+		presentations := append(make([]toolPresentation, i-start, i-start+1), p)
 		j := i + 1
-		for group != "" && j < to {
+		for group != nil && j < to {
 			if blocks[j].Kind == assistant.KindReasoning {
 				presentations = append(presentations, toolPresentation{})
 				j++
@@ -1004,24 +1209,26 @@ func appendBlockPresentations(items []presentationItem, blocks []agent.Block, fr
 				break
 			}
 			nextGroup := next.group(blocks[j].Tool)
-			if nextGroup == "" || (nextGroup != group && nextGroup != skillGroupKey && group != skillGroupKey) {
+			if nextGroup == nil || (nextGroup != group && nextGroup != skillGroup && group != skillGroup) {
 				break
 			}
 			// Skill loads are neutral: leading loads adopt the first tool family,
 			// while loads inside a group do not split or change that family.
-			if group == skillGroupKey {
+			if group == skillGroup {
 				group = nextGroup
 			}
 			presentations = append(presentations, next)
 			j++
 		}
-		if j == i+1 {
-			items = append(items, newPresentationItem(blocks, itemTool, i, j, presentations))
+		if j == start+1 {
+			items = append(items, newPresentationItem(blocks, itemTool, start, j, presentations))
 		} else {
-			items = append(items, newPresentationItem(blocks, itemToolGroup, i, j, presentations))
-			for k := i; k < j; {
+			header := newPresentationItem(blocks, itemToolGroup, start, j, presentations)
+			header.group = group
+			items = append(items, header)
+			for k := start; k < j; {
 				end, kind := k+1, itemTool
-				childPresentations := presentations[k-i : k-i+1]
+				childPresentations := presentations[k-start : k-start+1]
 				if blocks[k].Kind == assistant.KindReasoning {
 					kind, childPresentations = itemReasoning, nil
 					for end < j && blocks[end].Kind == assistant.KindReasoning {
@@ -1120,11 +1327,11 @@ func (l *List) ReplaceTranscript(blocks []agent.Block, tasks []agent.Task, notic
 	l.SetTranscript(blocks, tasks, notices)
 }
 
-// Widgets returns every widget block, and which of them intersect the
+// Widgets returns every visualization block, and which of them intersect the
 // viewport, found in one walk of the visible items.
 func (l *List) Widgets() (blocks []agent.Block, visible map[agent.BlockID]bool) {
 	for _, b := range l.items {
-		if b.Kind == assistant.KindWidget {
+		if b.Kind == assistant.KindApp || b.Kind == assistant.KindWidget {
 			blocks = append(blocks, b)
 		}
 	}
@@ -1136,8 +1343,11 @@ func (l *List) Widgets() (blocks []agent.Block, visible map[agent.BlockID]bool) 
 	row := -l.offsetLine
 	for idx := l.offsetIdx; idx < len(l.view) && row < l.height; idx++ {
 		height := len(l.entry(idx).lines)
-		if item := l.view[idx]; row+height > 0 && item.kind == itemBlock && item.start >= 0 && l.items[item.start].Kind == assistant.KindWidget {
-			visible[item.id] = true
+		if item := l.view[idx]; row+height > 0 && item.kind == itemBlock && item.start >= 0 {
+			kind := l.items[item.start].Kind
+			if kind == assistant.KindApp || kind == assistant.KindWidget {
+				visible[item.id] = true
+			}
 		}
 		row += height + l.gapAfter(idx)
 	}

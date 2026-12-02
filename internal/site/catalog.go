@@ -30,6 +30,20 @@ var regions = []catalogEntry{
 	{Region: Region{Name: "UK1", WebHost: "uk1.datadoghq.com"}, AssistantHosts: []string{"api.uk1.datadoghq.com"}, ShowInLogin: true},
 }
 
+// productionDomains are the domain families Datadog serves production from.
+var productionDomains = []string{"datadoghq.com", "datadoghq.eu", "ddog-gov.com"}
+
+// DatadogHost reports whether host is in a Datadog production domain.
+func DatadogHost(host string) bool {
+	host = strings.ToLower(host)
+	for _, domain := range productionDomains {
+		if host == domain || strings.HasSuffix(host, "."+domain) {
+			return true
+		}
+	}
+	return false
+}
+
 // LoginRegions returns the regions shown in the interactive login picker.
 func LoginRegions() []Region {
 	result := make([]Region, 0, len(regions))

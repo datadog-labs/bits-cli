@@ -1,12 +1,14 @@
 package agent
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"net/http"
 	"slices"
 	"sync"
 	"time"
+	"uuid"
 
 	"github.com/datadog-labs/bits-cli/internal/assistant"
 )
@@ -39,7 +41,8 @@ type exchangeEvent struct {
 	// round starts this backend send, 1-based. Every send is announced
 	// before it is made, so a turn cancelled earlier stays outside any round.
 	round        int
-	conversation string // server-assigned conversation ID
+	conversation string // the conversation's ID, minted or reported by the backend
+	title        string // the conversation's newly saved title
 	message      *assistant.Message
 	execute      []ToolCall // a batch, dispatched at once
 	// err fails the turn at once, before run returns: the exchange cannot
@@ -73,6 +76,17 @@ func newRoundsExchange(backend Backend, message any, opts assistant.SendOptions,
 
 func (x *roundsExchange) run(ctx context.Context, emit func(exchangeEvent) bool) (string, error) {
 	message, opts, calls := x.message, x.opts, x.resumed
+	// A turn is sent to its conversation's endpoint, so a new conversation
+	// takes its id now: a random version 4 UUID, as the Datadog web client
+	// creates. It is reported before the first round, so no surface
+	// mistakes it for the backend's answer, and every surface has a handle to
+	// the conversation even if the send fails.
+	if opts.ConversationID == "" {
+		opts.ConversationID = uuid.NewV4().String()
+		if !emit(exchangeEvent{conversation: opts.ConversationID}) {
+			return opts.ConversationID, ctx.Err()
+		}
+	}
 	for round := 1; round <= maxTurns; round++ {
 		if !emit(exchangeEvent{round: round}) {
 			return opts.ConversationID, ctx.Err()
@@ -100,21 +114,34 @@ func (x *roundsExchange) run(ctx context.Context, emit func(exchangeEvent) bool)
 	return opts.ConversationID, ErrMaxTurns
 }
 
-// send streams one request and returns the client calls it paused on.
+// send streams one request and returns the client calls it paused on. A
+// message flagged as an error fails the round once the stream ends, so its
+// trailing usage and conversation ID still arrive and its calls never run.
 func (x *roundsExchange) send(ctx context.Context, message any, opts *assistant.SendOptions, emit func(exchangeEvent) bool) ([]ToolCall, error) {
 	var calls []ToolCall
+	var failure error
 	id, err := x.backend.Send(ctx, message, *opts, func(response assistant.AssistantResponse) error {
-		msg := response.Data.Attributes.StructuredMessage
-		if msg.Content.Type == assistant.ContentClientToolCall {
-			calls = append(calls, toolCallOf(msg.Content))
+		ev := exchangeEvent{title: response.Data.Attributes.ConversationTitle}
+		if ev.title == "" {
+			msg := response.Data.Attributes.StructuredMessage
+			if msg.Content.Type == assistant.ContentClientToolCall {
+				calls = append(calls, toolCallOf(msg.Content))
+			}
+			if err := msg.Err(); err != nil {
+				failure = cmp.Or(failure, err)
+				// The server reuses the answer's message ID, so its text would
+				// read as part of the answer; the turn's error reports it.
+				msg.Content = assistant.Content{}
+			}
+			ev.message = &msg
 		}
-		if !emit(exchangeEvent{message: &msg}) {
+		if !emit(ev) {
 			return ctx.Err()
 		}
 		return nil
 	})
-	// Send may discover a server-assigned ID before a later stream failure or
-	// cancellation. Report it so every surface has a resumable handle.
+	// Send reports the ID the backend confirmed, even after a later stream
+	// failure or cancellation. Report it so every surface has a resumable handle.
 	if id != "" {
 		opts.ConversationID = id
 		if !emit(exchangeEvent{conversation: id}) && err == nil {
@@ -124,7 +151,8 @@ func (x *roundsExchange) send(ctx context.Context, message any, opts *assistant.
 	if err != nil {
 		return nil, backendError{err}
 	}
-	return calls, nil
+	// The backend answered, so the failure is the turn's, not the backend's.
+	return calls, failure
 }
 
 // collect hands out a round's calls and waits until every one is answered,

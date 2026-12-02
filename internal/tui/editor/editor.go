@@ -57,30 +57,74 @@ type Editor struct {
 	remoteState       RemoteState
 	completedMentions []trackedMention
 	dismissedValue    string
+	picker            commandPicker
 	history           history
+	queue             promptQueue
+	queueUI           queuePresentation
+	focus             inputFocus
 
 	// inputStyle is the shared input-block contract. width is the block's total
 	// width; the textarea is sized to fit inside the block's horizontal frame.
-	inputStyle  styles.Input
-	view        string
-	viewHeight  int
-	viewCached  bool
-	body        string
-	bodyHeight  int
-	bodyCached  bool
-	width       int
-	widthSet    bool
-	menuHeight  int
-	working     bool
-	sweepFrame  int
-	sweep       styles.BorderSweep
-	sweepWidth  int
-	sweepCached bool
+	inputStyle    styles.Input
+	view          string
+	viewHeight    int
+	viewCached    bool
+	body          string
+	bodyHeight    int
+	bodyCached    bool
+	width         int
+	widthSet      bool
+	menuHeight    int
+	working       bool
+	sweepFrame    int
+	activityFrame int
+	sweep         styles.BorderSweep
+	sweepWidth    int
+	sweepCached   bool
 }
 
 func (e *Editor) SetCommands(commands []CommandSpec) {
 	e.commandSpecs = append([]CommandSpec(nil), commands...)
 	e.recompute()
+}
+
+func (e *Editor) SetCommandPicker(command string, items []Candidate, status string) {
+	e.picker = commandPicker{command: command, items: append([]Candidate(nil), items...), status: status}
+	e.recompute()
+}
+
+func (e *Editor) CommandPickerActive() bool {
+	if e.dismissedValue != "" && e.ta.Value() == e.dismissedValue {
+		return false
+	}
+	_, _, ok := e.pickerSpan()
+	return ok
+}
+
+// ReopenCompletion clears an Escape dismissal.
+func (e *Editor) ReopenCompletion() {
+	e.dismissedValue = ""
+	e.recompute()
+}
+
+// The replaced span always starts at column 0.
+func (e *Editor) pickerSpan() (end int, query string, ok bool) {
+	if e.picker.command == "" || e.ta.Line() != 0 {
+		return 0, "", false
+	}
+	line, _, _ := strings.Cut(e.ta.Value(), "\n")
+	runes := []rune(line)
+	col := min(max(e.ta.Column(), 0), len(runes))
+	start, end := wordBounds(runes, col)
+	colon := []rune("/" + e.picker.command + ":")
+	if start == 0 && end >= len(colon) && string(runes[:len(colon)]) == string(colon) {
+		return end, string(runes[len(colon):end]), true
+	}
+	space := []rune("/" + e.picker.command + " ")
+	if col >= len(space) && string(runes[:len(space)]) == string(space) {
+		return end, strings.TrimLeft(string(runes[len(space):col]), " "), true
+	}
+	return 0, "", false
 }
 
 // menu is the completion popup state rendered below the textarea.
@@ -128,6 +172,7 @@ func New() *Editor {
 		styles:     defaultStyles.Editor,
 		inputStyle: defaultStyles.Input,
 		chips:      chipRow{pointer: image.Pt(-1, -1)},
+		queueUI:    queuePresentation{pointer: image.Pt(-1, -1)},
 	}
 }
 
@@ -161,10 +206,8 @@ func (e *Editor) Attachments() []Attachment {
 
 // AddAttachment appends a, unless the same item is already attached.
 func (e *Editor) AddAttachment(a Attachment) {
-	for _, existing := range e.attachments {
-		if existing.Type == a.Type && existing.ID == a.ID {
-			return
-		}
+	if slices.ContainsFunc(e.attachments, a.sameItem) {
+		return
 	}
 	e.history.end()
 	e.changeChips(func() { e.attachments = append(e.attachments, a) })
@@ -220,10 +263,15 @@ func (e *Editor) SetStyles(menuStyles styles.Editor) {
 	e.recompute()
 }
 
-// Focus focuses the textarea and returns its cursor-blink command.
+// Focus focuses the textarea and brings its caret into view.
 func (e *Editor) Focus() tea.Cmd {
+	blink := e.ta.Focus()
+	// The textarea ignores updates while blurred, so a draft loaded behind
+	// another surface has not scrolled to its caret yet.
+	var refresh tea.Cmd
+	e.ta, refresh = e.ta.Update(nil)
 	e.invalidateBody()
-	return e.ta.Focus()
+	return tea.Batch(blink, refresh)
 }
 
 // Blur removes focus from the textarea, hiding the cursor and making it ignore
@@ -252,6 +300,20 @@ func (e *Editor) resizeTextarea() {
 	e.ta.SetWidth(max(1, e.width-e.inputStyle.Block.GetHorizontalFrameSize()))
 	e.sweepCached = false
 	e.invalidateBody()
+}
+
+// SetCompact shows a single input row, scrolling longer drafts, so a draft
+// cannot grow into the rows a docked prompt needs.
+func (e *Editor) SetCompact(compact bool) {
+	rows := maxHeight
+	if compact {
+		rows = 1
+	}
+	if e.ta.MaxHeight == rows {
+		return
+	}
+	e.ta.MaxHeight = rows
+	e.resizeTextarea() // the textarea refits its height to the new cap
 }
 
 // SetPlaceholder sets the hint shown while the input is empty.
@@ -292,6 +354,9 @@ func (e *Editor) SetSweepFrame(frame int) {
 // Value returns the current input text.
 func (e *Editor) Value() string { return e.ta.Value() }
 
+// Empty reports whether the composer holds neither text nor attachments.
+func (e *Editor) Empty() bool { return e.ta.Value() == "" && len(e.attachments) == 0 }
+
 // SetValue replaces the prompt text and leaves history mode.
 func (e *Editor) SetValue(s string) {
 	e.history.end()
@@ -301,6 +366,7 @@ func (e *Editor) SetValue(s string) {
 // Reset clears the input and its attachments, closes the menu, and leaves
 // history mode.
 func (e *Editor) Reset() {
+	e.focus = focusText
 	e.attachments = nil
 	e.chips = chipRow{pointer: e.chips.pointer}
 	e.resetText()
@@ -334,6 +400,13 @@ func (e *Editor) MenuHasCandidates() bool { return len(e.menu.items) > 0 }
 // CloseMenu dismisses completion without changing the prompt.
 func (e *Editor) CloseMenu() { e.closeMenu() }
 
+// DismissMenu closes the completion menu as Escape does: it stays closed
+// until the prompt changes.
+func (e *Editor) DismissMenu() {
+	e.dismissCompletion()
+	e.closeMenu()
+}
+
 // SelectedCommand returns the currently selected leading slash-command
 // completion, without modifying the input. The parent uses it to dispatch a
 // registered command directly when Enter is pressed.
@@ -341,8 +414,9 @@ func (e *Editor) SelectedCommand() (string, bool) {
 	if !e.menu.open || len(e.menu.items) == 0 || e.menu.selector == nil || !e.commandTriggerActive(e.ta.Word()) {
 		return "", false
 	}
-	insert := e.menu.items[e.menu.selector.Index()].Insert
-	if !strings.HasPrefix(insert, "/") {
+	item := e.menu.items[e.menu.selector.Index()]
+	insert := item.Insert
+	if item.Kind == CandidateCommandArgument || !strings.HasPrefix(insert, "/") {
 		return "", false
 	}
 	return strings.TrimPrefix(insert, "/"), true
@@ -369,18 +443,18 @@ func (e *Editor) Height() int {
 // historyKey), and any other message is fed to the textarea and the menu is
 // recomputed from the resulting value.
 func (e *Editor) Update(msg tea.Msg) tea.Cmd {
-	if k, ok := msg.(tea.KeyPressMsg); ok {
+	if k, ok := msg.(tea.KeyPressMsg); ok && e.Focused() {
 		if k.String() == "ctrl+x" && e.RemoveLastAttachment() {
 			return nil
 		}
-		if e.chipKey(k.String()) {
+		if e.ControlKey(k.String()) {
 			return nil
 		}
 	}
 	// A paste inserts text, so the keyboard is back on the text: a following
 	// backspace must delete the paste, not a chip.
-	if _, ok := msg.(tea.PasteMsg); ok && e.chips.focused {
-		e.chips.focused = false
+	if _, ok := msg.(tea.PasteMsg); ok && e.focus != focusText {
+		e.focus = focusText
 		e.invalidateBody()
 	}
 	if k, ok := msg.(tea.KeyPressMsg); ok && e.menu.open {
@@ -399,8 +473,7 @@ func (e *Editor) Update(msg tea.Msg) tea.Cmd {
 			e.accept()
 			return nil
 		case "esc":
-			e.dismissCompletion()
-			e.closeMenu()
+			e.DismissMenu()
 			return nil
 		}
 	}
@@ -448,7 +521,13 @@ func (e *Editor) renderView() {
 			// returns a new Style, leaving the idle style unaffected.
 			block = block.BorderTop(false)
 		}
-		content := e.ta.View()
+		// Keep the input owner's focus intact while hiding its caret when a
+		// sibling control owns the keys. Blur only this render copy.
+		textarea := e.ta
+		if e.focus != focusText {
+			textarea.Blur()
+		}
+		content := textarea.View()
 		if rows := e.renderChips(animated); rows != "" {
 			// A blank row keeps the chips from crowding the prompt.
 			content = rows + "\n\n" + content
@@ -578,6 +657,16 @@ func overflowHint(window components.SelectionWindow) string {
 func (e *Editor) recompute() {
 	if e.dismissedValue != "" && e.ta.Value() == e.dismissedValue {
 		e.closeMenu()
+		return
+	}
+	if _, query, ok := e.pickerSpan(); ok {
+		items := e.picker.matches(query)
+		status := e.picker.status
+		if status == "" && len(items) == 0 {
+			status = "No matches"
+		}
+		e.setMenu(items, status)
+		e.menu.selector.SetMaxLabelWidth(pickerLabelWidth)
 		return
 	}
 	word := e.ta.Word()
@@ -725,7 +814,16 @@ func (e *Editor) acceptCandidate(trailingSpace bool) {
 		lineStart += len([]rune(lines[i])) + 1
 	}
 	start, end := wordBounds(runes, col)
-	if candidate.Kind != CandidateCommand {
+	switch candidate.Kind {
+	case CandidateCommandArgument:
+		pickerEnd, _, ok := e.pickerSpan()
+		if !ok {
+			e.closeMenu()
+			return
+		}
+		start, end = 0, pickerEnd
+	case CandidateCommand:
+	case CandidateFile, CandidateEntity:
 		if span, ok := e.activeEntitySpan(); ok {
 			start = span.start
 			end = span.replacementEnd
@@ -748,13 +846,17 @@ func (e *Editor) acceptCandidate(trailingSpace bool) {
 		e.ta.SetCursorColumn(start + len(repl))
 	}
 	mention := trackedMention{text: insert, start: lineStart + start, end: lineStart + start + len([]rune(insert))}
-	if candidate.Kind != CandidateCommand {
+	if candidate.Kind != CandidateCommand && candidate.Kind != CandidateCommandArgument {
 		e.completedMentions = append(e.completedMentions, mention)
 	}
 	if candidate.Attachment != nil {
 		e.AddAttachment(*candidate.Attachment)
 	}
 	e.closeMenu()
+	if candidate.Kind == CandidateCommand && e.CommandPickerActive() {
+		// Completing a picker's command moves straight into its argument.
+		e.recompute()
+	}
 }
 
 func (e *Editor) closeMenu() { e.menu = menu{} }
@@ -1003,3 +1105,6 @@ func wordBounds(runes []rune, col int) (start, end int) {
 	}
 	return start, end
 }
+
+// SetActivityFrame shares the transcript's activity timeline with queued prompts.
+func (e *Editor) SetActivityFrame(frame int) { e.activityFrame = frame }

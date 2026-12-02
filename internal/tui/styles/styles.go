@@ -3,6 +3,7 @@ package styles
 
 import (
 	"image/color"
+	"sync"
 
 	"charm.land/bubbles/v2/textinput"
 	glamouransi "charm.land/glamour/v2/ansi"
@@ -34,6 +35,8 @@ type Input struct {
 	SweepDim    color.Color
 	SweepHot    color.Color
 	SweepMotion bool
+	// Pending is the queued prompts' marker, prompt-width and already styled.
+	Pending Shimmer
 
 	// Chip styles the attachment chips shown above the prompt, both in the
 	// composer and in submitted user blocks.
@@ -64,7 +67,10 @@ func (s Input) ContentOffset() int {
 
 // Chat contains chat-specific styles derived from a Theme.
 type Chat struct {
-	Markdown        glamouransi.StyleConfig
+	Markdown glamouransi.StyleConfig
+	// MarkdownNested is Markdown without the document margin, for text set
+	// under a marker that already indents it.
+	MarkdownNested  glamouransi.StyleConfig
 	MarkdownHeading color.Color
 	MarkdownLink    color.Color
 	MarkdownCodeFg  color.Color
@@ -202,16 +208,13 @@ type Accordion struct {
 	// the chevron its box.
 	Resting lipgloss.Style
 
-	// HoverBackground is painted across the whole header row, not just the
-	// control's own cells, when that row is hovered. The caller (chat.List)
-	// repaints an already-rendered line's background cell-by-cell rather than
-	// wrapping it in a lipgloss style, since the line's own foreground colors
-	// must survive the repaint.
+	// HoverBackground is how a hovered header row looks over the page
+	// background. Rows with their own background, such as diff lines, are
+	// shifted by the same amount (see components.ShadeRow).
 	HoverBackground color.Color
 
-	// DetailHoverBackground paints a block's rows below its header (compact
-	// preview or full disclosure) while any row of it is hovered. Softer than HoverBackground so the header
-	// stays distinct from its content.
+	// DetailHoverBackground is the same for the rows below the header. It is
+	// softer, so the header stands out from its content.
 	DetailHoverBackground color.Color
 }
 
@@ -249,20 +252,19 @@ type Theme struct {
 	// state or interaction behind it.
 	Logo lipgloss.Style
 
-	Input       Input
-	Chat        Chat
-	Editor      Editor
-	Text        Text
-	Feedback    Feedback
-	Panel       Panel
-	Approval    Approval
-	ExitCard    ExitCard
-	Permissions Panel
-	Accordion   Accordion
-	Selector    Selector
-	TextInput   textinput.Styles
-	Tabs        Tabs
-	Selection   Selection
+	Input     Input
+	Chat      Chat
+	Editor    Editor
+	Text      Text
+	Feedback  Feedback
+	Panel     Panel
+	Approval  Approval
+	ExitCard  ExitCard
+	Accordion Accordion
+	Selector  Selector
+	TextInput textinput.Styles
+	Tabs      Tabs
+	Selection Selection
 }
 
 // Selection paints cells the pointer has dragged over. Both colors are stated
@@ -272,10 +274,15 @@ type Selection struct {
 	Background color.Color
 }
 
+var (
+	defaultDark  = sync.OnceValue(func() Theme { return build(true, darkPalette()) })
+	defaultLight = sync.OnceValue(func() Theme { return build(false, lightPalette()) })
+)
+
 // Default returns the complete UI theme for a terminal background mode.
 func Default(isDark bool) Theme {
 	if isDark {
-		return build(true, darkPalette())
+		return defaultDark()
 	}
-	return build(false, lightPalette())
+	return defaultLight()
 }

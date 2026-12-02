@@ -32,6 +32,7 @@ func glyphsForOS(goos string) glyphSet {
 
 // build turns semantic palette roles into the concrete styles components use.
 func build(isDark bool, p palette) Theme {
+	activitySpinner := Spinner{frames: brailleFrames, stepsPerFrame: spinnerStepsPerFrame}
 	input := Input{
 		Prompt:     prompt,
 		Background: lipgloss.Color(p.surface),
@@ -56,6 +57,7 @@ func build(isDark bool, p palette) Theme {
 		SweepDim:    lipgloss.Color(p.inputRule),
 		SweepHot:    lipgloss.Color(p.sweepHot),
 		SweepMotion: true,
+		Pending:     pulse(pendingGlyph+" ", lipgloss.Color(p.interactive), lipgloss.Color(p.surface)),
 		Chip:        chip(p),
 	}
 
@@ -97,9 +99,6 @@ func build(isDark bool, p palette) Theme {
 	// (approval.go's actions) fills that row instead, so the panel's height is
 	// unchanged. The shared Panel default is untouched.
 	approvalPanel.Frame = approvalPanel.Frame.Padding(1, 2, 0, 2)
-	permissionsPanel := panel
-	permissionsPanel.SectionGap = 0
-	permissionsPanel.MaxWidth = 0
 	approval := Approval{
 		Panel:  approvalPanel,
 		Text:   text.Secondary,
@@ -188,7 +187,6 @@ func build(isDark bool, p palette) Theme {
 		Panel:        panel,
 		Approval:     approval,
 		ExitCard:     exitCard,
-		Permissions:  permissionsPanel,
 		Accordion:    accordion,
 		Selector:     selector,
 		FollowBorder: lipgloss.Color(p.followBorder),
@@ -206,6 +204,7 @@ func build(isDark bool, p palette) Theme {
 		},
 		Chat: Chat{
 			Markdown:        markdown(isDark, p),
+			MarkdownNested:  nestedMarkdown(markdown(isDark, p)),
 			MarkdownHeading: lipgloss.Color(p.secondary),
 			MarkdownLink:    lipgloss.Color(p.link),
 			MarkdownCodeFg:  lipgloss.Color(p.codeText),
@@ -238,7 +237,7 @@ func build(isDark bool, p palette) Theme {
 			StatusSweepDim:      busy.dim,
 			StatusSweepHot:      busy.hot,
 			Motion:              true,
-			StatusSpinner:       Spinner{frames: brailleFrames, stepsPerFrame: spinnerStepsPerFrame},
+			StatusSpinner:       activitySpinner,
 			WidgetBox:           lipgloss.NewStyle().Background(lipgloss.Color(p.surface)),
 			// Transcript labels, progress lines and the idle dot: present so nothing
 			// is silently dropped, but not competing with the conversation.
@@ -288,6 +287,11 @@ func chip(p palette) Chip {
 }
 
 // markdown adapts glamour's stock config to the palette.
+func nestedMarkdown(cfg glamouransi.StyleConfig) glamouransi.StyleConfig {
+	cfg.Document.Margin = new(uint(0))
+	return cfg
+}
+
 func markdown(isDark bool, p palette) glamouransi.StyleConfig {
 	cfg := glamourstyles.LightStyleConfig
 	if isDark {

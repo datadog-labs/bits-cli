@@ -1,11 +1,16 @@
 package fake
 
 import (
+	"cmp"
 	"context"
 	"time"
 
 	"github.com/datadog-labs/bits-cli/internal/assistant"
 )
+
+// mainAgentID is the agent the server names on every message of the main
+// conversation, the user's included.
+const mainAgentID = "command"
 
 // emitter delivers one Send's messages: it paces them, stops on
 // cancellation, and records delivered messages into the conversation.
@@ -32,6 +37,7 @@ func (e *emitter) emit(msg assistant.Message) error {
 	} else if err := e.ctx.Err(); err != nil {
 		return err
 	}
+	msg.AgentID = cmp.Or(msg.AgentID, mainAgentID)
 	if err := e.fn(resp(e.convID, msg)); err != nil {
 		return err
 	}
@@ -61,6 +67,15 @@ func (e *emitter) text(typ, s string) error {
 		i = j
 	}
 	return nil
+}
+
+// title streams a title update, which carries no message.
+func (e *emitter) title(title string) error {
+	var ar assistant.AssistantResponse
+	ar.Data.Type = "assistant-response"
+	ar.Data.Attributes.ConversationID = e.convID
+	ar.Data.Attributes.ConversationTitle = title
+	return e.fn(ar)
 }
 
 func isSpaceByte(b byte) bool { return b == ' ' || b == '\t' || b == '\n' }

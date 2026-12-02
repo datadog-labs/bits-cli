@@ -2,9 +2,14 @@ package tools
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
+	"path"
+	"strings"
 
 	"github.com/datadog-labs/bits-cli/internal/agent"
+	exectool "github.com/datadog-labs/bits-cli/internal/tools/exec"
 	"github.com/datadog-labs/bits-cli/internal/tools/spec"
 	"github.com/datadog-labs/bits-cli/internal/workspace"
 )
@@ -25,34 +30,74 @@ const approvalKeyWorkspaceWrite = "workspace_write"
 //
 // The three read-only tools share one approval key; the two mutating tools
 // share another. A single allow-session decision on either key covers all
-// tools in that group for the workspace. Mutations to the same path are
-// serialized through a shared locker.
+// tools in that group for the workspace. Mutations are serialized through
+// the process's one locker.
 func NewEditorTools(ws *workspace.Workspace) []agent.Tool {
 	root := ws.Path()
 	r := ws.OSRoot()
 	fsys := ws.FS()
-	locker := newMutationLocker()
 	return []agent.Tool{
 		newReadFileTool(fsys, root),
 		newListFilesTool(fsys, root),
 		newGrepFilesTool(fsys, root),
-		newWriteFileTool(r, root, locker),
-		newEditFileTool(r, root, locker),
+		newWriteFileTool(r, root, processMutations),
+		newEditFileTool(r, root, processMutations),
 	}
 }
 
 // NewClientTools returns every local tool available on the current platform.
 // The editor tools are available everywhere. Linux, macOS, and Windows
-// additionally get the deliberately unsandboxed, one-shot exec_command tool.
-// Optional names are omitted from that tool's child process environment.
-func NewClientTools(ws *workspace.Workspace, execExcludedEnv ...string) []agent.Tool {
+// additionally get the deliberately unsandboxed command tools, which run
+// commands on the given service; the caller closes it to stop those still
+// running.
+func NewClientTools(ws *workspace.Workspace, commands *exectool.ExecService) []agent.Tool {
 	clientTools := NewEditorTools(ws)
-	return append(clientTools, platformExecTools(ws, execExcludedEnv...)...)
+	return append(clientTools, platformExecTools(ws, commands)...)
 }
 
 // errorResult builds an error ToolResult with a formatted output message.
 func errorResult(format string, args ...any) agent.ToolResult {
 	return agent.ToolResult{IsError: true, Output: fmt.Sprintf(format, args...)}
+}
+
+// unfollowedLink returns the target of name when name is a link the workspace
+// cannot follow: os.Root follows only links with a relative target inside the
+// workspace, and every Windows junction has an absolute target.
+func unfollowedLink(fsys fs.FS, name string) (string, bool) {
+	info, err := fs.Lstat(fsys, name)
+	if err != nil || info.Mode()&(fs.ModeSymlink|fs.ModeIrregular) == 0 {
+		return "", false
+	}
+	if _, err := fs.Stat(fsys, name); err == nil {
+		return "", false
+	}
+	// An irregular file that is not a link has no target.
+	target, err := fs.ReadLink(fsys, name)
+	return target, err == nil
+}
+
+// pathError explains err from an operation on name. os.Root only says that a
+// path escapes when it meets a link it cannot follow, so name that link.
+// NOTE: following links with an absolute target, even into the workspace,
+// would take a second path resolver beside os.Root; junctions stay unreachable.
+func pathError(fsys fs.FS, name string, err error) string {
+	prefix := ""
+	for part := range strings.SplitSeq(name, "/") {
+		prefix = path.Join(prefix, part)
+		if target, ok := unfollowedLink(fsys, prefix); ok {
+			return fmt.Sprintf("%s links to %s; file tools follow only relative links that stay in the workspace", prefix, target)
+		}
+	}
+	return err.Error()
+}
+
+// walkWarning separates a walk that completed without some .gitignore rules,
+// which it returns as a note for the output, from a failed walk.
+func walkWarning(err error) (string, error) {
+	if unread, ok := errors.AsType[*workspace.IgnoreFileError](err); ok {
+		return "\n\n[Warning: " + unread.Error() + "]", nil
+	}
+	return "", err
 }
 
 // workspaceReadApproval returns the shared approval policy for the read-only editor tools.

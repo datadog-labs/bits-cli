@@ -95,7 +95,6 @@ func (m *Model) openToolUI(ui *tools.Request) {
 	}
 	form.SetStyles(m.styles)
 	m.toolUIs = append(m.toolUIs, &toolAsk{ui: ui, form: form})
-	m.editor.CloseMenu()
 	m.reshow()
 }
 
@@ -130,7 +129,6 @@ func (m *Model) syncApprovals(pending []agent.Block) {
 				return nil
 			},
 		}
-		m.editor.CloseMenu()
 	}
 	maps.DeleteFunc(m.approvals, func(id string, a *approvalAsk) bool {
 		a.settled = !listed[id]
@@ -152,20 +150,53 @@ func (m *Model) dropToolUIs() {
 // clearAsks forgets every ask when the operation they belong to ends.
 func (m *Model) clearAsks() {
 	m.approvals = make(map[string]*approvalAsk)
-	m.toolUIs, m.shown = nil, nil
+	m.toolUIs, m.shown, m.promptFocused = nil, nil, false
 }
 
-// reshow keeps the current request or selects the earliest pending call.
+// reshow keeps the current request or docks the earliest pending call. A
+// docking ask that takes the keyboard closes the completion menu.
 // It also drops cancelled tool UIs.
 func (m *Model) reshow() {
 	m.toolUIs = slices.DeleteFunc(m.toolUIs, func(t *toolAsk) bool { return !t.waiting() })
 	if m.shown != nil && m.shown.waiting() {
 		return
 	}
-	m.shown = nil
-	if waiting := m.waitingAsks(); len(waiting) > 0 {
-		m.shown = slices.MinFunc(waiting, m.compareAsks)
+	// The next ask keeps the keyboard where the user left it. One that docks
+	// with none before it docks drafting over a draft, so the Enter meant for
+	// the message cannot answer it.
+	// The keyboard goes back to the composer only from an ask that held it:
+	// without one, the flag may belong to a docked prompt that is no ask.
+	drafting := !m.promptFocused
+	if m.shown == nil {
+		drafting = !m.editor.Empty()
+	} else {
+		m.shown, m.promptFocused = nil, false
 	}
+	waiting := m.waitingAsks()
+	if len(waiting) == 0 {
+		return
+	}
+	m.shown = slices.MinFunc(waiting, m.compareAsks)
+	// Not draftOver: a command prompt may show over the ask.
+	m.promptFocused = !drafting || m.shown.prompt().Placement() != components.Docked
+	if m.promptFocused {
+		m.editor.CloseMenu()
+	}
+}
+
+// draftOver hands the keyboard to the composer if the shown prompt is
+// docked, so the user can write a message while it waits.
+func (m *Model) draftOver() {
+	if p := m.prompt(); p != nil && p.Placement() == components.Docked {
+		m.promptFocused = false
+	}
+}
+
+// promptHasKeyboard reports whether the shown prompt takes the keys: one in
+// the composer's place always does, a docked one unless the user drafts.
+func (m *Model) promptHasKeyboard() bool {
+	p := m.prompt()
+	return p != nil && (m.promptFocused || p.Placement() == components.ReplacesInput)
 }
 
 // waitingAsks returns the asks that still need the user, in no order.
@@ -195,10 +226,17 @@ func (m *Model) compareAsks(a, b ask) int {
 	return cmp.Or(cmp.Compare(position(a), position(b)), cmp.Compare(a.callID(), b.callID()))
 }
 
-// updatePrompt applies msg to the shown prompt, then delivers its answer;
-// once delivered, the next ask is shown.
+// updatePrompt applies msg to the shown prompt: the command prompt, the
+// shown ask, whose answer it then delivers, or the follow-up suggestions;
+// once an answer is delivered, the next ask is shown.
 func (m *Model) updatePrompt(msg tea.Msg) (tea.Cmd, bool) {
+	if m.commandPrompt != nil {
+		return m.updateCommandPrompt(msg)
+	}
 	if m.shown == nil {
+		if m.followUpsPrompt() != nil {
+			return m.updateFollowUps(msg)
+		}
 		return nil, false
 	}
 	cmd, used := m.shown.prompt().Update(msg)

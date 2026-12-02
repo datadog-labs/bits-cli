@@ -14,7 +14,6 @@ import (
 	"github.com/datadog-labs/bits-cli/internal/browser"
 	"github.com/datadog-labs/bits-cli/internal/tools"
 	"github.com/datadog-labs/bits-cli/internal/tui/chat"
-	"github.com/datadog-labs/bits-cli/internal/tui/components"
 	conversationview "github.com/datadog-labs/bits-cli/internal/tui/conversations"
 	"github.com/datadog-labs/bits-cli/internal/tui/editor"
 	"github.com/datadog-labs/bits-cli/internal/tui/graphics"
@@ -35,92 +34,7 @@ const (
 	ModeLogin
 	ModeConversations
 	ModeStatus
-	ModePermissions
 )
-
-// operation is the one exclusive session operation: a turn (resumed client
-// tools included), a history restore, a fork, or logout. Anything that asks "can I
-// start something?" or "what happens when it ends?" reads it; chatPhase only
-// drives what the chat displays.
-type operation struct {
-	kind   opKind
-	gen    uint64      // stamps the operation's messages; never reset, so stale ones drop
-	run    agent.RunID // the engine run, while one streams; zero otherwise
-	cancel context.CancelFunc
-	stop   stopLevel
-	then   followUp
-}
-
-type opKind uint8
-
-const (
-	opIdle    opKind = iota
-	opTurn           // a user turn or resumed client tools
-	opFork           // create and load a conversation copy in place
-	opRestore        // conversation history loading at startup
-	opLogout         // credential deletion; the session quits once it succeeds
-)
-
-// stopLevel only rises within an operation: stopping its tools never undoes a
-// full cancel.
-type stopLevel uint8
-
-const (
-	stopNone  stopLevel = iota
-	stopTools           // the engine stops client tools; the turn continues
-	stopAll             // the operation's context is cancelled
-)
-
-// followUp runs once the operation ends. It only rises, so a queued logout
-// wins over a queued new conversation.
-type followUp uint8
-
-const (
-	thenNothing followUp = iota
-	thenNewConversation
-	thenLogout
-)
-
-func (o operation) busy() bool { return o.kind != opIdle }
-
-func (o operation) loggingOut() bool { return o.kind == opLogout || o.then == thenLogout }
-
-// task is one cancellable request whose results carry its generation.
-// Starting or stopping advances the generation, so a result from an earlier
-// request drops.
-type task struct {
-	gen    uint64
-	cancel context.CancelFunc
-}
-
-// start stops any running request and returns the next one's context and
-// generation. A zero timeout means no deadline.
-func (t *task) start(parent context.Context, timeout time.Duration) (context.Context, uint64) {
-	t.stop()
-	var ctx context.Context
-	if timeout > 0 {
-		ctx, t.cancel = context.WithTimeout(parent, timeout)
-	} else {
-		ctx, t.cancel = context.WithCancel(parent)
-	}
-	return ctx, t.gen
-}
-
-// stop cancels the running request and invalidates its results.
-func (t *task) stop() {
-	t.gen++
-	t.done()
-}
-
-// done releases a finished request's context; its results stay current.
-func (t *task) done() {
-	if t.cancel != nil {
-		t.cancel()
-		t.cancel = nil
-	}
-}
-
-func (t *task) running() bool { return t.cancel != nil }
 
 // EngineFactory constructs the authenticated chat engine after startup login
 // has persisted a session.
@@ -137,15 +51,20 @@ type EntitySearcher interface {
 
 type Config struct {
 	// Visualization renders widgets; nil leaves them as links to the web app.
-	Visualization  viz.Client
-	Tools          *agent.ToolSet
-	ToolUI         *tools.UI
+	Visualization viz.Client
+	Tools         *agent.ToolSet
+	ToolUI        *tools.UI
+	// Commands runs the commands the assistant leaves in the background; nil
+	// when it cannot run commands.
+	Commands       Commands
 	Version        string
 	Workspace      *workspace.Workspace
 	EntitySearcher EntitySearcher
 	OpenURL        func(context.Context, string) error
 	Logout         LogoutFunc
 	Upgrade        *update.Offer // nil when this installation cannot update itself
+	// InitialPrompt is sent verbatim as the first message once chat is ready.
+	InitialPrompt string
 }
 
 // Model is the root Bubble Tea model. All state lives here and is mutated only
@@ -175,10 +94,13 @@ type Model struct {
 	entitySearchCache      map[string]entitySearchCacheEntry
 	entitySearchCacheOrder []string
 
-	skillMenu skillMenu
+	skillMenu     skillMenu
+	skillsLibrary skillsLibrary
 
 	statusTask     task
 	statusIdentity string
+	// currentUser is the login the welcome panel names; zero until fetched.
+	currentUser assistant.CurrentUser
 
 	// Startup login stays inside this root model so Bubble Tea owns the
 	// alternate screen continuously while switching from login to chat.
@@ -201,15 +123,21 @@ type Model struct {
 	loggedOut bool
 
 	// Tool calls waiting on the user, by source, and the one shown (see ask).
-	toolUI           *tools.UI
-	approvals        map[string]*approvalAsk // mirrors the transcript, by call ID
-	toolUIs          []*toolAsk              // requests from the tools.UI channel
-	shown            ask
-	permissionsPanel *components.Panel
-	// The picker shows the options, or the full-access confirmation; the
-	// cursor is the row on the page shown (on the confirmation, 0 is Yes).
-	permissionConfirm bool
-	permissionCursor  int
+	toolUI *tools.UI
+	// Commands the assistant left running in the background.
+	backgroundCommands backgroundCommands
+	approvals          map[string]*approvalAsk // mirrors the transcript, by call ID
+	toolUIs            []*toolAsk              // requests from the tools.UI channel
+	shown              ask
+	// promptFocused means a docked prompt holds the keyboard; otherwise the
+	// user writes a message over it in the composer. A prompt that replaces
+	// the composer holds the keyboard regardless (see promptHasKeyboard).
+	// reshow focuses each ask it shows unless the user was drafting.
+	promptFocused bool
+	// The prompt a slash command opened, shown over any ask.
+	commandPrompt *commandPrompt
+	// followUps shows below asks while the chat waits for a message.
+	followUps followUps
 
 	upgrade upgradePrompt
 
@@ -276,6 +204,7 @@ type Model struct {
 	// pointerIsHand is the OS pointer shape last written to the terminal, so
 	// reconcilePointerShape only emits an OSC 22 sequence on a real change.
 	pointerIsHand bool
+	terminal      terminalStatus
 
 	// chatMouseMode is the chat surface's mouse tracking, resolved once from
 	// the environment (see chatMouseMode()).
@@ -285,13 +214,21 @@ type Model struct {
 
 	// graphics is whether the terminal paints Kitty images, from its answer to
 	// the probe and any image it rejected.
-	graphics graphics.Support
+	graphics graphics.Detection
+	splash   splashCache
 
 	// resume is the startup conversation offer shown under the splash panel.
 	resume resume
+	// tray lists the background work running apart from the turn.
+	tray tray
 
 	// version is injected so the TUI stays independent of the command layer.
 	version string
+
+	// initialPrompt is sent as plain text, never as a command. A restore
+	// clears the engine queue, so the prompt joins it only once the restore
+	// ends, and an interrupted restore leaves it there, paused.
+	initialPrompt string
 }
 
 // New builds the root model for the given engine. When the engine is bound to a
@@ -309,14 +246,32 @@ func New(engine *agent.Engine, configs ...Config) *Model {
 func (m *Model) attach(engine *agent.Engine) {
 	m.engine = engine
 	m.widgets.origin = engine.WebOrigin()
+	m.list.SetLinks(m.links())
 	m.state = engine.State()
 	m.events, m.unsubscribe = engine.Subscribe()
+}
+
+// links resolves transcript links: app routes on the engine's site, files in
+// the workspace.
+func (m *Model) links() browser.Links {
+	var links browser.Links
+	if m.engine != nil {
+		links.Origin = m.engine.WebOrigin()
+	}
+	if m.workspace != nil {
+		links.Workspace = m.workspace.Path()
+	}
+	return links
 }
 
 // Detach ends the model's engine subscription once the program has stopped.
 // Closing the engine is not enough: its subscriptions deliver their queued
 // events first, and nothing reads them anymore.
 func (m *Model) Detach() {
+	m.op.cancelOnce()
+	if closeFiles := m.stopBackgroundTasks(); closeFiles != nil {
+		_ = closeFiles()
+	}
 	m.widgets.close()
 	if m.unsubscribe != nil {
 		m.unsubscribe()
@@ -344,15 +299,18 @@ func (m *Model) configure(configs []Config) {
 		m.widgets.client = configs[0].Visualization
 		m.tools = configs[0].Tools
 		m.toolUI = configs[0].ToolUI
+		m.backgroundCommands.source = configs[0].Commands
 		m.workspace = configs[0].Workspace
 		if m.workspace != nil {
 			m.workspaceDisplayPath = m.workspace.DisplayPath()
 		}
+		m.list.SetLinks(m.links())
 		m.entitySearcher = configs[0].EntitySearcher
 		m.openURL = configs[0].OpenURL
 		m.logout = configs[0].Logout
 		m.version = configs[0].Version
 		m.upgrade = newUpgradePrompt(configs[0].Upgrade)
+		m.initialPrompt = configs[0].InitialPrompt
 	}
 	if m.entitySearcher == nil && m.engine != nil {
 		m.entitySearcher = m.engine
@@ -365,12 +323,12 @@ func (m *Model) configure(configs []Config) {
 func newShell() *Model {
 	theme := styles.Default(true)
 	m := &Model{
+		terminal:          terminalStatus{focused: true},
 		editor:            editor.New(),
 		list:              chat.NewList(),
 		animActivity:      newAnimationTimeline(activityAnimInterval),
 		animBorderSweep:   newAnimationTimeline(borderSweepInterval),
 		status:            statusview.New(1, 1, theme),
-		permissionsPanel:  components.NewPanel(theme.Permissions),
 		styles:            theme,
 		searchSessionID:   newSearchSessionID(),
 		entitySearchCache: make(map[string]entitySearchCacheEntry),
@@ -379,7 +337,14 @@ func newShell() *Model {
 		chatMouseMode:     chatMouseMode(),
 	}
 	m.editor.SetHistorySource(func() []editor.HistoryEntry { return historyEntries(m.state.UserPrompts()) })
+	m.editor.SetQueueRemover(func(id uint64) {
+		if m.engine != nil {
+			_ = m.engine.Unqueue(agent.QueueID(id)) // ErrStale: already sent
+			m.state = m.engine.State()              // the event that publishes it follows
+		}
+	})
 	m.editor.SetCommands(commandCompletionSpecs())
+	m.pushSkillsLibrary()
 	m.applyStyles(m.styles)
 	return m
 }
@@ -408,6 +373,7 @@ func (m *Model) StartupError() error {
 // style values. Keep this as the single fan-out point for theme changes.
 func (m *Model) applyStyles(theme styles.Theme) {
 	m.styles = theme
+	m.splash = splashCache{}
 	m.chatStyles = chat.StylesFor(theme)
 	m.list.SetStyles(m.chatStyles)
 	m.editor.SetInputStyles(theme.Input)
@@ -418,7 +384,10 @@ func (m *Model) applyStyles(theme styles.Theme) {
 	for _, t := range m.toolUIs {
 		t.form.SetStyles(theme)
 	}
-	m.permissionsPanel.SetStyles(theme.Permissions)
+	if m.commandPrompt != nil {
+		m.commandPrompt.form.SetStyles(theme)
+	}
+	m.followUps.SetStyles(theme)
 	if m.picker != nil {
 		m.picker.SetStyles(theme)
 	}
@@ -454,11 +423,7 @@ func (m *Model) Init() tea.Cmd {
 // queryGraphics probes the terminal. One that must not be asked is known
 // unsupported at once, so Unknown always means an answer is on its way.
 func (m *Model) queryGraphics() tea.Cmd {
-	probe := graphics.Query()
-	if probe == nil {
-		m.graphics = graphics.Unsupported
-	}
-	return probe
+	return m.graphics.Query()
 }
 
 // initChat focuses the editor, starts the engine event pump and, when
@@ -466,18 +431,20 @@ func (m *Model) queryGraphics() tea.Cmd {
 // login handoff because Bubble Tea calls Init only on the original model.
 func (m *Model) initChat() tea.Cmd {
 	requestBG := func() tea.Msg { return tea.RequestBackgroundColor() }
-	commands := []tea.Cmd{m.editor.Focus(), requestBG, waitToolUI(m.toolUI)}
+	commands := []tea.Cmd{m.editor.Focus(), requestBG, waitToolUI(m.toolUI), m.backgroundCommands.wait()}
 	if m.engine == nil {
 		return tea.Batch(commands...)
 	}
-	commands = append(commands, waitEvent(m.events))
+	commands = append(commands, waitEvent(m.events), m.fetchCurrentUser())
 	if m.engine.State().ConversationID == "" {
 		// Fetch the startup offer only when there is no history to restore.
-		return tea.Batch(append(commands, m.fetchRecentConversations(), m.syncClientSkills())...)
+		return tea.Batch(append(commands, m.syncResume(), m.syncClientSkills(), m.sendInitialPrompt())...)
 	}
 	m.chatPhase = chat.PhaseLoading
 	ctx, cancel := context.WithTimeout(context.Background(), historyLoadTimeout)
-	run, err := m.engine.Restore(ctx)
-	commands = append(commands, m.begin(opRestore, run, err, cancel))
+	if m.begin(opRestore, cancel) {
+		run, err := m.engine.Restore(ctx)
+		commands = append(commands, m.watchRun(run, err))
+	}
 	return tea.Batch(commands...)
 }

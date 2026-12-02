@@ -17,6 +17,7 @@ import (
 	"go.starlark.net/starlarkstruct"
 
 	"github.com/datadog-labs/bits-cli/internal/assistant"
+	toolspec "github.com/datadog-labs/bits-cli/internal/tools/spec"
 )
 
 // builtins are the functions a script can call. They know the wire protocol,
@@ -32,6 +33,9 @@ var builtins = starlark.StringDict{
 	"sleep":      starlark.NewBuiltin("sleep", builtinSleep),
 	"help":       starlark.NewBuiltin("help", builtinHelp),
 	"breakpoint": starlark.NewBuiltin("breakpoint", builtinBreakpoint),
+	"shared_by":  starlark.NewBuiltin("shared_by", builtinSharedBy),
+	"stops":      starlark.NewBuiltin("stops", builtinStops),
+	"fail_stop":  starlark.NewBuiltin("fail_stop", builtinFailStop),
 	"START":      startPosition,
 	"END":        endPosition,
 	"json":       stjson.Module,
@@ -81,13 +85,21 @@ func (r *run) text(typ, s string) error {
 func builtinTool(thread *starlark.Thread, b *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	var first, input starlark.Value
 	var at starlark.Value = starlark.None
-	var out, ns, title, detail, breakInput, breakBefore string
+	var out, ns, title, detail, breakInput, breakBefore, delay string
 	isErr, stream := false, false
 	if err := starlark.UnpackArgs(b.Name(), args, kwargs,
 		"name_or_calls", &first, "input?", &input, "out?", &out, "err?", &isErr,
 		"ns?", &ns, "title?", &title, "detail?", &detail, "stream?", &stream,
-		"break_input?", &breakInput, "at?", &at, "break_before_results?", &breakBefore); err != nil {
+		"break_input?", &breakInput, "at?", &at, "break_before_results?", &breakBefore, "delay?", &delay); err != nil {
 		return nil, err
+	}
+	// delay holds the results back, so the calls are seen running.
+	var running time.Duration
+	if delay != "" {
+		var err error
+		if running, err = time.ParseDuration(delay); err != nil {
+			return nil, fmt.Errorf("%s: delay: %w", b.Name(), err)
+		}
 	}
 	specs, _, err := unpackSpecs(thread, first, input, out)
 	if err != nil {
@@ -103,7 +115,7 @@ func builtinTool(thread *starlark.Thread, b *starlark.Builtin, args starlark.Tup
 	if !r.live() {
 		return starlark.None, nil
 	}
-	style := toolEmit{stream: stream, namespace: ns, breakInput: breakInput, at: at}
+	style := toolEmit{stream: stream, namespace: ns, title: title, breakInput: breakInput, at: at}
 	for i := range specs {
 		specs[i].id = r.out.nextID()
 		if err := r.emitToolCall(specs[i], style); err != nil {
@@ -113,10 +125,18 @@ func builtinTool(thread *starlark.Thread, b *starlark.Builtin, args starlark.Tup
 	if err := r.stopAt(breakBefore); err != nil {
 		return nil, err
 	}
+	if err := r.wait(running); err != nil {
+		return nil, err
+	}
 	status := assistant.ToolStatusSuccess
 	if isErr {
 		status = assistant.ToolStatusError
 	}
+	return starlark.None, r.emitToolResults(specs, status, title, detail)
+}
+
+// emitToolResults emits the server results of calls already emitted.
+func (r *run) emitToolResults(specs []spec, status assistant.ToolStatus, title, detail string) error {
 	for _, s := range specs {
 		content := assistant.ToolResultContent(s.id, "", status, s.out)
 		content.Tool.Title = title
@@ -124,10 +144,10 @@ func builtinTool(thread *starlark.Thread, b *starlark.Builtin, args starlark.Tup
 			content.Tool.Detail = &assistant.MarkdownPayload{Content: detail}
 		}
 		if err := r.out.emit(assistant.AssistantMessage(s.id, content)); err != nil {
-			return nil, emitErr(err)
+			return emitErr(err)
 		}
 	}
-	return starlark.None, nil
+	return nil
 }
 
 // builtinCall emits one round of client tool calls and ends the Send. On
@@ -162,7 +182,7 @@ func builtinCall(thread *starlark.Thread, b *starlark.Builtin, args starlark.Tup
 	}
 	for _, s := range specs {
 		s.id = r.out.nextID()
-		if s.name == assistant.ApprovalRequestTool {
+		if s.name == toolspec.ApprovalRequest {
 			s.input = withToolCallID(s.input, s.id)
 		}
 		if err := r.emitToolCall(s, toolEmit{client: true, stream: stream, breakInput: breakInput, at: at}); err != nil {
@@ -194,6 +214,7 @@ type toolEmit struct {
 	client     bool           // client_tool_call rather than a server tool_call
 	stream     bool           // allow provisional input for this call
 	namespace  string         // server tools only
+	title      string         // server tools only; the server titles calls as well as results
 	breakInput string         // breakpoint while streaming the input
 	at         starlark.Value // where break_input stops; None is halfway
 }
@@ -229,6 +250,7 @@ func (r *run) emitToolCall(s spec, style toolEmit) error {
 	if style.namespace != "" {
 		content.Tool.Metadata.Namespace = &style.namespace
 	}
+	content.Tool.Title = style.title
 	return emitErr(r.out.emit(assistant.AssistantMessage(s.id, content)))
 }
 
@@ -240,7 +262,7 @@ func (r *run) streamsInput(name string, style toolEmit) bool {
 	if !style.client {
 		return true
 	}
-	if name == assistant.ApprovalRequestTool {
+	if name == toolspec.ApprovalRequest {
 		return false
 	}
 	for _, tool := range r.opts.ClientTools {
@@ -328,7 +350,8 @@ func builtinRaw(thread *starlark.Thread, b *starlark.Builtin, args starlark.Tupl
 	var content *starlark.Dict
 	var results starlark.Value = starlark.None
 	var id string
-	if err := starlark.UnpackArgs(b.Name(), args, kwargs, "content", &content, "results?", &results, "id?", &id); err != nil {
+	var isError bool
+	if err := starlark.UnpackArgs(b.Name(), args, kwargs, "content", &content, "results?", &results, "id?", &id, "is_error?", &isError); err != nil {
 		return nil, err
 	}
 	r := runOf(thread)
@@ -339,6 +362,7 @@ func builtinRaw(thread *starlark.Thread, b *starlark.Builtin, args starlark.Tupl
 		return starlark.None, nil
 	}
 	msg := assistant.AssistantMessage(cmp.Or(id, r.out.nextID()), assistant.Content{})
+	msg.IsError = isError
 	if err := decodeInto(thread, content, &msg.Content); err != nil {
 		return nil, fmt.Errorf("%s: %w", b.Name(), err)
 	}
@@ -411,13 +435,21 @@ func builtinSleep(thread *starlark.Thread, b *starlark.Builtin, args starlark.Tu
 	if !r.live() {
 		return starlark.None, nil
 	}
-	t := time.NewTimer(duration)
+	if err := r.wait(duration); err != nil {
+		return nil, err
+	}
+	return starlark.None, nil
+}
+
+// wait stalls the stream for d, or until the turn is cancelled.
+func (r *run) wait(d time.Duration) error {
+	t := time.NewTimer(d)
 	defer t.Stop()
 	select {
 	case <-r.out.ctx.Done():
-		return nil, &abort{r.out.ctx.Err()}
+		return &abort{r.out.ctx.Err()}
 	case <-t.C:
-		return starlark.None, nil
+		return nil
 	}
 }
 
@@ -455,14 +487,18 @@ const helpText = "## Fake backend scripts\n\n" +
 	"| `say(text)` | streamed answer text |\n" +
 	"| `think(text)` | streamed reasoning |\n" +
 	"| `random(seed=None, size=None)` | a pseudo-random answer; `size` requests at least that many Markdown bytes |\n" +
-	"| `tool(name, input, out=, err=, ns=, title=, detail=, stream=, break_input=, at=, break_before_results=)` or `tool([(name, input, out), ...])` | server tool calls, then results |\n" +
+	"| `tool(name, input, out=, err=, ns=, title=, detail=, stream=, break_input=, at=, break_before_results=, delay=)` or `tool([(name, input, out), ...])` | server tool calls, then results (`delay=\"3s\"` holds them back) |\n" +
 	"| `call(name, input, stream=, break_input=, at=)` or `call([(name, input), ...])` | one round of client tool calls; returns results (`ok`, `status`, `title`, `output`) |\n" +
-	"| `raw(content, results=, id=)` | any other wire content |\n" +
+	"| `raw(content, results=, id=, is_error=)` | any other wire content; `is_error=True` ends the turn with its text as the error |\n" +
+	"| `task(name, updates, agent=, every=, status=)` | a started background task, then its updates every `every`; returns its id |\n" +
 	"| `fail(429)`, `fail(\"net\")`, `fail(\"timeout\")` | a backend failure |\n" +
 	"| `sleep(\"2s\")` | a stall |\n" +
 	"| `breakpoint(name)` | stops until its continue file appears (see below) |\n" +
 	"| `break_input=name, at=` on `tool`/`call` | stops while streaming input: halfway by default, or `at=START`, `at=END`, `at=\"text\"` (right after it) |\n" +
 	"| `break_before_results=name` on `tool` | stops after the calls, before any result |\n" +
+	"| `shared_by(user)` | nothing: the conversation now belongs to user, who shared it with you, so it opens read-only |\n" +
+	"| `stops()` | nothing; returns how many times Esc asked to stop one of the conversation's turns |\n" +
+	"| `fail_stop()` | nothing: later stop requests fail, so Esc cannot confirm the stop |\n" +
 	"| `push_conversation(fn, ..., title=)` | nothing: records a new conversation whose user turns are the functions, as an earlier session left it, and returns its id; open it with /resume |\n" +
 	"| `kitchen()` | every output type once |\n" +
 	"| `json.encode`, `json.decode`, `true`, `false`, `null` | JSON helpers |\n"

@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"context"
 	"net/url"
 	"strings"
 
@@ -9,6 +10,8 @@ import (
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/datadog-labs/bits-cli/internal/agent"
+	"github.com/datadog-labs/bits-cli/internal/assistant"
+	"github.com/datadog-labs/bits-cli/internal/site"
 	"github.com/datadog-labs/bits-cli/internal/tui/chat"
 	"github.com/datadog-labs/bits-cli/internal/tui/escape"
 	"github.com/datadog-labs/bits-cli/internal/tui/graphics"
@@ -41,8 +44,59 @@ func (m *Model) showSplashPanel() bool {
 	return m.welcomeContentWidth() >= welcomeLogoWidth
 }
 
+type splashCacheKey struct {
+	width     int
+	isDark    bool
+	graphics  graphics.Support
+	version   string
+	workspace string
+	user      assistant.CurrentUser
+	site      string
+	model     string
+	authMode  string
+}
+
+type splashCache struct {
+	key    splashCacheKey
+	panel  string
+	height int
+}
+
+func (m *Model) splashPanel() (string, int) {
+	var runtime agent.RuntimeStatus
+	if m.engine != nil {
+		runtime = m.engine.Status()
+	}
+	key := splashCacheKey{
+		width:     m.width,
+		isDark:    m.styles.IsDark,
+		graphics:  m.graphics.Support,
+		version:   m.version,
+		workspace: m.workspaceDisplayPath,
+		user:      m.currentUser,
+		site:      runtime.Backend.Site,
+		model:     runtime.Model,
+		authMode:  runtime.Backend.AuthenticationMode,
+	}
+	if m.splash.panel != "" && m.splash.key == key {
+		return m.splash.panel, m.splash.height
+	}
+	body := m.splashPanelBody()
+	height := lipgloss.Height(body) + m.styles.Panel.Frame.GetVerticalFrameSize()
+	// The splash box edges the composer, not the panels: the two frame the same
+	// column, so the border is read off Input.Block rather than copied.
+	panel := m.styles.Panel.Frame.
+		Width(m.welcomePanelWidth()).
+		MarginLeft(max(0, m.styles.Panel.HorizontalMargin)).
+		BorderForeground(m.styles.Input.Block.GetBorderTopForeground()).
+		Render(body)
+	m.splash = splashCache{key: key, panel: panel, height: height}
+	return panel, height
+}
+
 func (m *Model) splashPanelHeight() int {
-	return lipgloss.Height(m.splashPanelBody()) + m.styles.Panel.Frame.GetVerticalFrameSize()
+	_, height := m.splashPanel()
+	return height
 }
 
 // welcomePanelWidth spans the terminal less the panel margin. Panel.MaxWidth is
@@ -58,20 +112,15 @@ func (m *Model) welcomeContentWidth() int {
 // welcomeLogo returns the image once the terminal answers the graphics probe,
 // the wordmark otherwise. Both are splash.Rows tall.
 func (m *Model) welcomeLogo() string {
-	if m.graphics == graphics.Supported {
+	if m.graphics.Support == graphics.Supported {
 		return splash.Placeholder()
 	}
 	return m.styles.Logo.Render(splash.Wordmark())
 }
 
 func (m *Model) splashPanelView() string {
-	// The splash box edges the composer, not the panels: the two frame the same
-	// column, so the border is read off Input.Block rather than copied.
-	return m.styles.Panel.Frame.
-		Width(m.welcomePanelWidth()).
-		MarginLeft(max(0, m.styles.Panel.HorizontalMargin)).
-		BorderForeground(m.styles.Input.Block.GetBorderTopForeground()).
-		Render(m.splashPanelBody())
+	panel, _ := m.splashPanel()
+	return panel
 }
 
 func (m *Model) splashPanelBody() string {
@@ -101,8 +150,9 @@ func (m *Model) welcomeFacts(width int) string {
 	lines := []string{ansi.Truncate(name, width, "…")}
 
 	for _, value := range []string{
-		hostnameOf(runtime.Backend.Site),
-		modelAndAuth(runtime.Model, authenticationLabel(runtime.Backend.AuthenticationMode)),
+		joinFacts(firstNonEmpty(m.currentUser.Name, m.currentUser.Handle, m.currentUser.Email),
+			strings.TrimSpace(m.currentUser.Organization), webHostOf(runtime.Backend.Site)),
+		joinFacts(runtime.Model, authenticationLabel(runtime.Backend.AuthenticationMode)),
 		m.workspaceDisplayPath,
 	} {
 		if value == "" {
@@ -116,31 +166,55 @@ func (m *Model) welcomeFacts(width int) string {
 	return strings.Join(lines, "\n")
 }
 
-// hostnameOf reduces a base URL to its host, passing through what will not parse.
-func hostnameOf(site string) string {
-	parsed, err := url.Parse(site)
+// webHostOf names the Datadog web app for an API base URL, as users know it
+// from the browser. A host outside the catalog stays as configured, and what
+// will not parse passes through.
+func webHostOf(apiSite string) string {
+	parsed, err := url.Parse(apiSite)
 	if err != nil || parsed.Hostname() == "" {
-		return site
+		return apiSite
+	}
+	if web, ok := site.WebHostForAssistantHost(parsed.Hostname()); ok {
+		return web
 	}
 	return parsed.Hostname()
 }
 
-func modelAndAuth(model, authentication string) string {
-	switch {
-	case model == "":
-		return authentication
-	case authentication == "":
-		return model
-	default:
-		return model + " · " + authentication
+// joinFacts shares one row between related facts, skipping unknown ones, so
+// facts arriving late never change the panel's height.
+func joinFacts(values ...string) string {
+	var known []string
+	for _, value := range values {
+		if value != "" {
+			known = append(known, value)
+		}
+	}
+	return strings.Join(known, " · ")
+}
+
+type currentUserMsg struct{ user assistant.CurrentUser }
+
+// fetchCurrentUser names the login and org for the welcome panel. A failure
+// stays silent: the panel only loses the names, and /status explains why.
+func (m *Model) fetchCurrentUser() tea.Cmd {
+	engine := m.engine
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), historyLoadTimeout)
+		defer cancel()
+		identity, err := engine.CurrentUser(ctx)
+		if err != nil {
+			return nil
+		}
+		return currentUserMsg{user: identity}
 	}
 }
 
-// authenticationLabel matches the Bits CLI's wording; unknown modes pass through.
+// authenticationLabel names only a mode the user chose: OAuth is the default,
+// so naming it on every launch says nothing. Unknown modes pass through.
 func authenticationLabel(mode string) string {
 	switch mode {
 	case "oauth":
-		return "OAuth"
+		return ""
 	case "api-key":
 		return "API key auth"
 	default:
@@ -154,31 +228,32 @@ func (m *Model) welcomeIdle() bool {
 	// The operation, not just the transcript: a submitted turn empties the
 	// composer and publishes no block until its first event, and resuming during
 	// it would hit the engine gate.
-	if len(m.state.Blocks) != 0 || m.op.busy() || m.editor.Value() != "" || len(m.editor.Attachments()) > 0 {
+	if len(m.state.Blocks) != 0 || m.op.busy() || !m.editor.Empty() {
 		return false
 	}
 	return m.showSplashPanel()
 }
 
-// welcomeOfferHeight is the room for an offer below the panel and its gap.
+// welcomeOfferHeight reserves the panel, its gap, and transcript notices before
+// sizing either welcome offer. Otherwise following the tail clips the panel.
 func (m *Model) welcomeOfferHeight() int {
-	return m.frame.transcript.Dy() - m.splashPanelHeight() - 1
+	return m.frame.transcript.Dy() - m.splashPanelHeight() - 1 - m.list.NoticeRows()
 }
 
-// showResume gates the offer on the welcome conditions, a non-empty fetch, and
-// room for at least one row. A pending update offer takes its place.
+// showResume gates the offer on the welcome conditions, a running or non-empty
+// fetch, and room for at least one row. A pending update offer takes its place.
 func (m *Model) showResume() bool {
-	if m.resume.empty() || m.showUpgrade() || !m.welcomeIdle() {
+	if m.resume.rows() == 0 || m.showUpgrade() || !m.welcomeIdle() {
 		return false
 	}
 	return m.resumeVisibleRows() > 0
 }
 
 // resumeVisibleRows is how many conversations fit below the panel, at most
-// resumeRows, and 0 when not even one fits.
+// resumeMaxRows, and 0 when not even one fits.
 func (m *Model) resumeVisibleRows() int {
 	available := m.welcomeOfferHeight()
-	for rows := min(resumeRows, len(m.resume.conversations)); rows > 0; rows-- {
+	for rows := min(resumeMaxRows, m.resume.rows()); rows > 0; rows-- {
 		if resumeBlockHeight(rows) <= available {
 			return rows
 		}
@@ -259,7 +334,7 @@ func (m *Model) chooseUpgrade() tea.Cmd {
 func (m *Model) requestUpgrade() (tea.Model, tea.Cmd) {
 	if m.upgrade.offer == nil {
 		return m, m.postNotice(notice(chat.NoticeWarn, update.ErrUnsupportedInstallation,
-			"Automatic updates are unavailable for this installation."))
+			"Automatic updates are unavailable for this installation. To get them, reinstall Bits: "+update.InstallGuide))
 	}
 	m.upgrade.pending = false
 	m.upgrade.requested = true

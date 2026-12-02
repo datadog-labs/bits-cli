@@ -14,17 +14,25 @@ import (
 	"runtime"
 	"strings"
 
+	"golang.org/x/text/encoding/unicode"
+	"golang.org/x/text/transform"
+
 	"github.com/datadog-labs/bits-cli/internal/workspace"
 )
 
 // localEnvironment is the model-facing description of the local machine. Its
 // XML encoding is the exact text sent to the assistant.
 type localEnvironment struct {
-	XMLName  xml.Name  `xml:"local_environment"`
-	CWD      string    `xml:"cwd"`
-	Git      *localGit `xml:"git"`
-	Shell    string    `xml:"shell,omitempty"`
-	Platform string    `xml:"platform"`
+	XMLName xml.Name  `xml:"local_environment"`
+	CWD     string    `xml:"cwd"`
+	Git     *localGit `xml:"git"`
+	Shell   string    `xml:"shell,omitempty"`
+	// ShellVersion is the major.minor version of a PowerShell shell.
+	ShellVersion string `xml:"shell_version,omitempty"`
+	Platform     string `xml:"platform"`
+	// AppURL is the org's Datadog web origin, so links the model writes open
+	// on the user's site; it is empty when unknown.
+	AppURL string `xml:"datadog_app_url,omitempty"`
 }
 
 type localGit struct {
@@ -34,22 +42,28 @@ type localGit struct {
 
 // UserContext returns a renderer for the local environment, or nil without
 // a workspace. Each call observes current Git state without retaining delivery state.
-func UserContext(ws *workspace.Workspace) func(context.Context) string {
+func UserContext(ws *workspace.Workspace, appURL string) func(context.Context) string {
 	if ws == nil {
 		return nil
 	}
 	return func(ctx context.Context) string {
-		return renderLocalEnvironment(ctx, ws)
+		return renderLocalEnvironment(ctx, ws, appURL)
 	}
 }
 
-func renderLocalEnvironment(ctx context.Context, ws *workspace.Workspace) string {
+func renderLocalEnvironment(ctx context.Context, ws *workspace.Workspace, appURL string) string {
 	env := localEnvironment{
 		CWD:      ws.Path(),
 		Platform: runtime.GOOS + "/" + runtime.GOARCH,
+		AppURL:   appURL,
 	}
 	if shell := ws.DefaultShellPath(); shell != "" {
 		env.Shell = filepath.Base(shell)
+	}
+	// NOTE: a failed probe leaves the version out; the context has no place
+	// for the error, which only says why the version is unknown.
+	if version, err := ws.DefaultShellVersion(); err == nil {
+		env.ShellVersion = version
 	}
 	if repository := ws.Repository(ctx); repository.State == workspace.RepositoryPresent {
 		env.Git = &localGit{Root: repository.Root, Branch: repository.Branch}
@@ -66,8 +80,10 @@ func withinRoot(root, path string) bool {
 	return err == nil && relative != ".." && !strings.HasPrefix(relative, ".."+string(filepath.Separator))
 }
 
-// readBoundedFile reads a regular file through root, including at most one byte
-// beyond limit so callers can choose whether to reject or truncate large files.
+// readBoundedFile reads a regular file through root as UTF-8, including at most
+// one byte beyond limit so callers can choose whether to reject or truncate
+// large files. A byte order mark is dropped, and one for UTF-16, which Windows
+// editors and PowerShell 5.1 write, decodes the file.
 func readBoundedFile(root *os.Root, path string, limit int) ([]byte, error) {
 	file, err := root.Open(path)
 	if err != nil {
@@ -81,5 +97,5 @@ func readBoundedFile(root *os.Root, path string, limit int) ([]byte, error) {
 	if !info.Mode().IsRegular() {
 		return nil, fmt.Errorf("file is not regular")
 	}
-	return io.ReadAll(io.LimitReader(file, int64(limit)+1))
+	return io.ReadAll(io.LimitReader(transform.NewReader(file, unicode.BOMOverride(transform.Nop)), int64(limit)+1))
 }

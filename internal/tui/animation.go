@@ -96,14 +96,16 @@ func (m *Model) syncAnimationsAt(now time.Time) tea.Cmd {
 	var wantActivity, wantSweep bool
 	switch m.mode {
 	case ModeChat:
-		wantActivity = m.transcriptAnimationWanted()
 		wantSweep = m.borderSweepWanted()
+		wantActivity = m.transcriptAnimationWanted() || m.resumeAnimationWanted() || (m.animationsVisible() && m.editor.QueueAnimating()) ||
+			m.trayAnimationWanted()
 	case ModeConversations:
 		wantActivity = m.picker != nil && m.picker.Animating()
 	default:
 		// Other screens do not use the shared animation clock.
 	}
 
+	m.tray.now = now
 	if m.animActivity.Sync(wantActivity, now) {
 		m.setActivityFrame(0)
 	}
@@ -130,6 +132,7 @@ func (m *Model) advanceAnimations(msg animationTickMsg) tea.Cmd {
 		return nil
 	}
 
+	m.tray.now = msg.at
 	if frame, changed := m.animActivity.Advance(msg.at); changed {
 		m.setActivityFrame(frame)
 	}
@@ -140,9 +143,13 @@ func (m *Model) advanceAnimations(msg animationTickMsg) tea.Cmd {
 	return animationTick(m.animClock.generation, m.animationRepaintInterval())
 }
 
-// setActivityFrame shares the activity timeline between chat and the picker.
+// setActivityFrame shares the activity timeline between chat, the prompt queue,
+// the offer, and the picker.
 func (m *Model) setActivityFrame(frame int) {
 	m.list.SetFrame(frame)
+	m.editor.SetActivityFrame(frame)
+	m.resume.frame = frame
+	m.tray.frame = frame
 	if m.picker != nil {
 		m.picker.SetFrame(frame)
 	}

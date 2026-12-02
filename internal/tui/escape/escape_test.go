@@ -22,6 +22,9 @@ func TestMarkdownEscapingStages(t *testing.T) {
 	if got := MarkdownSource(input); got != want {
 		t.Errorf("MarkdownSource() = %q, want %q", got, want)
 	}
+	if got, want := MarkdownSource("stray\x8bbyte"), "stray\uFFFDbyte"; got != want {
+		t.Errorf("MarkdownSource() = %q, want %q", got, want)
+	}
 
 	if got, want := RenderTabs("a\tb\t"), "a    b    "; got != want {
 		t.Errorf("RenderTabs() = %q, want %q", got, want)
@@ -35,6 +38,21 @@ func TestMarkdownEscapingStages(t *testing.T) {
 		"␛]0;title␇"
 	if got := StyledMultiline(input); got != want {
 		t.Errorf("StyledMultiline() = %q, want %q", got, want)
+	}
+}
+
+func TestCharacterReferences(t *testing.T) {
+	for _, test := range []struct{ input, want string }{
+		{"&#x1b;[31m", "&amp;#x1b;[31m"},
+		{"&#X1B;&#27&#0027;", "&amp;#X1B;&amp;#27&amp;#0027;"},
+		{"&#x1bz", "&amp;#x1bz"},
+		{"&#x9d; &#x7f; &lrm; &Tab;", "&amp;#x9d; &amp;#x7f; &amp;lrm; &amp;Tab;"},
+		{"&&#7;", "&&amp;#7;"},
+		{"&amp;#x1b; &copy; &#65; a & b &", "&amp;#x1b; &copy; &#65; a & b &"},
+	} {
+		if got := CharacterReferences(test.input); got != test.want {
+			t.Errorf("CharacterReferences(%q) = %q, want %q", test.input, got, test.want)
+		}
 	}
 }
 

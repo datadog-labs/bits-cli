@@ -2,9 +2,13 @@ package tui
 
 import (
 	"errors"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"charm.land/bubbles/v2/cursor"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/colorprofile"
@@ -15,6 +19,7 @@ import (
 	"github.com/datadog-labs/bits-cli/internal/agent"
 	"github.com/datadog-labs/bits-cli/internal/agent/fake"
 	"github.com/datadog-labs/bits-cli/internal/assistant"
+	"github.com/datadog-labs/bits-cli/internal/tui/chat"
 	"github.com/datadog-labs/bits-cli/internal/tui/graphics"
 	"github.com/datadog-labs/bits-cli/internal/tui/splash"
 	"github.com/datadog-labs/bits-cli/internal/tui/styles"
@@ -118,12 +123,43 @@ func TestWelcomeFactsDroppedWhenTooNarrow(t *testing.T) {
 	}
 }
 
-// The organization would cost a CurrentUser request, so it is never shown.
-func TestWelcomeFactsOmitOrganization(t *testing.T) {
-	m := welcomeModel(100, 40)
-	m.statusIdentity = "Some User / Datadog HQ"
-	if facts := m.welcomeFacts(60); strings.Contains(facts, "Datadog HQ") {
-		t.Errorf("facts leaked the organization: %q", facts)
+// The login shares existing rows so a late answer never moves the panel; a
+// failed lookup leaves those rows alone.
+func TestWelcomeFactsShowCurrentUser(t *testing.T) {
+	for name, tc := range map[string]struct {
+		identity assistant.CurrentUser
+		err      error
+		want     []string
+	}{
+		"names": {
+			identity: assistant.CurrentUser{Name: "Ada", Handle: "ada@example.com", Organization: "Datadog HQ", OrganizationID: "abc"},
+			want:     []string{"Ada · Datadog HQ · us3.datadoghq.com"},
+		},
+		"fallbacks": {
+			identity: assistant.CurrentUser{Email: "ada@example.com", OrganizationID: "abc"},
+			want:     []string{"ada@example.com · us3.datadoghq.com"},
+		},
+		"error": {err: assistant.ErrForbidden, want: []string{"us3.datadoghq.com"}},
+	} {
+		m := welcomeModel(100, 40)
+		m.engine = agent.New(&statusIdentityResultBackend{
+			localStatusBackend: &localStatusBackend{t: t},
+			identity:           tc.identity,
+			err:                tc.err,
+		}, agent.Config{})
+		before := len(strings.Split(m.welcomeFacts(60), "\n"))
+		if msg := m.fetchCurrentUser()(); msg != nil {
+			m.Update(msg)
+		}
+		lines := strings.Split(ansi.Strip(m.welcomeFacts(60)), "\n")
+		for _, want := range tc.want {
+			if !slices.Contains(lines, want) {
+				t.Errorf("%s: facts %q lack the row %q", name, lines, want)
+			}
+		}
+		if after := len(lines); after != before {
+			t.Errorf("%s: facts grew from %d to %d rows", name, before, after)
+		}
 	}
 }
 
@@ -217,22 +253,24 @@ func columnText(rows []string, logoWidth int) []string {
 	return out
 }
 
-func TestHostnameOf(t *testing.T) {
+func TestWebHostOf(t *testing.T) {
 	for site, want := range map[string]string{
-		"https://api.datadoghq.com":       "api.datadoghq.com",
-		"https://api.datadoghq.eu/api/v2": "api.datadoghq.eu",
+		"https://api.datadoghq.com":       "app.datadoghq.com",
+		"https://api.datadoghq.eu/api/v2": "app.datadoghq.eu",
+		"https://api.us3.datadoghq.com":   "us3.datadoghq.com",
+		"https://assistant.example.com":   "assistant.example.com",
 		"":                                "",
 		"not a url":                       "not a url",
 	} {
-		if got := hostnameOf(site); got != want {
-			t.Errorf("hostnameOf(%q) = %q, want %q", site, got, want)
+		if got := webHostOf(site); got != want {
+			t.Errorf("webHostOf(%q) = %q, want %q", site, got, want)
 		}
 	}
 }
 
 func TestAuthenticationLabel(t *testing.T) {
 	for mode, want := range map[string]string{
-		"oauth":               "OAuth",
+		"oauth":               "",
 		"api-key":             "API key auth",
 		"none (fake backend)": "none (fake backend)",
 	} {
@@ -242,15 +280,15 @@ func TestAuthenticationLabel(t *testing.T) {
 	}
 }
 
-func TestModelAndAuthJoinsKnownValues(t *testing.T) {
-	if got := modelAndAuth("claude-opus", "OAuth"); got != "claude-opus · OAuth" {
+func TestJoinFactsJoinsKnownValues(t *testing.T) {
+	if got := joinFacts("claude-opus", "OAuth"); got != "claude-opus · OAuth" {
 		t.Errorf("both values: got %q", got)
 	}
-	if got := modelAndAuth("", "OAuth"); got != "OAuth" {
-		t.Errorf("model absent: got %q", got)
+	if got := joinFacts("", "OAuth"); got != "OAuth" {
+		t.Errorf("first absent: got %q", got)
 	}
-	if got := modelAndAuth("claude-opus", ""); got != "claude-opus" {
-		t.Errorf("auth absent: got %q", got)
+	if got := joinFacts("claude-opus", ""); got != "claude-opus" {
+		t.Errorf("second absent: got %q", got)
 	}
 }
 
@@ -271,11 +309,42 @@ func graphicsReply(id int, payload string) uv.KittyGraphicsEvent {
 	return uv.KittyGraphicsEvent{Options: kitty.Options{ID: id}, Payload: []byte(payload)}
 }
 
-func supportFor(ready bool) graphics.Support {
+func supportFor(ready bool) graphics.Detection {
 	if ready {
-		return graphics.Supported
+		return graphics.Detection{Support: graphics.Supported}
 	}
-	return graphics.Unknown
+	return graphics.Detection{}
+}
+
+func TestGraphicsStartupOverride(t *testing.T) {
+	for name, tc := range map[string]struct {
+		env     map[string]string
+		profile colorprofile.Profile
+		want    graphics.Support
+	}{
+		"rex auto":            {env: map[string]string{"TERM_PROGRAM": "rex"}, profile: colorprofile.TrueColor, want: graphics.Supported},
+		"on unknown terminal": {env: map[string]string{"BITS_GRAPHICS": "on"}, profile: colorprofile.TrueColor, want: graphics.Supported},
+		"off rex":             {env: map[string]string{"BITS_GRAPHICS": "off", "TERM_PROGRAM": "rex"}, profile: colorprofile.TrueColor, want: graphics.Unsupported},
+		"on below truecolor":  {env: map[string]string{"BITS_GRAPHICS": "on"}, profile: colorprofile.ANSI256, want: graphics.Unsupported},
+		"on in tmux":          {env: map[string]string{"BITS_GRAPHICS": "on", "TMUX": "/tmp/tmux"}, profile: colorprofile.TrueColor, want: graphics.Unsupported},
+		"on in screen":        {env: map[string]string{"BITS_GRAPHICS": "on", "STY": "1234.tty"}, profile: colorprofile.TrueColor, want: graphics.Unsupported},
+		"on in zellij":        {env: map[string]string{"BITS_GRAPHICS": "on", "ZELLIJ": "0"}, profile: colorprofile.TrueColor, want: graphics.Unsupported},
+	} {
+		t.Run(name, func(t *testing.T) {
+			for _, key := range []string{"TERM", "TERM_PROGRAM", "KITTY_WINDOW_ID", "GHOSTTY_RESOURCES_DIR", "TMUX", "STY", "ZELLIJ", "ZELLIJ_SESSION_NAME", "BITS_GRAPHICS"} {
+				t.Setenv(key, tc.env[key])
+			}
+			m := welcomeModel(100, 40)
+			m.mode = ModeLogin // Detection also runs before the login/chat handoff.
+			m.queryGraphics()
+			m.Update(tea.ColorProfileMsg{Profile: tc.profile})
+			m.Update(graphicsReply(graphics.ProbeID, "OK"))
+			_, cmd := m.Update(uv.PrimaryDeviceAttributesEvent{62})
+			if m.graphics.Support != tc.want || (cmd != nil) != (tc.want == graphics.Supported) {
+				t.Fatalf("support = %v, transmit = %v, want %v", m.graphics.Support, cmd != nil, tc.want)
+			}
+		})
+	}
 }
 
 // The handler is where a regression would silently disable the image path or
@@ -284,11 +353,28 @@ func supportFor(ready bool) graphics.Support {
 func TestGraphicsReplyDrivesLogoForm(t *testing.T) {
 	for name, tc := range map[string]struct {
 		before, want graphics.Support
+		prior        []tea.Msg
 		event        tea.Msg
 		wantTrans    bool
 	}{
-		"probe ok enables the image": {
-			event: graphicsReply(graphics.ProbeID, "OK"), want: graphics.Supported, wantTrans: true,
+		"probe ok waits for identity and DA1": {
+			event: graphicsReply(graphics.ProbeID, "OK"), want: graphics.Unknown,
+		},
+		"rex identity enables the image at DA1": {
+			prior: []tea.Msg{graphicsReply(graphics.ProbeID, "OK"), tea.TerminalVersionMsg{Name: "rex 0.0.1793981048-g01d6c4"}},
+			event: uv.PrimaryDeviceAttributesEvent{62, 22}, want: graphics.Supported, wantTrans: true,
+		},
+		"identity before the probe also works": {
+			prior: []tea.Msg{tea.TerminalVersionMsg{Name: "ghostty 1.3.1"}, graphicsReply(graphics.ProbeID, "OK")},
+			event: uv.PrimaryDeviceAttributesEvent{62}, want: graphics.Supported, wantTrans: true,
+		},
+		"partial kitty implementation stays text": {
+			prior: []tea.Msg{graphicsReply(graphics.ProbeID, "OK"), tea.TerminalVersionMsg{Name: "iTerm2 3.6.9"}},
+			event: uv.PrimaryDeviceAttributesEvent{62}, want: graphics.Unsupported,
+		},
+		"no identity stays text": {
+			prior: []tea.Msg{graphicsReply(graphics.ProbeID, "OK")},
+			event: uv.PrimaryDeviceAttributesEvent{62}, want: graphics.Unsupported,
 		},
 		"probe error keeps the wordmark": {
 			event: graphicsReply(graphics.ProbeID, "EINVAL:bad key"), want: graphics.Unsupported,
@@ -316,7 +402,17 @@ func TestGraphicsReplyDrivesLogoForm(t *testing.T) {
 			before: graphics.Supported, event: uv.PrimaryDeviceAttributesEvent{62}, want: graphics.Supported,
 		},
 		"unsupported is final": {
-			before: graphics.Unsupported, event: graphicsReply(graphics.ProbeID, "OK"), want: graphics.Unsupported,
+			before: graphics.Unsupported,
+			prior:  []tea.Msg{graphicsReply(graphics.ProbeID, "OK"), tea.TerminalVersionMsg{Name: "rex 1"}},
+			event:  uv.PrimaryDeviceAttributesEvent{62}, want: graphics.Unsupported,
+		},
+		"a late probe cannot revive an ignored one": {
+			prior: []tea.Msg{uv.PrimaryDeviceAttributesEvent{62}, tea.TerminalVersionMsg{Name: "rex 1"}},
+			event: graphicsReply(graphics.ProbeID, "OK"), want: graphics.Unsupported,
+		},
+		"truecolor cannot revive a rejected profile": {
+			prior: []tea.Msg{tea.ColorProfileMsg{Profile: colorprofile.ANSI256}, graphicsReply(graphics.ProbeID, "OK"), tea.TerminalVersionMsg{Name: "rex 1"}},
+			event: tea.ColorProfileMsg{Profile: colorprofile.TrueColor}, want: graphics.Unsupported,
 		},
 		// Placeholders resolve through an exact 24-bit foreground.
 		"a 256-color profile rules images out": {
@@ -327,13 +423,22 @@ func TestGraphicsReplyDrivesLogoForm(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
+			for _, key := range []string{"TERM", "TERM_PROGRAM", "KITTY_WINDOW_ID", "GHOSTTY_RESOURCES_DIR", "TMUX", "STY", "ZELLIJ", "ZELLIJ_SESSION_NAME", "BITS_GRAPHICS"} {
+				t.Setenv(key, "")
+			}
 			m := welcomeModel(100, 40)
 			m.mode = ModeChat
-			m.graphics = tc.before
+			m.queryGraphics()
+			m.graphics.Support = tc.before
+			for _, event := range tc.prior {
+				if _, cmd := m.Update(event); cmd != nil {
+					t.Fatal("transmitted before DA1 settled detection")
+				}
+			}
 
 			_, cmd := m.Update(tc.event)
 
-			if m.graphics != tc.want {
+			if m.graphics.Support != tc.want {
 				t.Errorf("graphics = %v, want %v", m.graphics, tc.want)
 			}
 			if got := cmd != nil; got != tc.wantTrans {
@@ -401,30 +506,47 @@ func TestHeaderNeverExceedsTerminalWidth(t *testing.T) {
 // the panel off at launch. Rows degrade, then the offer drops entirely. The
 // test only proves that ladder happened if both ends of it are observed.
 func TestResumeRowsDegradeUntilTheHeaderFits(t *testing.T) {
-	m := welcomeModel(120, 40)
-	m.resume = *resumeFixture(32)
-	previous := resumeRows + 1
-	minRows, maxRows := resumeRows, 0
-	for height := 40; height >= 1; height-- {
-		m.height = height
-		m.relayout()
-		rows := 0
-		if m.showResume() {
-			rows = m.resumeVisibleRows()
-		}
-		if rows > previous {
-			t.Fatalf("height=%d: rows grew from %d to %d as the terminal shrank", height, previous, rows)
-		}
-		if rows > 0 && lipgloss.Height(m.headerView()) > m.frame.transcript.Dy() {
-			t.Fatalf("height=%d: header %d rows exceeds the %d-row viewport",
-				height, lipgloss.Height(m.headerView()), m.frame.transcript.Dy())
-		}
-		minRows, maxRows = min(minRows, rows), max(maxRows, rows)
-		previous = rows
-	}
-	if minRows != 0 || maxRows != resumeRows {
-		t.Fatalf("rows ranged [%d, %d] across the shrink, want [0, %d]: the degradation ladder never ran",
-			minRows, maxRows, resumeRows)
+	for name, notices := range map[string][]string{
+		"startup": nil,
+		"new":     {"Started a new conversation."},
+		"wrapped": {strings.Repeat("A notice that wraps. ", 10), "Another notice."},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := welcomeModel(120, 60)
+			m.resume = *resumeFixture(32)
+			for _, text := range notices {
+				m.postNotice(notice(chat.NoticeInfo, nil, "%s", text))
+			}
+			previous := resumeMaxRows + 1
+			minRows, maxRows := resumeMaxRows, 0
+			for height := 60; height >= 1; height-- {
+				m.height = height
+				m.relayout()
+				rows := 0
+				if m.showResume() {
+					rows = m.resumeVisibleRows()
+				}
+				if rows > previous {
+					t.Fatalf("height=%d: rows grew from %d to %d as the terminal shrank", height, previous, rows)
+				}
+				if rows > 0 {
+					// Document includes a trailing item gap; following the tail
+					// pins the last content row, without reserving that gap.
+					if got := lipgloss.Height(strings.TrimRight(m.list.Document(), "\n")); got > m.frame.transcript.Dy() {
+						t.Fatalf("height=%d: header and notices occupy %d rows in a %d-row viewport", height, got, m.frame.transcript.Dy())
+					}
+					if got := m.list.VisibleSurface().Top; got != 0 {
+						t.Fatalf("height=%d: follow mode clipped %d rows off the welcome panel", height, got)
+					}
+				}
+				minRows, maxRows = min(minRows, rows), max(maxRows, rows)
+				previous = rows
+			}
+			if minRows != 0 || maxRows != resumeMaxRows {
+				t.Fatalf("rows ranged [%d, %d] across the shrink, want [0, %d]: the degradation ladder never ran",
+					minRows, maxRows, resumeMaxRows)
+			}
+		})
 	}
 }
 
@@ -488,24 +610,42 @@ func TestChatViewRendersTheHeaderOnlyThroughTheTranscript(t *testing.T) {
 // that never received the message, so the failed case also asserts the offer
 // stayed empty.
 func TestRecentConversationsResultDrivesTheOffer(t *testing.T) {
+	populated := agent.ConversationListResult{Conversations: resumeFixture(4).conversations}
 	for _, test := range []struct {
 		name   string
-		result agent.ConversationListResult
-		want   bool
+		result *agent.ConversationListResult // nil leaves the read running
+		stale  bool
+		rows   int
 	}{
-		{"populated", agent.ConversationListResult{Conversations: resumeFixture(4).conversations}, true},
-		{"empty", agent.ConversationListResult{}, false},
-		{"failed", agent.ConversationListResult{Err: errors.New("offline")}, false},
+		{"loading", nil, false, 1},
+		{"populated", &populated, false, 4},
+		{"stale", &populated, true, 1},
+		{"empty", &agent.ConversationListResult{}, false, 0},
+		{"failed", &agent.ConversationListResult{Err: errors.New("offline")}, false, 0},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			m := welcomeModel(120, 40)
 			m.mode = ModeChat
-			m.Update(recentConversationsMsg{result: test.result})
-			if got := m.showResume(); got != test.want {
-				t.Fatalf("showResume = %v, want %v", got, test.want)
+			m.engine = agent.New(fake.New(), agent.Config{})
+			t.Cleanup(m.engine.Close)
+			t.Cleanup(m.Detach)
+			m.syncResume()
+			if test.result != nil {
+				generation := m.resume.task.gen
+				if test.stale {
+					generation--
+				}
+				m.Update(recentConversationsMsg{generation: generation, result: *test.result})
 			}
-			if test.name == "failed" && !m.resume.empty() {
-				t.Fatal("a failed fetch must not populate the offer")
+			if got := m.resume.rows(); got != test.rows {
+				t.Fatalf("rows = %d, want %d", got, test.rows)
+			}
+			if got := m.showResume(); got != (test.rows > 0) {
+				t.Fatalf("showResume = %v, want %v", got, test.rows > 0)
+			}
+			view := m.resume.view(m.styles, 120, m.resumeVisibleRows())
+			if loading := strings.Contains(view, resumeLoading); loading != m.resume.loading() {
+				t.Fatalf("loading row shown = %v, read running = %v:\n%s", loading, m.resume.loading(), view)
 			}
 		})
 	}
@@ -514,14 +654,15 @@ func TestRecentConversationsResultDrivesTheOffer(t *testing.T) {
 // Both logo forms are the same height but not the same width, so a gate that
 // reads the current form flips when the probe answers.
 func TestWelcomeVisibilityUnchangedByTheProbe(t *testing.T) {
+	m := welcomeModel(minimumChatWidth, 40)
+	m.mode = ModeChat
 	for width := minimumChatWidth; width <= 200; width++ {
-		m := welcomeModel(width, 40)
-		m.mode = ModeChat
+		m.width = width
 
-		m.graphics = graphics.Unknown
+		m.graphics.Support = graphics.Unknown
 		before := m.showSplashPanel()
 		reserved := m.splashPanelHeight()
-		m.graphics = graphics.Supported
+		m.graphics.Support = graphics.Supported
 		after := m.showSplashPanel()
 		if after != before {
 			t.Fatalf("width=%d: visibility changed from %v to %v when the probe landed",
@@ -534,14 +675,31 @@ func TestWelcomeVisibilityUnchangedByTheProbe(t *testing.T) {
 	}
 }
 
+var (
+	teaTickPC     = reflect.ValueOf(tea.Tick(0, func(time.Time) tea.Msg { return nil })).Pointer()
+	cursorBlinkPC = func() uintptr {
+		c := cursor.New()
+		return reflect.ValueOf(c.Blink()).Pointer()
+	}()
+)
+
+func isTickCmd(cmd tea.Cmd) bool {
+	if cmd == nil {
+		return false
+	}
+	pc := reflect.ValueOf(cmd).Pointer()
+	return pc == teaTickPC || pc == cursorBlinkPC
+}
+
 // flattenMsgs executes cmd (and, recursively, every command a tea.BatchMsg
-// bundles) and collects the resulting messages. It never re-enters Update, so
-// it is only safe for commands whose channels resolve without further pumping —
-// true here because the fake backend answers Restore and ListConversations
-// immediately with an error (it implements neither optional interface).
+// bundles) and collects the resulting messages, skipping timer ticks such as
+// cursor blink and animation frames. It never re-enters Update, so it is only
+// safe for commands whose channels resolve without further pumping — true here
+// because the fake backend answers Restore and ListConversations immediately
+// with an error (it implements neither optional interface).
 func flattenMsgs(t *testing.T, cmd tea.Cmd) []tea.Msg {
 	t.Helper()
-	if cmd == nil {
+	if cmd == nil || isTickCmd(cmd) {
 		return nil
 	}
 	switch msg := cmd().(type) {
@@ -704,6 +862,27 @@ func TestUpgradeOfferVisibility(t *testing.T) {
 		t.Fatal("clearing the draft did not bring the offer back")
 	}
 
+	// Both offers must reserve notices using the same budget. Exercise the
+	// boundary at which a fixed-height update offer gives way to resume rows.
+	m.postNotice(notice(chat.NoticeInfo, nil, "%s", strings.Repeat("A notice that wraps. ", 10)))
+	shown, hidden := false, false
+	for height := 40; height >= 1; height-- {
+		m.height = height
+		m.relayout()
+		if !m.showUpgrade() {
+			hidden = true
+			continue
+		}
+		shown = true
+		if got := lipgloss.Height(strings.TrimRight(m.list.Document(), "\n")); got > m.frame.transcript.Dy() || m.list.VisibleSurface().Top != 0 {
+			t.Fatalf("height=%d: update offer and notices overflow the viewport: document=%d viewport=%d", height, got, m.frame.transcript.Dy())
+		}
+	}
+	if !shown || !hidden {
+		t.Fatal("did not cross the update offer's visibility boundary")
+	}
+	m.height = 40
+
 	m.upgrade = newUpgradePrompt(&update.Offer{Current: "v1.2.3"})
 	m.relayout()
 	if m.showUpgrade() || !m.showResume() {
@@ -737,5 +916,33 @@ func TestSplashPanelBorderMatchesTheComposer(t *testing.T) {
 				t.Errorf("splash border still paints the shared panel edge %s", panelEdge)
 			}
 		})
+	}
+}
+
+func TestSplashPanelCacheInvalidatesOnInputs(t *testing.T) {
+	m := welcomeModel(100, 30)
+	first := m.splashPanelView()
+
+	m.currentUser.Name = "Updated User"
+	if got := m.splashPanelView(); got == first || !strings.Contains(ansi.Strip(got), "Updated User") {
+		t.Fatal("splash cache did not invalidate on currentUser change")
+	}
+
+	beforeResize := m.splashPanelView()
+	m.resize(130, 30)
+	if got := m.splashPanelView(); got == beforeResize {
+		t.Fatal("splash cache did not invalidate on width change")
+	}
+
+	beforeTheme := m.splashPanelView()
+	m.applyStyles(styles.Default(false))
+	if got := m.splashPanelView(); got == beforeTheme {
+		t.Fatal("splash cache did not invalidate on style change")
+	}
+
+	beforeWorkspace := m.splashPanelView()
+	m.workspaceDisplayPath = "~/other/repo"
+	if got := m.splashPanelView(); got == beforeWorkspace || !strings.Contains(ansi.Strip(got), "~/other/repo") {
+		t.Fatal("splash cache did not invalidate on workspace change")
 	}
 }

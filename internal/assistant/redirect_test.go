@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 const conversationsPath = "/api/v2/assistant/user-conversations"
@@ -67,7 +68,7 @@ func TestSameHostRedirectKeepsAPIKeyHeaders(t *testing.T) {
 		_, _ = w.Write([]byte(conversationsBody))
 	})
 
-	if _, err := apiKeyClient(t, srv.URL).UserConversations(context.Background()); err != nil {
+	if _, err := apiKeyClient(t, srv.URL).UserConversations(context.Background(), UserConversationsInput{}); err != nil {
 		t.Fatalf("same-host redirect failed: %v", err)
 	}
 	mu.Lock()
@@ -128,7 +129,7 @@ func TestCrossHostRedirectDropsAPIKeyHeaders(t *testing.T) {
 	target, headers := captureServer(t)
 	origin := redirectServer(t, target.URL+"/final")
 
-	if _, err := apiKeyClient(t, origin.URL).UserConversations(context.Background()); err != nil {
+	if _, err := apiKeyClient(t, origin.URL).UserConversations(context.Background(), UserConversationsInput{}); err != nil {
 		t.Fatalf("cross-host redirect failed: %v", err)
 	}
 	got := headers()
@@ -143,7 +144,7 @@ func TestCrossHostRedirectDropsAPIKeyHeadersOnFallbackClient(t *testing.T) {
 	origin := redirectServer(t, target.URL+"/final")
 
 	c := &Client{BaseURL: origin.URL, APIKey: "api", AppKey: "app"}
-	if _, err := c.UserConversations(context.Background()); err != nil {
+	if _, err := c.UserConversations(context.Background(), UserConversationsInput{}); err != nil {
 		t.Fatalf("cross-host redirect failed: %v", err)
 	}
 	got := headers()
@@ -167,7 +168,7 @@ func TestCrossHostRedirectDropsAPIKeyHeadersOnStreamClient(t *testing.T) {
 
 	// An API-key client actually carries DD-* headers on the streaming POST,
 	// unlike an OAuth client, which only sends Authorization.
-	if _, err := apiKeyClient(t, origin.URL).Send(context.Background(), "hello", SendOptions{}, nil); err != nil {
+	if _, err := apiKeyClient(t, origin.URL).Send(context.Background(), "hello", SendOptions{ConversationID: testConversationID}, nil); err != nil {
 		t.Fatalf("stream through a cross-host redirect failed: %v", err)
 	}
 	mu.Lock()
@@ -191,7 +192,7 @@ func TestRedirectAuthorizationBehaviorUnchanged(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := c.UserConversations(context.Background()); err != nil {
+		if _, err := c.UserConversations(context.Background(), UserConversationsInput{}); err != nil {
 			t.Fatalf("cross-host redirect failed: %v", err)
 		}
 		got := headers()
@@ -211,7 +212,7 @@ func TestRedirectAuthorizationBehaviorUnchanged(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := c.UserConversations(context.Background()); err != nil {
+		if _, err := c.UserConversations(context.Background(), UserConversationsInput{}); err != nil {
 			t.Fatalf("cross-domain redirect failed: %v", err)
 		}
 		got := headers()
@@ -230,7 +231,9 @@ func TestRedirectLimitStillApplies(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 
-	_, err := apiKeyClient(t, srv.URL).UserConversations(context.Background())
+	c := apiKeyClient(t, srv.URL)
+	c.RetryBaseDelay = time.Millisecond
+	_, err := c.UserConversations(context.Background(), UserConversationsInput{})
 	if err == nil || !strings.Contains(err.Error(), "stopped after 10 redirects") {
 		t.Fatalf("redirect loop error = %v, want the 10-redirect limit", err)
 	}
