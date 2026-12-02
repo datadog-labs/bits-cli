@@ -52,6 +52,11 @@ func TestUpdateCommandRequiresSupportedInstallation(t *testing.T) {
 }
 
 func TestCommandUsageErrors(t *testing.T) {
+	// A row that stops failing validation falls through into a real chat;
+	// keep that offline instead of reaching Datadog or the update server.
+	t.Setenv("BITS_FAKE_BACKEND", "1")
+	t.Setenv("BITS_NO_UPDATE_CHECK", "1")
+	t.Setenv("BROWSER", "/bin/false")
 	cases := []struct {
 		args []string
 		want string
@@ -73,6 +78,13 @@ func TestCommandUsageErrors(t *testing.T) {
 		{[]string{"run", "--prompt", "x", "--delivery", "adeep", "--turbo", "--reasoning", "deep"}, "[reasoning turbo] were all set"},
 		{[]string{"run", "--prompt", "x", "--delivery", "adeep", "--image", "/nonexistent/shot.png"}, `could not attach "/nonexistent/shot.png"`},
 		{[]string{"run", "--prompt", "x", "--delivery", "adeep", "--disable-local-access", "--skill", "./skills"}, "--skill cannot be used with --disable-local-access"},
+		{[]string{"open"}, "accepts 1 arg(s), received 0"},
+		{[]string{"open", "a", "b"}, "accepts 1 arg(s), received 2"},
+		{[]string{"open", "https://open?conversation=0b1c2d3e-4f50-6172-8394-a5b6c7d8e9f0"}, "link scheme is \"https\""},
+		{[]string{"open", "datadog-bits-cli://open"}, "link needs exactly one conversation"},
+		{[]string{"open", "--permissions", "skip-permissions", "datadog-bits-cli://open?conversation=0b1c2d3e-4f50-6172-8394-a5b6c7d8e9f0"}, "unknown flag: --permissions"},
+		{[]string{"--permissions", "skip-permissions", "open", "datadog-bits-cli://open?conversation=0b1c2d3e-4f50-6172-8394-a5b6c7d8e9f0"}, "unknown flag: --permissions"},
+		{[]string{"open", "--disable-local-access", "datadog-bits-cli://open?conversation=0b1c2d3e-4f50-6172-8394-a5b6c7d8e9f0"}, "unknown flag: --disable-local-access"},
 	}
 	for _, tc := range cases {
 		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
