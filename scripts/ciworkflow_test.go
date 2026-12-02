@@ -3,8 +3,10 @@ package scripts
 import (
 	"archive/tar"
 	"archive/zip"
+	"bytes"
 	"compress/gzip"
 	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"io"
 	"maps"
@@ -481,7 +483,8 @@ func TestReleaseCheck(t *testing.T) {
 // Each release script validates its tag before having any side effect.
 func TestScriptsRejectInvalidTags(t *testing.T) {
 	t.Parallel()
-	for _, args := range [][]string{{"bash", "scripts/dist.sh"}, {"bash", "scripts/dist.sh", "--sbom"}, {"bash", "scripts/package.sh"}, {"bash", "scripts/package.sh", "--sbom"}, {"bash", "scripts/publish.sh"}, {"bash", "scripts/release.sh"}, {"bash", "scripts/release.sh", "--check"}, {"ruby", "scripts/homebrew.rb"}, {"ruby", "scripts/homebrew.rb", "--dry-run"}} {
+	invalidTags := []string{"", "main", "v1.2", "1.2.3", "v01.2.3", "v1.2.3-rc1", "refs/tags/v1.2.3"}
+	for _, args := range [][]string{{"bash", "scripts/dist.sh"}, {"bash", "scripts/dist.sh", "--sbom"}, {"bash", "scripts/package.sh"}, {"bash", "scripts/package.sh", "--sbom"}, {"bash", "scripts/publish.sh"}, {"bash", "scripts/release.sh"}, {"bash", "scripts/release.sh", "--check"}} {
 		if _, err := exec.LookPath(args[0]); err != nil {
 			t.Logf("skipping %s: %v", args[0], err)
 			continue
@@ -489,7 +492,7 @@ func TestScriptsRejectInvalidTags(t *testing.T) {
 		script := strings.Join(args, " ")
 		t.Run(script, func(t *testing.T) {
 			t.Parallel()
-			for _, tag := range []string{"", "main", "v1.2", "1.2.3", "v01.2.3", "v1.2.3-rc1", "refs/tags/v1.2.3"} {
+			for _, tag := range invalidTags {
 				t.Run(tag, func(t *testing.T) {
 					t.Parallel()
 					out, err := command(t, "", args[0], append(args[1:], tag)...).CombinedOutput()
@@ -500,6 +503,50 @@ func TestScriptsRejectInvalidTags(t *testing.T) {
 			}
 		})
 	}
+	t.Run("ruby scripts/homebrew.rb", func(t *testing.T) {
+		t.Parallel()
+		if _, err := exec.LookPath("ruby"); err != nil {
+			t.Skip("ruby is required to test scripts/homebrew.rb")
+		}
+		var cases [][]string
+		for _, prefix := range [][]string{nil, {"--dry-run"}} {
+			for _, tag := range invalidTags {
+				cases = append(cases, append(slices.Clone(prefix), tag))
+			}
+		}
+		input, err := json.Marshal(cases)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cmd := command(t, "", "ruby", "-r", "./scripts/homebrew.rb", "-e", `
+			results = JSON.parse(STDIN.read).map do |argv|
+				begin
+					main(argv.dup)
+					{ ok: true, msg: "" }
+				rescue SystemExit => e
+					{ ok: e.success?, msg: e.message }
+				end
+			end
+			STDOUT.write(JSON.generate(results))
+		`)
+		cmd.Stdin = bytes.NewReader(input)
+		out, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("ruby homebrew.rb invalid tags: %v", err)
+		}
+		var results []struct {
+			OK  bool   `json:"ok"`
+			Msg string `json:"msg"`
+		}
+		if err := json.Unmarshal(out, &results); err != nil {
+			t.Fatalf("decode ruby results: %v\n%s", err, out)
+		}
+		for i, res := range results {
+			if res.OK || !strings.Contains(res.Msg, "usage:") {
+				t.Errorf("homebrew.rb %q: want usage error, got ok=%v msg=%q", cases[i], res.OK, res.Msg)
+			}
+		}
+	})
 }
 
 // Render the formula for every released platform and reject missing values.
@@ -554,7 +601,7 @@ func TestHomebrewChecksums(t *testing.T) {
 	}
 	const checksum = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
 	entry := checksum + "  archive.tar.gz\n"
-	for _, tc := range []struct {
+	cases := []struct {
 		name, manifest, want string
 	}{
 		{"valid", entry, checksum},
@@ -562,15 +609,42 @@ func TestHomebrewChecksums(t *testing.T) {
 		{"duplicate", entry + entry, "expected exactly one SHA-256"},
 		{"malformed", "invalid  archive.tar.gz\n", "expected exactly one SHA-256"},
 		{"mismatch", strings.Repeat("0", 64) + "  archive.tar.gz\n", "checksum mismatch"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			out, err := command(t, "", "ruby", "-r", "./scripts/homebrew.rb", "-e",
-				`puts verified_checksum(ARGV[0], ARGV[1])`, "--", archive, tc.manifest).CombinedOutput()
-			if (err == nil) != (tc.name == "valid") || !strings.Contains(string(out), tc.want) {
-				t.Fatalf("got %v: %s; want %s", err, out, tc.want)
-			}
-		})
+	}
+	manifests := make([]string, len(cases))
+	for i, tc := range cases {
+		manifests[i] = tc.manifest
+	}
+	input, err := json.Marshal(manifests)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := command(t, "", "ruby", "-r", "./scripts/homebrew.rb", "-e", `
+		results = JSON.parse(STDIN.read).map do |manifest|
+			begin
+				{ ok: true, out: verified_checksum(ARGV[0], manifest) }
+			rescue SystemExit => e
+				{ ok: e.success?, out: e.message }
+			end
+		end
+		STDOUT.write(JSON.generate(results))
+	`, "--", archive)
+	cmd.Stdin = bytes.NewReader(input)
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("ruby verified_checksum: %v", err)
+	}
+	var results []struct {
+		OK  bool   `json:"ok"`
+		Out string `json:"out"`
+	}
+	if err := json.Unmarshal(out, &results); err != nil {
+		t.Fatalf("decode ruby results: %v\n%s", err, out)
+	}
+	for i, tc := range cases {
+		res := results[i]
+		if res.OK != (tc.name == "valid") || !strings.Contains(res.Out, tc.want) {
+			t.Errorf("%s: got ok=%v out=%q; want %q", tc.name, res.OK, res.Out, tc.want)
+		}
 	}
 }
 
