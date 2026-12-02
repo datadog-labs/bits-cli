@@ -120,9 +120,17 @@ type State struct {
 	// InferenceMode is the mode later turns request. Empty means the server's
 	// default.
 	InferenceMode string
-	// Connection is how the running turn is reaching its conversation again
-	// after its response stream broke, or how it last did.
-	Connection Connection
+	// Outages are the conversation's connection outages, in chronological order.
+	// Only the last entry can still be reconnecting.
+	Outages []Connection
+}
+
+// Connection returns the latest outage, or the zero value when none happened.
+func (s State) Connection() Connection {
+	if len(s.Outages) == 0 {
+		return Connection{}
+	}
+	return s.Outages[len(s.Outages)-1]
 }
 
 // HasStreamingContent reports whether an assistant text or reasoning block is
@@ -332,8 +340,8 @@ type Engine struct {
 	// workers too, stopped when the conversation changes.
 	tasks []*task
 	// follower follows a turn whose response stream broke; nil fails it.
-	follower   TaskBackend
-	connection Connection
+	follower TaskBackend
+	outages  []Connection
 
 	requests chan func() // run on the actor
 	// life ends when Close starts, cancelling every operation's worker.
@@ -937,8 +945,8 @@ func (t *turn) conclude(err error) Event {
 	e.discoverTasks()
 	cause := t.parent.Err()
 	// An outage the turn did not recover from ends with it.
-	if e.connection.Reconnecting() {
-		e.connection = Connection{}
+	if e.reconnecting() {
+		e.outages = e.outages[:len(e.outages)-1]
 	}
 	var end Event
 	switch {
@@ -1020,7 +1028,7 @@ func (e *Engine) state() State {
 	return State{
 		Version: e.version, ConversationID: e.opts.ConversationID, Title: e.title, SharedUntil: e.sharedUntil, ReadOnly: e.readOnly, Blocks: slices.Clone(e.transcript.Blocks()),
 		Usage: e.usage, Tasks: e.taskViews(), Fork: e.fork, Queued: slices.Clone(e.queue), InferenceMode: e.opts.InferenceMode,
-		Connection: e.connection,
+		Outages: slices.Clone(e.outages),
 	}
 }
 
@@ -1096,7 +1104,7 @@ func (e *Engine) NewConversation() error {
 		e.resetContext()
 		e.transcript = NewTranscript()
 		e.usage = nil
-		e.connection = Connection{}
+		e.outages = nil
 		e.title = ""
 		e.sharedUntil = nil
 		e.readOnly = false
@@ -1398,8 +1406,8 @@ func (t *turn) apply(event exchangeEvent) error {
 		t.e.title = event.title
 		t.publish()
 	}
-	if event.lost && !t.e.connection.Reconnecting() {
-		t.e.connection = Connection{Lost: time.Now(), After: lastBlockID(t.e.transcript)}
+	if event.lost && !t.e.reconnecting() {
+		t.e.outages = append(t.e.outages, Connection{Lost: time.Now(), After: lastBlockID(t.e.transcript)})
 		t.publish()
 	}
 	if event.replay != nil {

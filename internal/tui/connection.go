@@ -16,12 +16,16 @@ const reconnectingDelay = 10 * time.Second
 // reconnectingDotStep is how long each of the reconnecting row's dots lasts.
 const reconnectingDotStep = 400 * time.Millisecond
 
-// connectionView tells the user about a recovered outage once, next to what
+// connectionNotice links one outage to the restoration notice posted for it.
+type connectionNotice struct {
+	lost     time.Time
+	noticeID uint64
+}
+
+// connectionView tells the user about each recovered outage once, next to what
 // was last on screen when it began.
 type connectionView struct {
-	// announced identifies the outage whose restoration notice is noticeID.
-	announced time.Time
-	noticeID  uint64
+	notices []connectionNotice
 }
 
 type reconnectingTickMsg struct{}
@@ -42,7 +46,7 @@ func (m *Model) connectionStatus(now time.Time) chat.Notice {
 
 // reconnectingShown reports whether the reconnecting row shows at now.
 func (m *Model) reconnectingShown(now time.Time) bool {
-	c := m.state.Connection
+	c := m.state.Connection()
 	return c.Reconnecting() && now.Sub(c.Lost) >= reconnectingDelay
 }
 
@@ -52,34 +56,49 @@ func (m *Model) reconnectingAnimationWanted(now time.Time) bool {
 	return m.animationsVisible() && m.styles.Chat.Motion && m.reconnectingShown(now)
 }
 
-// observeConnection follows the state's connection at now: it wakes up when
-// the reconnecting row is due, and posts one notice where an outage long
-// enough to show began, once the turn is back.
+// observeConnection follows the state's outages at now: it wakes up when
+// the reconnecting row is due, posts one notice where each outage long
+// enough to show began once the turn is back, and keeps earlier notices
+// anchored when later replays replace their blocks.
 func (m *Model) observeConnection(now time.Time) tea.Cmd {
-	c := m.state.Connection
-	switch {
-	case c.Reconnecting():
-		if wait := reconnectingDelay - now.Sub(c.Lost); wait > 0 {
-			return tea.Tick(wait, func(time.Time) tea.Msg { return reconnectingTickMsg{} })
-		}
-	case !c.Restored.IsZero() && c.Restored.Sub(c.Lost) >= reconnectingDelay:
-		if !c.Lost.Equal(m.conn.announced) {
-			cmd := m.postNoticeAfter(c.After, notice(chat.NoticeInfo, nil, "Connection restored."))
-			m.conn = connectionView{announced: c.Lost, noticeID: m.nextNoticeID}
-			return cmd
-		}
-		// Confirmation can replace the anchor again after this notice is posted.
-		for i, n := range m.notices {
-			if n.ID == m.conn.noticeID {
-				if n.After != c.After {
-					m.notices[i].After = c.After
-					if m.list != nil {
-						m.syncTranscript()
-					}
+	var cmds []tea.Cmd
+	synced := false
+	for _, c := range m.state.Outages {
+		switch {
+		case c.Reconnecting():
+			if wait := reconnectingDelay - now.Sub(c.Lost); wait > 0 {
+				cmds = append(cmds, tea.Tick(wait, func(time.Time) tea.Msg { return reconnectingTickMsg{} }))
+			}
+		case !c.Restored.IsZero() && c.Restored.Sub(c.Lost) >= reconnectingDelay:
+			var id uint64
+			for _, seen := range m.conn.notices {
+				if seen.lost.Equal(c.Lost) {
+					id = seen.noticeID
+					break
 				}
-				break
+			}
+			if id == 0 {
+				if cmd := m.postNoticeAfter(c.After, notice(chat.NoticeInfo, nil, "Connection restored.")); cmd != nil {
+					cmds = append(cmds, cmd)
+				}
+				m.conn.notices = append(m.conn.notices, connectionNotice{lost: c.Lost, noticeID: m.nextNoticeID})
+				synced = false
+				continue
+			}
+			// Later replays in the same turn can replace earlier anchors too.
+			for i, n := range m.notices {
+				if n.ID == id {
+					if n.After != c.After {
+						m.notices[i].After = c.After
+						synced = true
+					}
+					break
+				}
 			}
 		}
 	}
-	return nil
+	if synced && m.list != nil {
+		m.syncTranscript()
+	}
+	return tea.Batch(cmds...)
 }

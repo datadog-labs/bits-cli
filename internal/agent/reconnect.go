@@ -12,16 +12,20 @@ import (
 	"github.com/datadog-labs/bits-cli/internal/auth"
 )
 
-// Connection is how a turn whose response stream broke is reaching its
-// conversation again. The zero value means no outage.
+// Connection is one outage of a turn whose response stream broke, and its
+// recovery once a replay brought the turn back. The zero value means no outage.
 type Connection struct {
-	Lost     time.Time // when the current or last outage began; zero if none
+	Lost     time.Time // when the outage began; zero if none
 	Restored time.Time // when a replay brought the turn back; zero while reconnecting
 	After    BlockID   // the block that was last when the outage began
 }
 
 // Reconnecting reports whether an outage is under way.
 func (c Connection) Reconnecting() bool { return !c.Lost.IsZero() && c.Restored.IsZero() }
+
+func (e *Engine) reconnecting() bool {
+	return len(e.outages) > 0 && e.outages[len(e.outages)-1].Reconnecting()
+}
 
 // Retries wait reconnectBase, doubling up to reconnectMax.
 const (
@@ -220,8 +224,10 @@ func (t *turn) replay(messages []assistant.Message) {
 			}
 		}
 	})
-	if after, ok := moved[e.connection.After]; ok {
-		e.connection.After = after
+	for i := range e.outages {
+		if after, ok := moved[e.outages[i].After]; ok {
+			e.outages[i].After = after
+		}
 	}
 	for _, task := range e.tasks {
 		for i, place := range task.Places {
@@ -230,8 +236,8 @@ func (t *turn) replay(messages []assistant.Message) {
 			}
 		}
 	}
-	if e.connection.Reconnecting() {
-		e.connection.Restored = time.Now()
+	if e.reconnecting() {
+		e.outages[len(e.outages)-1].Restored = time.Now()
 	}
 	t.publish()
 	if usage != nil {
