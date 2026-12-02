@@ -285,3 +285,40 @@ func TestLookupIncident(t *testing.T) {
 		})
 	}
 }
+
+func TestIncidentMessages(t *testing.T) {
+	c := testClient(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/api/v2/incidents/20989/timeline" || r.URL.RawQuery != "page%5Blimit%5D=1000" {
+			t.Errorf("request = %s %s", r.Method, r.URL)
+		}
+		_, err := w.Write([]byte(`{"data": [
+			{"attributes": {"cell_type": "incident_status_change", "content": {"status": "active"}}},
+			{"attributes": {"cell_type": "markdown", "source": "slack", "created": "2026-12-01T23:50:25Z",
+				"content": {"author": {"name": "Peter"}, "content": "on it"}}},
+			{"attributes": {"cell_type": "markdown", "source": "slack", "created": "2026-12-01T23:50:27Z",
+				"display_time": "2026-12-01T23:50:24Z", "content": {"author": {"name": "Alice Hamlin"}, "content": "rolling **back**"}}},
+			{"attributes": {"cell_type": "meeting_summary", "content": {"summary": "- joined"}}},
+
+			{"attributes": {"cell_type": "markdown", "source": "web", "created": "2026-12-01T23:56:00Z",
+				"content": {"author": {"name": "Datadog"}, "content": "resolved"}}}
+		]}`))
+		if err != nil {
+			t.Error(err)
+		}
+	})
+	got, err := c.IncidentMessages(context.Background(), "20989")
+	want := []IncidentMessage{
+		// Posted in Slack before the cell was made, and before Peter's.
+		{Author: "Alice Hamlin", At: time.Date(2026, 12, 1, 23, 50, 24, 0, time.UTC), Text: "rolling **back**"},
+		{Author: "Peter", At: time.Date(2026, 12, 1, 23, 50, 25, 0, time.UTC), Text: "on it"},
+		{Author: "Datadog", At: time.Date(2026, 12, 1, 23, 56, 0, 0, time.UTC), Text: "resolved"},
+	}
+	if err != nil || len(got) != len(want) {
+		t.Fatalf("messages = %+v, %v; want %+v", got, err, want)
+	}
+	for i := range want {
+		if got[i].Author != want[i].Author || !got[i].At.Equal(want[i].At) || got[i].Text != want[i].Text {
+			t.Errorf("message %d = %+v, want %+v", i, got[i], want[i])
+		}
+	}
+}

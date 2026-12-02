@@ -30,6 +30,9 @@ type entityCard struct {
 	page   *entityPage  // nil while closed
 	anchor chat.LinkHit // the tag that opened the card
 	task   task         // the page's lookup
+	// messagesTask reads the page's messages. It outlives them, so a reply
+	// for messages the user left is never taken for the next ones'.
+	messagesTask task
 	// controls selects among the parts of the card the last layout placed.
 	controls components.ButtonRow[cards.Control]
 	// pressed holds the control the user pressed until the host carries it
@@ -40,11 +43,13 @@ type entityCard struct {
 	sendable bool
 	// focused, drawn, and dismiss are as last laid out: whether the card held
 	// the keyboard and showed at all, and the cells of "ESC x".
-	focused bool
-	drawn   bool
-	dismiss image.Rectangle
-	panel   components.Panel
-	theme   styles.Theme
+	focused  bool
+	drawn    bool
+	dismiss  image.Rectangle
+	panel    components.Panel
+	markdown chat.NestedMarkdown
+	theme    styles.Theme
+	chat     chat.Styles
 }
 
 var _ components.Prompt = (*entityCard)(nil)
@@ -53,6 +58,8 @@ type entityPage struct {
 	ref  cards.Ref
 	card *cards.Card // nil while looking up or failed
 	err  error
+	// messages show in place of the card; nil shows the card.
+	messages *incidentMessages
 }
 
 // shown is the card the page shows: the looked-up one, or a card that says
@@ -74,19 +81,31 @@ type entityAction uint8
 const (
 	entityCopyTag entityAction = iota
 	entityOpenPage
+	entityShowMessages
+	entityBack
 )
 
 var entityActionLabels = [...]string{
-	entityCopyTag:  "Copy tag",
-	entityOpenPage: "Open in browser",
+	entityCopyTag:      "Copy tag",
+	entityOpenPage:     "Open in browser",
+	entityShowMessages: "Show messages",
+	entityBack:         "Back",
 }
 
-// actions lists the buttons card offers, in order.
-func actions(card cards.Card) []entityAction {
-	if card.Page == "" {
-		return []entityAction{entityCopyTag}
+// actions lists the buttons the page offers, in order. Only a looked-up
+// incident has messages to show.
+func (p *entityPage) actions() []entityAction {
+	if p.messages != nil {
+		return []entityAction{entityBack}
 	}
-	return []entityAction{entityCopyTag, entityOpenPage}
+	out := []entityAction{entityCopyTag}
+	if p.shown().Page != "" {
+		out = append(out, entityOpenPage)
+	}
+	if p.card != nil && p.card.Ref.Kind == cards.Incident {
+		out = append(out, entityShowMessages)
+	}
+	return out
 }
 
 type entityCardMsg struct {
@@ -99,6 +118,7 @@ func (c *entityCard) open() bool { return c.page != nil }
 
 func (c *entityCard) close() {
 	c.task.stop()
+	c.messagesTask.stop()
 	c.page, c.pressed = nil, nil
 }
 
@@ -197,7 +217,7 @@ func (m *Model) pressEntityControl(ctl cards.Control) tea.Cmd {
 		// The looked-up card names the entity by its tag even when the
 		// request did not.
 		tag := card.Ref.Tag()
-		switch actions(card)[ctl.Index] {
+		switch p.actions()[ctl.Index] {
 		case entityCopyTag:
 			return tea.Batch(m.postNotice(notice(chat.NoticeInfo, nil, "Copied %s to clipboard.", tag)), tea.SetClipboard(tag))
 		case entityOpenPage:
@@ -208,6 +228,10 @@ func (m *Model) pressEntityControl(ctl cards.Control) tea.Cmd {
 				page = a.URL
 			}
 			return m.openBrowser(page, "Opened "+tag+" in your browser")
+		case entityShowMessages:
+			return m.showIncidentMessages()
+		case entityBack:
+			m.entityCard.closeMessages()
 		}
 	}
 	return nil
@@ -224,16 +248,20 @@ func cardAttachment(card cards.Card) editor.Attachment {
 }
 
 func (c *entityCard) SetStyles(theme styles.Theme) {
-	c.theme = theme
+	c.theme, c.chat = theme, chat.StylesFor(theme)
 	c.panel.SetStyles(theme.Approval.Panel)
+	if c.open() && c.page.messages != nil {
+		c.page.messages.body = "" // drawn in the old theme
+	}
 }
 
 // Placement docks the card so the composer stays in reach.
 func (c *entityCard) Placement() components.Placement { return components.Docked }
 
-// Update presses the card's controls and closes it. A click presses at once:
-// unlike an approval's buttons, none commits to anything. Text is left to
-// the composer, so typing writes a message.
+// Update presses the card's controls, scrolls its messages, and closes it,
+// or its messages first. A click presses at once: unlike an approval's
+// buttons, none commits to anything. Text is left to the composer, so typing
+// writes a message.
 func (c *entityCard) Update(msg tea.Msg) (tea.Cmd, bool) {
 	if !c.drawn {
 		return nil, false
@@ -243,9 +271,20 @@ func (c *entityCard) Update(msg tea.Msg) (tea.Cmd, bool) {
 		c.close()
 		return nil, true
 	}
-	if key, ok := msg.(tea.KeyPressMsg); ok && key.String() == "esc" && c.focused {
-		c.close()
+	key, isKey := msg.(tea.KeyPressMsg)
+	if isKey && key.String() == "esc" && c.focused {
+		if c.page.messages != nil {
+			c.closeMessages()
+		} else {
+			c.close()
+		}
 		return nil, true
+	}
+	if v := c.page.messages; v != nil {
+		if rows, ok := messagesScroll(msg, v.window); ok {
+			v.window = v.window.Scrolled(rows)
+			return nil, true
+		}
 	}
 	pressed, used := c.controls.Update(msg)
 	if pressed || (isClick && used) {
@@ -278,8 +317,8 @@ func (c *entityCard) Layout(slot components.Slot) (string, bool) {
 	return view, true
 }
 
-// draw draws the card in slot with the current selection and reports where
-// its controls landed.
+// draw draws the card, or its messages, in slot with the current selection
+// and reports where its controls landed.
 func (c *entityCard) draw(slot components.Slot) (string, []components.PlacedButton[cards.Control]) {
 	c.focused, c.dismiss = slot.Focused, image.Rectangle{}
 	card := c.page.shown()
@@ -287,7 +326,7 @@ func (c *entityCard) draw(slot components.Slot) (string, []components.PlacedButt
 		card.Prompts = nil
 	}
 	o := cards.Options{}
-	for _, a := range actions(card) {
+	for _, a := range c.page.actions() {
 		o.Buttons = append(o.Buttons, entityActionLabels[a])
 	}
 	if c.focused {
@@ -301,19 +340,38 @@ func (c *entityCard) draw(slot components.Slot) (string, []components.PlacedButt
 	var placed []components.PlacedButton[cards.Control]
 	content := components.PanelContent{
 		// The header keeps a cell between the title and "ESC x".
-		Title:   cards.Title(card, bodyWidth-ansi.StringWidth(dismiss)-1, sty),
-		Dismiss: dismiss,
-		Body: func(width, height int) string {
+		Title:        cards.Title(card, bodyWidth-ansi.StringWidth(dismiss)-1, sty),
+		Dismiss:      dismiss,
+		MinBodyWidth: buttonsWidth,
+	}
+	messages := c.page.messages
+	if messages == nil {
+		content.Body = func(width, height int) string {
 			o.Width, o.Height = width, height
 			var body string
 			body, placed = cards.Render(card, o, sty)
 			return body
-		},
-		MinBodyWidth: buttonsWidth,
+		}
+	} else {
+		now := time.Now()
+		content.ScrollableBody = func(width int) string { return c.messagesBody(messages, width, now) }
+		content.ScrollOffset, content.ScrollHint = messages.window.Offset, "pgup/pgdown scroll"
+		// The buttons end the body, as an approval's choices do.
+		content.BodyFooter = func(width int) string {
+			o.Width, o.Height = width, 1
+			var row string
+			row, placed = cards.Render(cards.Card{}, o, sty)
+			return row
+		}
+		content.BodyFooterGap = 1
 	}
 	var view string
-	var origin image.Point // where the body starts
+	var origin image.Point // where the controls' rows start
 	width := slot.Width - 2*dockedListPadding
+	if messages != nil {
+		// Only the panel shows the messages; without it they do not scroll.
+		messages.window.Page = 0
+	}
 	switch {
 	case c.panel.Fits(slot.Width, slot.Height, content):
 		layout := c.panel.Layout(slot.Width, slot.Height, content)
@@ -321,8 +379,12 @@ func (c *entityCard) draw(slot components.Slot) (string, []components.PlacedButt
 		offset := image.Pt((slot.Width-lipgloss.Width(layout.View))/2, 0)
 		c.dismiss = layout.Dismiss.Add(offset)
 		origin = layout.Body.Min.Add(offset)
+		if messages != nil {
+			messages.window = layout.Window
+			origin.Y = layout.Body.Max.Y - 1 + offset.Y
+		}
 		view = lipgloss.PlaceHorizontal(slot.Width, lipgloss.Left, lipgloss.NewStyle().MarginLeft(offset.X).Render(layout.View))
-	case slot.Height >= 2 && width >= buttonsWidth:
+	case messages == nil && slot.Height >= 2 && width >= buttonsWidth:
 		o.Width, o.Height = width, slot.Height-1
 		var body string
 		body, placed = cards.Render(card, o, sty)

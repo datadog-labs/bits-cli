@@ -341,6 +341,10 @@ func (m *Model) dispatch(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.entityCard.apply(msg)
 		return m, nil
 
+	case incidentMessagesMsg:
+		m.entityCard.applyMessages(msg)
+		return m, nil
+
 	case fileSearchSnapshotMsg:
 		return m, m.applyFileSearchSnapshot(msg)
 

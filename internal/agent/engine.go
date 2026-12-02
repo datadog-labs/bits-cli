@@ -55,6 +55,7 @@ type entityLookupBackend interface {
 	LookupTeam(ctx context.Context, handle string) (assistant.Team, error)
 	LookupMonitor(ctx context.Context, id string) (assistant.Monitor, error)
 	LookupIncident(ctx context.Context, id string) (assistant.Incident, error)
+	IncidentMessages(ctx context.Context, id string) ([]assistant.IncidentMessage, error)
 }
 
 // HistoryBackend adds conversation history loading
@@ -679,6 +680,16 @@ func (e *Engine) LookupIncident(ctx context.Context, id string) (assistant.Incid
 		return assistant.Incident{}, errEntityLookupUnavailable
 	}
 	return backend.LookupIncident(ctx, id)
+}
+
+// IncidentMessages fetches the messages of an incident's timeline, as
+// LookupService does.
+func (e *Engine) IncidentMessages(ctx context.Context, id string) ([]assistant.IncidentMessage, error) {
+	backend, ok := e.backend.(entityLookupBackend)
+	if !ok {
+		return nil, errEntityLookupUnavailable
+	}
+	return backend.IncidentMessages(ctx, id)
 }
 
 type TurnInput struct {

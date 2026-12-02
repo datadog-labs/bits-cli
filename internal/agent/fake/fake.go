@@ -255,6 +255,23 @@ func (*Fake) LookupIncident(ctx context.Context, id string) (assistant.Incident,
 	}, nil
 }
 
+// IncidentMessages tells how the demo incident went in its Slack channel.
+func (*Fake) IncidentMessages(ctx context.Context, id string) ([]assistant.IncidentMessage, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if id != "42" {
+		return nil, fmt.Errorf("read the timeline of incident %s: %w", id, assistant.ErrNotFound)
+	}
+	start := time.Now().Add(-2 * time.Hour)
+	return []assistant.IncidentMessage{
+		{Author: "Datadog", At: start, Text: "**[Triggered] API latency is high** on `service:checkout-api`"},
+		{Author: "Peter Caldwell", At: start.Add(time.Minute), Text: "I'll take IC. Alex has the page for checkout."},
+		{Author: "Alice Hamlin", At: start.Add(3 * time.Minute), Text: "checkout-api 5xx on /cart/checkout since the v2.14 deploy, see [the monitor](/monitors/12345)."},
+		{Author: "Peter Caldwell", At: start.Add(9 * time.Minute), Text: "Rolling back to v2.13, 3 pods at a time."},
+	}, nil
+}
+
 // SearchEntities keeps demo mode useful without credentials or network access.
 // The fixed mixed catalog exercises the same labels and attachment path as the
 // real suggestions endpoint.

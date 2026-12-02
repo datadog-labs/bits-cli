@@ -180,6 +180,20 @@ func RenderMarkdown(src string, width int, isDark bool) string {
 	return r.Render(src, width, markdownStyleConfig(isDark), styles.Default(isDark).Chat.EntityTag)
 }
 
+// NestedMarkdown renders markdown shown inside another surface, such as an
+// entity card, as the transcript renders a memory's text. It keeps its
+// renderer's setup between calls; the zero value is ready to use.
+type NestedMarkdown struct{ r markdownRenderer }
+
+// SetLinks sets how root-relative links resolve, and reports whether that
+// changed.
+func (m *NestedMarkdown) SetLinks(links browser.Links) bool { return m.r.SetLinks(links) }
+
+// Render renders src wrapped to width.
+func (m *NestedMarkdown) Render(src string, width int, sty Styles) string {
+	return m.r.Render(src, width, sty.MarkdownNested, sty.EntityTag)
+}
+
 func markdownStyleConfig(isDark bool) ansi.StyleConfig {
 	return styles.Default(isDark).Chat.Markdown
 }

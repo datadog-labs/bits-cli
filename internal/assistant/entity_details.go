@@ -380,6 +380,62 @@ func (c *Client) LookupIncident(ctx context.Context, id string) (Incident, error
 	return out, nil
 }
 
+// IncidentMessage is a message of an incident's timeline, such as one its
+// responders posted in its Slack channel, or one a bot did.
+type IncidentMessage struct {
+	Author string
+	At     time.Time
+	Text   string // markdown
+}
+
+// incidentTimelineLimit is as many timeline cells as one request reads.
+const incidentTimelineLimit = 1000
+
+// IncidentMessages fetches the messages of the timeline of the incident whose
+// public id is id, in the order they were posted. Other cells, such as state
+// changes, are left out.
+// NOTE: an incident with more cells than incidentTimelineLimit loses the
+// newest; it is the most a page holds.
+func (c *Client) IncidentMessages(ctx context.Context, id string) ([]IncidentMessage, error) {
+	query := url.Values{"page[limit]": {strconv.Itoa(incidentTimelineLimit)}}
+	var document struct {
+		Data []struct {
+			Attributes struct {
+				CellType string `json:"cell_type"`
+				// DisplayTime is when the message was posted, such as in
+				// Slack, which can precede the cell.
+				DisplayTime time.Time `json:"display_time"`
+				Created     time.Time `json:"created"`
+				Content     struct {
+					Author struct {
+						Name string `json:"name"`
+					} `json:"author"`
+					Content string `json:"content"`
+				} `json:"content"`
+			} `json:"attributes"`
+		} `json:"data"`
+	}
+	if err := c.getJSON(ctx, "/api/v2/incidents/"+url.PathEscape(id)+"/timeline", query, &document); err != nil {
+		return nil, fmt.Errorf("read the timeline of incident %s: %w", id, err)
+	}
+	var out []IncidentMessage
+	for _, cell := range document.Data {
+		a := cell.Attributes
+		if a.CellType != "markdown" {
+			continue
+		}
+		at := a.DisplayTime
+		if at.IsZero() {
+			at = a.Created
+		}
+		out = append(out, IncidentMessage{Author: a.Content.Author.Name, At: at, Text: a.Content.Content})
+	}
+	// The server orders cells by when they were made, which a message
+	// imported from Slack can follow by seconds.
+	slices.SortStableFunc(out, func(a, b IncidentMessage) int { return a.At.Compare(b.At) })
+	return out, nil
+}
+
 // getJSON GETs path with query and decodes the JSON response into dst.
 func (c *Client) getJSON(ctx context.Context, path string, query url.Values, dst any) (err error) {
 	if len(query) > 0 {
