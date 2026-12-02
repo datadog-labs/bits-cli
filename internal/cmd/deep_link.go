@@ -45,5 +45,6 @@ func deepLinkOptions(link deeplink.Link) ChatOptions {
 		AuthMode:        auth.ModeAuto,
 		PermissionsMode: agent.ModeManual,
 		ConversationID:  link.Conversation,
+		ExternalPrompt:  link.Prompt,
 	})
 }

@@ -66,6 +66,9 @@ type Config struct {
 	Upgrade        *update.Offer // nil when this installation cannot update itself
 	// InitialPrompt is sent verbatim as the first message once chat is ready.
 	InitialPrompt string
+	// ExternalPrompt is a draft from outside Bits, such as a deep link. It fills
+	// the composer under a warning and is never sent without Enter.
+	ExternalPrompt string
 }
 
 // Model is the root Bubble Tea model. All state lives here and is mutated only
@@ -227,6 +230,8 @@ type Model struct {
 	resume resume
 	// tray lists the background work running apart from the turn.
 	tray tray
+	// externalPrompt is a draft from outside Bits, shown under a warning.
+	externalPrompt externalPrompt
 
 	// version is injected so the TUI stays independent of the command layer.
 	version string
@@ -317,6 +322,7 @@ func (m *Model) configure(configs []Config) {
 		m.version = configs[0].Version
 		m.upgrade = newUpgradePrompt(configs[0].Upgrade)
 		m.initialPrompt = configs[0].InitialPrompt
+		m.externalPrompt.pending = configs[0].ExternalPrompt
 	}
 	if m.entitySearcher == nil && m.engine != nil {
 		m.entitySearcher = m.engine

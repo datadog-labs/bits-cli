@@ -18,7 +18,7 @@ var parseCases = []struct {
 	{"uppercase scheme and host", "DATADOG-BITS-CLI://OPEN?conversation=" + id, nil},
 	{"root path", "datadog-bits-cli://open/?conversation=" + id, nil},
 	{"percent-encoded id", "datadog-bits-cli://open?conversation=" + strings.ReplaceAll(id, "-", "%2D"), nil},
-	{"ignored params", "datadog-bits-cli://open?q=hello&conversation=" + id + "&cwd=%2Ftmp&repo=x", nil},
+	{"ignored params", "datadog-bits-cli://open?conversation=" + id + "&cwd=%2Ftmp&repo=x", nil},
 
 	{"https", "https://open?conversation=" + id, errInvalidLink},
 	{"unparsable URL", "datadog-bits-cli://op%zzen?conversation=" + id, errInvalidLink},
@@ -46,6 +46,31 @@ var parseCases = []struct {
 	{"bidi isolate", "datadog-bits-cli://open\u2066?conversation=" + id, errInvalidLink},
 	{"invalid UTF-8", "datadog-bits-cli://open?conversation=" + id + "&q=\xff", errInvalidLink},
 	{"percent-encoded control", "datadog-bits-cli://open?conversation=%1b" + id, errInvalidConversation},
+	{"long prompt", "datadog-bits-cli://open?conversation=" + id + "&q=" + strings.Repeat("x", 5001), errInvalidPrompt},
+	{"long multibyte prompt", "datadog-bits-cli://open?conversation=" + id + "&q=" + strings.Repeat("%C3%A9", 5001), errInvalidPrompt},
+	{"escape in prompt", "datadog-bits-cli://open?conversation=" + id + "&q=a%1b%5B2J", errInvalidPrompt},
+	{"nul in prompt", "datadog-bits-cli://open?conversation=" + id + "&q=a%00", errInvalidPrompt},
+	{"carriage return in prompt", "datadog-bits-cli://open?conversation=" + id + "&q=a%0D", errInvalidPrompt},
+	{"C1 control in prompt", "datadog-bits-cli://open?conversation=" + id + "&q=a%C2%85", errInvalidPrompt},
+	{"bidi override in prompt", "datadog-bits-cli://open?conversation=" + id + "&q=a%E2%80%AE", errInvalidPrompt},
+	{"invalid UTF-8 in prompt", "datadog-bits-cli://open?conversation=" + id + "&q=a%FF", errInvalidPrompt},
+	{"zero-width space in prompt", "datadog-bits-cli://open?conversation=" + id + "&q=hi%E2%80%8B", errInvalidPrompt},
+	{"tag character in prompt", "datadog-bits-cli://open?conversation=" + id + "&q=hi%F3%A0%81%B2%F3%A0%81%AD", errInvalidPrompt},
+	{"duplicate prompt", "datadog-bits-cli://open?conversation=" + id + "&q=a&q=b", errInvalidPrompt},
+}
+
+// promptCases are links Parse accepts, keyed by the prompt they carry.
+var promptCases = map[string]string{
+	"hello":                   "datadog-bits-cli://open?conversation=" + id + "&q=hello",
+	"two words":               "datadog-bits-cli://open?q=two+words&conversation=" + id,
+	"1+1":                     "datadog-bits-cli://open?conversation=" + id + "&q=1%2B1",
+	"line\nbreak":             "datadog-bits-cli://open?conversation=" + id + "&q=line%0Abreak",
+	"tab\there":               "datadog-bits-cli://open?conversation=" + id + "&q=tab%09here",
+	"":                        "datadog-bits-cli://open?conversation=" + id + "&q=",
+	strings.Repeat("x", 5000): "datadog-bits-cli://open?conversation=" + id + "&q=" + strings.Repeat("x", 5000),
+	strings.Repeat("é", 5000): "datadog-bits-cli://open?conversation=" + id + "&q=" + strings.Repeat("%C3%A9", 5000),
+	"👩\u200d💻":                "datadog-bits-cli://open?conversation=" + id + "&q=%F0%9F%91%A9%E2%80%8D%F0%9F%92%BB",
+	"/permissions ✓":          "datadog-bits-cli://open?conversation=" + id + "&q=%2Fpermissions+%E2%9C%93",
 }
 
 func TestParse(t *testing.T) {
@@ -65,15 +90,35 @@ func TestParse(t *testing.T) {
 	}
 }
 
+func TestParsePrompt(t *testing.T) {
+	for want, raw := range promptCases {
+		link, err := Parse(raw)
+		if err != nil || link != (Link{Conversation: id, Prompt: want}) {
+			t.Fatalf("Parse(%q) = %+v, %v; want prompt %q", raw, link, err, want)
+		}
+	}
+}
+
 func TestBuild(t *testing.T) {
-	if got, want := Build(Link{Conversation: id}), "datadog-bits-cli://open?conversation="+id; got != want {
-		t.Fatalf("Build = %q, want %q", got, want)
+	for _, tc := range []struct {
+		link Link
+		want string
+	}{
+		{Link{Conversation: id}, "datadog-bits-cli://open?conversation=" + id},
+		{Link{Conversation: id, Prompt: "/new & go"}, "datadog-bits-cli://open?conversation=" + id + "&q=%2Fnew+%26+go"},
+	} {
+		if got := Build(tc.link); got != tc.want {
+			t.Fatalf("Build(%+v) = %q, want %q", tc.link, got, tc.want)
+		}
 	}
 }
 
 func FuzzParse(f *testing.F) {
 	for _, tc := range parseCases {
 		f.Add(tc.raw)
+	}
+	for _, raw := range promptCases {
+		f.Add(raw)
 	}
 	f.Fuzz(func(t *testing.T, raw string) {
 		link, err := Parse(raw)

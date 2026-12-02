@@ -92,8 +92,9 @@ func (m *Model) View() tea.View {
 
 // frame is the chat layout built once per update and shared by drawing and hit-testing.
 //
-// Rows stack as transcript, queue, prompt, gap, composer, tray, and footer. A
-// replacing prompt occupies the composer slot and dims the transcript.
+// Rows stack as transcript, queue, prompt, gap, warning, composer, tray, and
+// footer. A replacing prompt occupies the composer slot, warning included, and
+// dims the transcript.
 // The tray shows while background work runs, in every mode.
 type frame struct {
 	transcript  image.Rectangle
@@ -101,6 +102,9 @@ type frame struct {
 	queueView   string
 	prompt      image.Rectangle
 	composerGap image.Rectangle
+	// warning flags an external draft in the composer; see externalPrompt.
+	warning     image.Rectangle
+	warningView string
 	composer    image.Rectangle
 	tray        image.Rectangle
 	trayView    string
@@ -138,7 +142,7 @@ const (
 	regionPrompt
 	regionQueue
 	regionComposer
-	regionChrome // the gap, tray, and footer around the composer
+	regionChrome // the gap, warning, tray, and footer around the composer
 )
 
 // at reports which region of the frame contains p, and p relative to that
@@ -171,6 +175,9 @@ func (f frame) inputTop() int {
 	if f.replaced {
 		return f.prompt.Min.Y
 	}
+	if !f.warning.Empty() {
+		return f.warning.Min.Y
+	}
 	return f.composer.Min.Y
 }
 
@@ -190,6 +197,9 @@ func (m *Model) layout() frame {
 		// A docked prompt sizes around a composer that typing cannot grow.
 		m.editor.SetCompact(p != nil)
 		free -= m.editor.Height()
+		if f.warningView = m.externalPromptView(); f.warningView != "" {
+			free -= lipgloss.Height(f.warningView)
+		}
 	}
 	if p != nil {
 		slot := components.Slot{Width: m.width, Height: promptRows(free - min(1, len(tasks))), Waiting: len(m.waitingAsks()), Focused: m.promptHasKeyboard()}
@@ -214,6 +224,9 @@ func (m *Model) layout() frame {
 	}
 	if !f.replaced {
 		f.composer = take(m.editor.Height())
+		if f.warningView != "" {
+			f.warning = take(lipgloss.Height(f.warningView))
+		}
 		f.composerGap = take(chatComposerGapHeight)
 	}
 	if f.promptView != "" {
@@ -329,6 +342,9 @@ func (m *Model) chatViewBase(transcript string) string {
 		sections = append(sections, m.frame.promptView)
 	}
 	sections = append(sections, gap...)
+	if m.frame.warningView != "" {
+		sections = append(sections, m.frame.warningView)
+	}
 	sections = append(sections, m.editor.View())
 	sections = append(sections, tray...)
 	sections = append(sections, m.chatFooter())

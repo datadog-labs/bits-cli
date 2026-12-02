@@ -416,6 +416,7 @@ func TestRenameKeepsPausedPromptsAndTurnAdmission(t *testing.T) {
 
 // The startup prompt is sent verbatim, after any history, and only when the
 // restore it waits for ends unless interrupted; a stopped restore parks it.
+// An external prompt is only a draft, so neither path sends it.
 func TestInitialPrompt(t *testing.T) {
 	const prompt = `say("initial reply")`
 	const earlier = `say("earlier reply")`
@@ -425,6 +426,7 @@ func TestInitialPrompt(t *testing.T) {
 	cases := []struct {
 		name       string
 		prompt     string
+		external   string
 		restore    bool
 		logout     LogoutFunc
 		interrupt  func(*Model)
@@ -433,6 +435,8 @@ func TestInitialPrompt(t *testing.T) {
 	}{
 		{name: "fresh chat sends a slash command as text", prompt: "/resume", wantSent: []string{"/resume"}},
 		{name: "restore sends it after the history", prompt: prompt, restore: true, wantSent: []string{prompt}},
+		{name: "fresh chat never sends an external prompt", external: prompt},
+		{name: "restore never sends an external prompt", external: prompt, restore: true},
 		{
 			name: "stopped restore parks it", prompt: prompt, restore: true,
 			interrupt: (*Model).cancelOperation, wantQueued: []string{prompt},
@@ -457,7 +461,7 @@ func TestInitialPrompt(t *testing.T) {
 				}
 				config.ConversationID = id
 			}
-			m := New(agent.New(f, config), Config{InitialPrompt: tc.prompt, Logout: tc.logout})
+			m := New(agent.New(f, config), Config{InitialPrompt: tc.prompt, ExternalPrompt: tc.external, Logout: tc.logout})
 			_, _ = m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
 			_ = m.initChat()
 			m.editor.SetValue("draft")
@@ -485,8 +489,8 @@ func TestInitialPrompt(t *testing.T) {
 			}
 			// The history may load before a stop lands, and always precedes the prompt.
 			got := slices.DeleteFunc(userTexts(m), func(text string) bool { return text == earlier })
-			if !slices.Equal(got, tc.wantSent) || !slices.Equal(queued, tc.wantQueued) {
-				t.Fatalf("sent = %q, queued = %q; want %q, %q", got, queued, tc.wantSent, tc.wantQueued)
+			if !slices.Equal(got, tc.wantSent) || !slices.Equal(queued, tc.wantQueued) || m.initialPrompt != "" {
+				t.Fatalf("sent = %q, queued = %q, left = %q; want %q, %q, none", got, queued, m.initialPrompt, tc.wantSent, tc.wantQueued)
 			}
 			if m.picker != nil || m.editor.Value() != "draft" {
 				t.Fatalf("picker open = %t, editor = %q; want no command run and the draft kept", m.picker != nil, m.editor.Value())

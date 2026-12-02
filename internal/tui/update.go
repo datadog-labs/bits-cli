@@ -252,9 +252,10 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, tea.Batch(cmd, m.syncTerminalStatus())
 	}
 
+	fillDraft := m.syncExternalPrompt()
 	loadSkillMenu, loadOffer := m.syncClientSkills(), m.syncResume()
 	m.relayout()
-	return m, tea.Batch(cmd, loadSkillMenu, loadOffer, m.syncWidgets(), m.syncAnimations(), m.reconcileFocus(), m.reconcilePointerShape(), m.syncTerminalStatus())
+	return m, tea.Batch(cmd, fillDraft, loadSkillMenu, loadOffer, m.syncWidgets(), m.syncAnimations(), m.reconcileFocus(), m.reconcilePointerShape(), m.syncTerminalStatus())
 }
 
 func isDismissKey(msg tea.Msg) bool {
@@ -923,12 +924,14 @@ func (m *Model) handleEditorKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	// enter to accept, esc to close). Enter dispatches the selected registered
 	// slash command directly, including a partial command completion.
 	if m.editor.MenuOpen() {
-		if msg.String() == "enter" && !m.editor.MenuHasCandidates() {
-			m.editor.CloseMenu()
-			return m.submit()
-		}
 		if msg.String() == "enter" {
-			if name, selected := m.editor.SelectedCommand(); selected {
+			name, selected := m.editor.SelectedCommand()
+			// A marked draft is sent as typed, never as the selected command.
+			if !m.editor.MenuHasCandidates() || (selected && m.externalPrompt.marked) {
+				m.editor.CloseMenu()
+				return m.submit()
+			}
+			if selected {
 				if _, registered := lookupCommand(name); registered && name != skillsLibraryCommand {
 					m.editor.Reset()
 					m.stopEntitySearch()

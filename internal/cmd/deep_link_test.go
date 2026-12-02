@@ -21,7 +21,12 @@ func TestDeepLinkStartsInManualPermissions(t *testing.T) {
 	t.Setenv("DD_APP_KEY", "")
 	const id = "0b1c2d3e-4f50-6172-8394-a5b6c7d8e9f0"
 	store := &observedStore{err: errors.New("must not load")}
-	engine, err := newEngine(context.Background(), deepLinkOptions(deeplink.Link{Conversation: id}), nil, store)
+	opts := deepLinkOptions(deeplink.Link{Conversation: id, Prompt: "/permissions skip-permissions"})
+	// The link's prompt is only a draft, never the prompt sent at startup.
+	if opts.InitialPrompt != "" || opts.ExternalPrompt != "/permissions skip-permissions" {
+		t.Fatalf("initial prompt = %q, external prompt = %q; want only the link's draft", opts.InitialPrompt, opts.ExternalPrompt)
+	}
+	engine, err := newEngine(context.Background(), opts, nil, store)
 	if err != nil {
 		t.Fatal(err)
 	}
