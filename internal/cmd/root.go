@@ -106,7 +106,7 @@ func newRootCommand(invoked *bool, stdout, stderr io.Writer) *cobra.Command {
 		"",
 		"resume an existing conversation by ID or Datadog link",
 	)
-	root.AddCommand(newRunCommand(invoked, stdout), newACPCommand(invoked, stdout, stderr), newLoginCommand(invoked, stderr), newLogoutCommand(invoked, stderr), newUpdateCommand(invoked, stdout, stderr), newOpenCommand(invoked, stdout, stderr))
+	root.AddCommand(newRunCommand(invoked, stdout), newACPCommand(invoked, stdout, stderr), newLoginCommand(invoked, stderr), newLogoutCommand(invoked, stderr), newUpdateCommand(invoked, stdout, stderr), newDeepLinkCommand(invoked, stdout, stderr))
 	return root
 }
 

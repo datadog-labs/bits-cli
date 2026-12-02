@@ -14,14 +14,14 @@ import (
 
 // A link comes from outside Bits, so the chat it opens must ask before running
 // tools.
-func TestOpenStartsInManualPermissions(t *testing.T) {
+func TestDeepLinkStartsInManualPermissions(t *testing.T) {
 	clearStagingEnv(t)
 	t.Setenv("BITS_FAKE_BACKEND", "1")
 	t.Setenv("DD_API_KEY", "")
 	t.Setenv("DD_APP_KEY", "")
 	const id = "0b1c2d3e-4f50-6172-8394-a5b6c7d8e9f0"
 	store := &observedStore{err: errors.New("must not load")}
-	engine, err := newEngine(context.Background(), openOptions(deeplink.Link{Conversation: id}), nil, store)
+	engine, err := newEngine(context.Background(), deepLinkOptions(deeplink.Link{Conversation: id}), nil, store)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -37,7 +37,7 @@ func TestOpenStartsInManualPermissions(t *testing.T) {
 	}
 }
 
-func TestOpenChangesToHomeOnlyAfterValidLink(t *testing.T) {
+func TestDeepLinkChangesToHomeOnlyAfterValidLink(t *testing.T) {
 	start := t.TempDir()
 	t.Chdir(start)
 	cwd := func() string {
@@ -50,7 +50,7 @@ func TestOpenChangesToHomeOnlyAfterValidLink(t *testing.T) {
 	}
 	before := cwd()
 
-	if _, _, err := executeForTest(t, []string{"open", "datadog-bits-cli://open?conversation=not-a-uuid"}); err == nil {
+	if _, _, err := executeForTest(t, []string{"deep-link", "datadog-bits-cli://open?conversation=not-a-uuid"}); err == nil {
 		t.Fatal("invalid link opened")
 	}
 	if got := cwd(); got != before {
@@ -60,7 +60,7 @@ func TestOpenChangesToHomeOnlyAfterValidLink(t *testing.T) {
 	home := filepath.Join(start, "missing-home")
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
-	_, _, err := executeForTest(t, []string{"open", "datadog-bits-cli://open?conversation=0b1c2d3e-4f50-6172-8394-a5b6c7d8e9f0"})
+	_, _, err := executeForTest(t, []string{"deep-link", "datadog-bits-cli://open?conversation=0b1c2d3e-4f50-6172-8394-a5b6c7d8e9f0"})
 	if err == nil || !strings.Contains(err.Error(), home) {
 		t.Fatalf("error = %v, want it to name %q", err, home)
 	}

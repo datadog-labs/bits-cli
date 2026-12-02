@@ -11,11 +11,12 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// newOpenCommand opens a deep link. It has no flags so a link cannot be paired
-// with options that widen what the session may do: permissions stay manual.
-func newOpenCommand(invoked *bool, stdout, stderr io.Writer) *cobra.Command {
+// newDeepLinkCommand opens a deep link. It has no flags so a link cannot be
+// paired with options that widen what the session may do: permissions stay
+// manual.
+func newDeepLinkCommand(invoked *bool, stdout, stderr io.Writer) *cobra.Command {
 	return &cobra.Command{
-		Use:    "open <url>",
+		Use:    "deep-link <url>",
 		Short:  "Open a datadog-bits-cli:// link",
 		Hidden: true,
 		Args:   cobra.ExactArgs(1),
@@ -34,12 +35,12 @@ func newOpenCommand(invoked *bool, stdout, stderr io.Writer) *cobra.Command {
 			if err := os.Chdir(home); err != nil {
 				return fmt.Errorf("open home directory: %w", err)
 			}
-			return runChat(command.Context(), openOptions(link), stdout, stderr)
+			return runChat(command.Context(), deepLinkOptions(link), stdout, stderr)
 		},
 	}
 }
 
-func openOptions(link deeplink.Link) ChatOptions {
+func deepLinkOptions(link deeplink.Link) ChatOptions {
 	return withEnvironment(ChatOptions{
 		AuthMode:        auth.ModeAuto,
 		PermissionsMode: agent.ModeManual,
