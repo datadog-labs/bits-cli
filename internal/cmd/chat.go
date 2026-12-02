@@ -119,6 +119,7 @@ func startupModelWithStore(ctx context.Context, opts ChatOptions, store auth.Cre
 		Logout: func(logoutCtx context.Context) (bool, error, error) {
 			return auth.Logout(logoutCtx, store, nil)
 		},
+		ExternalPrompt: opts.ExternalPrompt,
 	}
 	// An engine lives as long as the chat: runChat cancels ctx on every exit
 	// path, including logout and errors, which closes it.

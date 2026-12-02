@@ -32,6 +32,10 @@ func TestLayoutTilesTheScreen(t *testing.T) {
 		m.syncQueue()
 	}
 	toolUI := func(m *Model) { m.openToolUI(questionRequest(t, "question")) }
+	external := func(m *Model) {
+		setConversationInput(m, "from a link")
+		m.externalPrompt.marked = true
+	}
 	tasks := func(n int) func(*Model) {
 		return func(m *Model) {
 			for range n {
@@ -67,6 +71,9 @@ func TestLayoutTilesTheScreen(t *testing.T) {
 		{"tasks under an approval on a short screen", 80, 14, []func(*Model){tasks(5), approval}, false},
 		{"task under a draft that fills the screen", 80, 13, []func(*Model){tasks(1), draft}, false},
 		{"task under a replacing tool UI", 80, 24, []func(*Model){tasks(2), toolUI}, false},
+		{"external draft", 80, 24, []func(*Model){external}, false},
+		{"external draft beside an approval", 80, 12, []func(*Model){external, approval}, false},
+		{"external draft under a replacing tool UI", 80, 24, []func(*Model){external, toolUI}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m := newShell()
@@ -83,7 +90,7 @@ func TestLayoutTilesTheScreen(t *testing.T) {
 				return
 			}
 
-			rects := slices.DeleteFunc([]image.Rectangle{f.transcript, f.queue, f.prompt, f.composerGap, f.composer, f.tray, f.footer}, image.Rectangle.Empty)
+			rects := slices.DeleteFunc([]image.Rectangle{f.transcript, f.queue, f.prompt, f.composerGap, f.warning, f.composer, f.tray, f.footer}, image.Rectangle.Empty)
 			slices.SortFunc(rects, func(a, b image.Rectangle) int { return a.Min.Y - b.Min.Y })
 			for i, r := range rects {
 				if (i == 0 && r != f.transcript) || (i > 0 && r.Min.Y != rects[i-1].Max.Y) || r.Dx() != tc.width {
@@ -100,6 +107,13 @@ func TestLayoutTilesTheScreen(t *testing.T) {
 			firstRow := func(s string) string { return strings.SplitN(ansi.Strip(s), "\n", 2)[0] }
 			if m.prompt() != nil && (f.prompt.Empty() || view[f.prompt.Min.Y] != firstRow(f.promptView)) {
 				t.Fatalf("prompt %v: view row = %q, want the prompt's first row", f.prompt, view[f.prompt.Min.Y])
+			}
+			if m.externalPrompt.marked && !f.replaced {
+				if f.warning.Dy() != 1 || f.warning.Max.Y != f.composer.Min.Y || view[f.warning.Min.Y] != firstRow(f.warningView) || f.inputTop() != f.warning.Min.Y {
+					t.Fatalf("warning %v over composer %v: row %q, input top %d", f.warning, f.composer, view[f.warning.Min.Y], f.inputTop())
+				}
+			} else if !f.warning.Empty() {
+				t.Fatalf("warning %v shows without a marked draft in the composer", f.warning)
 			}
 			if want := len(m.state.Tasks); want > 0 {
 				// Full, unless full would leave the transcript too short; none

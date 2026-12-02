@@ -76,6 +76,29 @@ func TestStartupLoginTransitionsToChatInSameRootModel(t *testing.T) {
 	}
 }
 
+// An external draft waits through login and fills the composer at the
+// handoff, still unsent.
+func TestStartupLoginKeepsExternalPrompt(t *testing.T) {
+	root := NewWithLogin(context.Background(), loginui.New(context.Background(), nil), func(context.Context) (*agent.Engine, error) {
+		return agent.New(fake.New(), agent.Config{}), nil
+	}, Config{ExternalPrompt: "from a link"})
+	_, _ = root.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+	if got := root.editor.Value(); got != "" {
+		t.Fatalf("editor = %q during login, want empty", got)
+	}
+	_, cmd := root.Update(loginui.CompletedMsg{})
+	_, _ = root.Update(startupEngineResult(t, cmd))
+	if root.mode != ModeChat {
+		t.Fatalf("mode = %v, want chat after the handoff", root.mode)
+	}
+	if got := root.editor.Value(); got != "from a link" || !strings.Contains(ansi.Strip(root.View().Content), "Prompt from an external link") {
+		t.Fatalf("editor = %q, want the draft under the warning:\n%s", got, ansi.Strip(root.View().Content))
+	}
+	if root.op.busy() || root.initialPrompt != "" || len(root.state.UserPrompts()) != 0 {
+		t.Fatalf("operation = %v, initial prompt = %q; want nothing sent", root.op.kind, root.initialPrompt)
+	}
+}
+
 // A detached model's subscription ends while the engine lives on, even with
 // the turn's events still queued.
 func TestDetachEndsTheEngineSubscription(t *testing.T) {

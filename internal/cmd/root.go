@@ -29,6 +29,9 @@ type ChatOptions struct {
 	DisableLocalAccess bool
 	NoUpdateCheck      bool
 	InitialPrompt      string
+	// ExternalPrompt is a draft from outside Bits, such as a deep link, for
+	// the composer. Unlike InitialPrompt, it is never sent without Enter.
+	ExternalPrompt string
 }
 
 // Execute builds a fresh command tree for args and runs it with ctx, writing
