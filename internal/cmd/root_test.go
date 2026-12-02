@@ -4,13 +4,48 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
+	"os"
 	"strings"
 	"testing"
 
 	"github.com/datadog-labs/bits-cli/internal/site"
 	"github.com/datadog-labs/bits-cli/internal/update"
+	"github.com/zalando/go-keyring"
 )
+
+// config.Dir ignores HOME and the OS keyring ignores BITS_CONFIG_DIR, so
+// without this a test that falls through to the real chat or auth path would
+// use the user's real config dir or stored session and could reach Datadog.
+// Tests that need other values override them with t.Setenv.
+func TestMain(m *testing.M) {
+	keyring.MockInit()
+	dir, err := os.MkdirTemp("", "bits-cmd-test-")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	for key, value := range map[string]string{
+		"BITS_CONFIG_DIR":      dir,
+		"BITS_FAKE_BACKEND":    "1",
+		"BITS_NO_UPDATE_CHECK": "1",
+		"BROWSER":              "/bin/false",
+		"DD_API_KEY":           "",
+		"DD_APP_KEY":           "",
+	} {
+		if err := os.Setenv(key, value); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+	}
+	code := m.Run()
+	if err := os.RemoveAll(dir); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		code = 1
+	}
+	os.Exit(code)
+}
 
 func clearStagingEnv(t *testing.T) {
 	t.Helper()
@@ -52,11 +87,6 @@ func TestUpdateCommandRequiresSupportedInstallation(t *testing.T) {
 }
 
 func TestCommandUsageErrors(t *testing.T) {
-	// A row that stops failing validation falls through into a real chat;
-	// keep that offline instead of reaching Datadog or the update server.
-	t.Setenv("BITS_FAKE_BACKEND", "1")
-	t.Setenv("BITS_NO_UPDATE_CHECK", "1")
-	t.Setenv("BROWSER", "/bin/false")
 	cases := []struct {
 		args []string
 		want string
