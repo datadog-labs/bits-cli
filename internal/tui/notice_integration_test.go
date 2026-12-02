@@ -14,6 +14,7 @@ import (
 
 func TestFakeTurnAndCommandsRenderLocalMessagesInOrder(t *testing.T) {
 	backend := fake.New()
+	backend.Delay = 0
 	m := New(agent.New(backend, agent.Config{}))
 	_, _ = m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
 	m.editor.Update(tea.PasteMsg{Content: `load("notices.star", "rate_limit"); rate_limit()`})
