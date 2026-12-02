@@ -158,3 +158,31 @@ func TestRootPromptArgs(t *testing.T) {
 		}
 	}
 }
+
+func TestWithEnvironmentNoDeepLinks(t *testing.T) {
+	cases := []struct {
+		name  string
+		value *string
+		want  bool
+	}{
+		{name: "unset", want: false},
+		{name: "one", value: new("1"), want: true},
+		{name: "zero", value: new("0"), want: false},
+		{name: "empty", value: new(""), want: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("BITS_NO_DEEP_LINKS", "")
+			if tc.value == nil {
+				if err := os.Unsetenv("BITS_NO_DEEP_LINKS"); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				t.Setenv("BITS_NO_DEEP_LINKS", *tc.value)
+			}
+			if got := withEnvironment(ChatOptions{}).NoDeepLinks; got != tc.want {
+				t.Fatalf("NoDeepLinks = %t, want %t", got, tc.want)
+			}
+		})
+	}
+}

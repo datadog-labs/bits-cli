@@ -55,6 +55,10 @@ func TestRunFakeBackendStreamsVersionedJSONL(t *testing.T) {
 	t.Setenv("BITS_FAKE_BACKEND", "1")
 	t.Setenv("DD_API_KEY", "")
 	t.Setenv("DD_APP_KEY", "")
+	// Only an interactive chat records its clone for repo links.
+	config := t.TempDir()
+	t.Setenv("BITS_CONFIG_DIR", config)
+	t.Chdir(makeGitHubClone(t, t.TempDir(), "git@github.com:acme/widgets.git"))
 	var out, stderr bytes.Buffer
 	err := Execute(context.Background(), []string{
 		"run", "--prompt", `call("list_files", {"path": "."}); say("done")`, "--delivery", "adeep", "--model", "test-model", "--permissions", "skip-permissions",
@@ -87,6 +91,9 @@ func TestRunFakeBackendStreamsVersionedJSONL(t *testing.T) {
 	}
 	if counts["round.started"] != 2 || counts["tool.call"] != 1 || counts["tool.result"] != 1 || counts["assistant.text"] != 0 {
 		t.Fatalf("records = %v:\n%s", counts, out.String())
+	}
+	if _, err := os.Stat(filepath.Join(config, "repos.json")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("index stat = %v, want no index from bits run", err)
 	}
 }
 
