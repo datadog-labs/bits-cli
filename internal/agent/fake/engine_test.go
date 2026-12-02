@@ -2,13 +2,18 @@ package fake
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"iter"
 	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/datadog-labs/bits-cli/internal/agent"
 	"github.com/datadog-labs/bits-cli/internal/assistant"
@@ -26,6 +31,15 @@ import (
 // go.mod and a file containing TODO.
 func workspaceTools(t *testing.T) *agent.ToolSet {
 	t.Helper()
+	set, err := agent.NewToolSet(workspaceToolList(t)...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return set
+}
+
+func workspaceToolList(t *testing.T) []agent.Tool {
+	t.Helper()
 	dir := t.TempDir()
 	for name, content := range map[string]string{"go.mod": "module demo\n", "notes.txt": "TODO: ship\n"} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
@@ -39,11 +53,27 @@ func workspaceTools(t *testing.T) *agent.ToolSet {
 	t.Cleanup(func() { _ = ws.Close() })
 	commands := exectool.NewExecService(ws.DefaultShellPath())
 	t.Cleanup(commands.Close)
-	set, err := agent.NewToolSet(tools.NewClientTools(ws, commands)...)
+	return tools.NewClientTools(ws, commands)
+}
+
+// countedTools is workspaceTools with read_file counting its runs.
+func countedTools(t *testing.T) (*agent.ToolSet, *atomic.Int32) {
+	t.Helper()
+	var runs atomic.Int32
+	list := workspaceToolList(t)
+	for i := range list {
+		if handler := list[i].Handler; list[i].Definition.Name == "read_file" {
+			list[i].Handler = func(ctx context.Context, call agent.ToolCall) (agent.ToolResult, error) {
+				runs.Add(1)
+				return handler(ctx, call)
+			}
+		}
+	}
+	set, err := agent.NewToolSet(list...)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return set
+	return set, &runs
 }
 
 // runTurn runs one turn that must complete, calling decide for each newly
@@ -51,6 +81,18 @@ func workspaceTools(t *testing.T) *agent.ToolSet {
 func runTurn(t *testing.T, engine *agent.Engine, message string, set *agent.ToolSet, onDeny agent.DenyPolicy,
 	decide func(agent.Block) agent.ApprovalDecision,
 ) ([]agent.Block, int) {
+	t.Helper()
+	last := runTurnEvents(t, engine, message, set, onDeny, decide)
+	if last.Kind != agent.EventDone {
+		t.Fatalf("last event = %+v, want a completed turn", last)
+	}
+	return engine.State().Blocks, last.Round
+}
+
+// runTurnEvents runs one turn as runTurn does and returns its last event.
+func runTurnEvents(t *testing.T, engine *agent.Engine, message string, set *agent.ToolSet, onDeny agent.DenyPolicy,
+	decide func(agent.Block) agent.ApprovalDecision,
+) agent.Event {
 	t.Helper()
 	decided := map[string]bool{}
 	var last agent.Event
@@ -61,14 +103,207 @@ func runTurn(t *testing.T, engine *agent.Engine, message string, set *agent.Tool
 		for _, block := range ev.State.PendingApprovals() {
 			if id := block.ToolCallID(); !decided[id] {
 				decided[id] = true
-				_ = engine.Decide(id, decide(block))
+				// A stop can settle a pending call before its decision lands.
+				if err := engine.Decide(id, decide(block)); err != nil && !errors.Is(err, agent.ErrStale) {
+					t.Errorf("decide %s: %v", id, err)
+				}
 			}
 		}
 	}
-	if last.Kind != agent.EventDone {
-		t.Fatalf("last event = %+v, want a completed turn", last)
+	return last
+}
+
+// subscribeCounter counts the subscriptions an engine opens.
+type subscribeCounter struct {
+	*Fake
+	n atomic.Int32
+}
+
+func (s *subscribeCounter) Subscribe(ctx context.Context, id string, opts assistant.SubscribeOptions, fn func(assistant.Message) error) error {
+	s.n.Add(1)
+	return s.Fake.Subscribe(ctx, id, opts, fn)
+}
+
+// A turn whose response breaks is followed to its end: every part shows
+// once, and the outage is recorded where it began and ended.
+func TestReconnectShowsADroppedTurnOnce(t *testing.T) {
+	for _, test := range []struct {
+		scenario    string
+		want        []string
+		lostAtLeast time.Duration
+	}{
+		{scenario: "drop_mid_answer", want: []string{"First part of the answer. ", "Second part, after the drop."}},
+		{scenario: "long_outage", want: []string{"Before the outage. ", "Written while you were offline. ", "Done."}, lostAtLeast: 12 * time.Second},
+	} {
+		t.Run(test.scenario, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				engine := agent.New(&Fake{Delay: time.Second, BundledFixtures: true}, agent.Config{Reconnect: true})
+				t.Cleanup(engine.Close)
+				script := fmt.Sprintf("load(%q, %q); %s()", "connection.star", test.scenario, test.scenario)
+				blocks, _ := runTurn(t, engine, script, workspaceTools(t), agent.DenyContinue, nil)
+				if got := texts(blocks); !slices.Equal(got, test.want) {
+					t.Fatalf("answer = %q, want %q", got, test.want)
+				}
+				c := engine.State().Connection
+				if c.Lost.IsZero() || c.Restored.Sub(c.Lost) < test.lostAtLeast {
+					t.Fatalf("connection = %+v, want an outage of at least %s", c, test.lostAtLeast)
+				}
+				if c.After != blocks[1].ID {
+					t.Fatalf("outage anchored at %s, want the answer %s", c.After, blocks[1].ID)
+				}
+			})
+		})
 	}
-	return engine.State().Blocks, last.Round
+}
+
+// A client call seen only after a drop never runs by itself: only an
+// explicit approval runs it, and outside manual mode it is interrupted. An
+// invalid server gate is denied without asking, as on a live stream.
+func TestReconnectNeverRunsAnOfferedCall(t *testing.T) {
+	const invalidGate = `say("Creating it. "); drop(); g = call("approval_request", {"tool_args": {}}); say("created" if g.ok else "not created")`
+	for _, test := range []struct {
+		name      string
+		script    string // drop_at_tool_pause, which offers read_file, when empty
+		mode      agent.PermissionsMode
+		decide    agent.ApprovalDecision
+		skipMode  bool // switch to skip-permissions while it is offered
+		wantAsked bool
+		wantRuns  int32
+		want      agent.ToolStatus
+	}{
+		{name: "approved", mode: agent.ModeManual, decide: agent.ApprovalAllowOnce, wantAsked: true, wantRuns: 1, want: agent.ToolSuccess},
+		{name: "denied after a mode switch", mode: agent.ModeManual, decide: agent.ApprovalDeny, skipMode: true, wantAsked: true, want: agent.ToolDenied},
+		{name: "skip permissions", mode: agent.ModeSkipPermissions, want: agent.ToolCancelled},
+		{name: "invalid server gate", script: invalidGate, mode: agent.ModeManual, decide: agent.ApprovalAllowOnce, want: agent.ToolDenied},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				engine := agent.New(&Fake{Delay: time.Second, BundledFixtures: true}, agent.Config{Reconnect: true, PermissionsMode: test.mode})
+				t.Cleanup(engine.Close)
+				set, runs := countedTools(t)
+				asked := false
+				script, tool := `load("connection.star", "drop_at_tool_pause"); drop_at_tool_pause()`, "read_file"
+				if test.script != "" {
+					script, tool = test.script, toolspec.ApprovalRequest
+				}
+				blocks, _ := runTurn(t, engine, script, set, agent.DenyContinue,
+					func(agent.Block) agent.ApprovalDecision {
+						asked = true
+						if test.skipMode {
+							if err := engine.SetPermissionsMode(agent.ModeSkipPermissions); err != nil {
+								t.Error(err)
+							}
+							synctest.Wait()
+						}
+						if n := runs.Load(); n != 0 {
+							t.Errorf("read_file ran %d times before it was approved", n)
+						}
+						return test.decide
+					})
+				if asked != test.wantAsked {
+					t.Fatalf("asked for approval = %v, want %v", asked, test.wantAsked)
+				}
+				if block := toolBlock(t, blocks, tool); block.Status != test.want || runs.Load() != test.wantRuns {
+					t.Fatalf("%s = %v after %d runs, want %v after %d", tool, block.Status, runs.Load(), test.want, test.wantRuns)
+				}
+				if test.wantRuns == 1 && !slices.Contains(texts(blocks), "module demo") {
+					t.Fatalf("answer = %q, want the file's first line", texts(blocks))
+				}
+			})
+		})
+	}
+}
+
+// A refusal stops reconnecting for good, and the turn fails with it. The
+// fake streams instantly, so its dropped turn ends with the test.
+func TestReconnectStopsWhenRefused(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		backend := &subscribeCounter{Fake: &Fake{}}
+		engine := agent.New(backend, agent.Config{Reconnect: true})
+		t.Cleanup(engine.Close)
+		last := runTurnEvents(t, engine, `say("a "); drop(refuse = 403); say("b")`, workspaceTools(t), agent.DenyContinue, nil)
+		if last.Kind != agent.EventError || !errors.Is(last.Err, assistant.ErrForbidden) {
+			t.Fatalf("last event = %+v, want a forbidden error", last)
+		}
+		if c := engine.State().Connection; c != (agent.Connection{}) || backend.n.Load() != 1 {
+			t.Fatalf("connection = %+v after %d subscriptions, want none after one", c, backend.n.Load())
+		}
+	})
+}
+
+// An error the server ended the turn with fails it, whether it arrived
+// before the drop or after, though history drops its flag: no replay turns
+// it into an answer.
+func TestReconnectKeepsAServerError(t *testing.T) {
+	const failed = `raw({"type": "markdown_fragment", "content": "Rate limit exceeded."}, id="answer", is_error=True)`
+	for _, test := range []struct {
+		name, script string
+		// delay lets a subscription attach before the error; a turn the
+		// engine stops following must stream instantly to end with the test.
+		delay time.Duration
+	}{
+		{name: "after the drop", script: `say("Working. "); drop(); ` + failed, delay: time.Second},
+		{name: "before the drop", script: `say("Working. "); ` + failed + `; drop()`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				engine := agent.New(&Fake{Delay: test.delay}, agent.Config{Reconnect: true})
+				t.Cleanup(engine.Close)
+				last := runTurnEvents(t, engine, test.script, workspaceTools(t), agent.DenyContinue, nil)
+				if _, ok := errors.AsType[*assistant.TurnError](last.Err); last.Kind != agent.EventError || !ok {
+					t.Fatalf("last event = %+v, want the turn's error", last)
+				}
+				var failures []string
+				for _, b := range engine.State().Blocks {
+					if b.Error {
+						failures = append(failures, b.Markdown.Content)
+					}
+				}
+				if want := []string{"Rate limit exceeded."}; !slices.Equal(failures, want) || !slices.Equal(texts(engine.State().Blocks), []string{"Working. ", want[0]}) {
+					t.Fatalf("error blocks = %q in %q, want %q apart from the answer", failures, texts(engine.State().Blocks), want)
+				}
+			})
+		})
+	}
+}
+
+// A prompt queued while reconnecting waits for the recovered turn.
+func TestReconnectKeepsQueuedPromptsWaiting(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		engine := agent.New(&Fake{Delay: time.Second, BundledFixtures: true}, agent.Config{Reconnect: true})
+		t.Cleanup(engine.Close)
+		set := workspaceTools(t)
+		queued := false
+		var last agent.Event
+		for ev := range follow(t, engine, func() (agent.RunID, error) {
+			return engine.StartTurn(context.Background(), agent.TurnInput{Message: `load("connection.star", "long_outage"); long_outage()`, Tools: set})
+		}) {
+			if !queued && ev.State.Connection.Reconnecting() {
+				queued = true
+				if _, err := engine.Queue(agent.TurnInput{Message: `say("Next.")`, Tools: set}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			last = ev
+		}
+		want := []string{"Before the outage. ", "Written while you were offline. ", "Done.", "Next."}
+		if got := texts(engine.State().Blocks); last.Kind != agent.EventDone || !queued || !slices.Equal(got, want) {
+			t.Fatalf("answers = %q (%v, queued %v), want %q", got, last.Kind, queued, want)
+		}
+	})
+}
+
+// Without Reconnect, as for bits run, a broken response fails the turn.
+func TestNoReconnectFailsTheTurn(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		backend := &subscribeCounter{Fake: &Fake{}}
+		engine := agent.New(backend, agent.Config{})
+		t.Cleanup(engine.Close)
+		last := runTurnEvents(t, engine, `say("a "); drop(); say("b")`, workspaceTools(t), agent.DenyContinue, nil)
+		if last.Kind != agent.EventError || !errors.Is(last.Err, assistant.ErrStreamBroken) || backend.n.Load() != 0 {
+			t.Fatalf("last event = %+v after %d subscriptions, want a broken stream and none", last, backend.n.Load())
+		}
+	})
 }
 
 // follow subscribes, starts an operation, and returns its run's events.

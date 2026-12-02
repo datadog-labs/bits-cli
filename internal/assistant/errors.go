@@ -40,6 +40,11 @@ var ErrStreamIdleTimeout = errors.New("assistant response stream went idle")
 // caller can follow it instead of starting it again. It is raised locally.
 var ErrStreamBroken = errors.New("assistant response stream broke")
 
+// ErrStreamRejected reports that the client rejected a streamed response before
+// reading it, such as when a configured required response header was missing,
+// mismatched, or preceded by a redirect. It is raised locally.
+var ErrStreamRejected = errors.New("assistant response stream rejected")
+
 // APIError is a structured error from the assistant API. It is decoded from the
 // JSON:API error envelope ({"errors":[{status,title,detail,code}]}) that the
 // server uses for both regular HTTP error responses (non-streaming routes) and

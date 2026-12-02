@@ -85,7 +85,8 @@ inline preview.
 | `call(name, input, stream=)` or `call([(name, input), …])` | one round of client tool calls, run by the real engine; returns results with `ok`, `status`, `title`, `output` |
 | `raw(content, results=, id=, is_error=)` | any other wire content, through the real decoder; `is_error=True` marks a turn error, as the server does for rate and context limits |
 | `task(name, updates, agent=, every=, status=, follow_ups=)` | a started background task, then one update every `every` (`2s`) and a final one with `status` (`succeeded`); a succeeded final update carries `follow_ups` as a `suggest_follow_ups` call, as an investigation's does; returns its id |
-| `fail(status)`, `fail("net")`, `fail("timeout")` | a backend failure after the output so far |
+| `fail(status)`, `fail("net")`, `fail("timeout")` | a backend failure after the output so far, which ends the turn |
+| `drop(outage=, refuse=)` | nothing; the response stream breaks after the output so far while the turn runs on, seen only by subscribing; `outage="12s"` fails subscriptions as if offline for that long, `refuse=403` then refuses them ([Dropped connections](#dropped-connections)) |
 | `sleep("2s")` | a stall |
 | `breakpoint(name)` | nothing; stops until continued ([Breakpoints](#breakpoints)) |
 | `shared_by(user)` | nothing; the conversation now belongs to `user`, who shared it with you ([Shared conversations](#shared-conversations)) |
@@ -121,7 +122,18 @@ the engine sends the results back, the script runs again from the top:
 earlier `call`s return their recorded results, earlier output is not
 re-emitted, and execution stops at the next `call`. Starlark here has no
 clock, I/O, or ambient randomness, and loaded files are snapshotted for the
-turn, so every run is deterministic and nothing stays alive between `Send`s.
+turn, so every run is deterministic and nothing stays alive between `Send`s,
+except a round whose response `drop()` broke, which runs on.
+
+## Dropped connections
+
+`drop()` breaks the response stream the way a lost network does: `Send`
+returns a broken-stream error after the output so far, and the round keeps
+running and recording. Unlike `fail("net")`, which ends the turn, the rest
+is seen by subscribing to the conversation: the replay holds the saved
+messages, then the running round after a `turn_status` started marker, then
+the replay marker, and live messages follow until the round's ended marker.
+`testdata/connection.star` has ready-made scenarios.
 
 ## Breakpoints
 

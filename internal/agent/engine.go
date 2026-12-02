@@ -113,6 +113,9 @@ type State struct {
 	// InferenceMode is the mode later turns request. Empty means the server's
 	// default.
 	InferenceMode string
+	// Connection is how the running turn is reaching its conversation again
+	// after its response stream broke, or how it last did.
+	Connection Connection
 }
 
 // HasStreamingContent reports whether an assistant text or reasoning block is
@@ -321,6 +324,9 @@ type Engine struct {
 	// tasks are the conversation's background tasks. Their observers are
 	// workers too, stopped when the conversation changes.
 	tasks []*task
+	// follower follows a turn whose response stream broke; nil fails it.
+	follower   TaskBackend
+	connection Connection
 
 	requests chan func() // run on the actor
 	// life ends when Close starts, cancelling every operation's worker.
@@ -376,6 +382,10 @@ type Config struct {
 	// state. Unchanged context is suppressed after delivery. The renderer survives
 	// conversation changes; delivery tracking does not. Nil disables it.
 	UserContext func(context.Context) string
+	// Reconnect follows a turn whose response stream broke after the server
+	// accepted it, through the conversation's subscription, instead of
+	// failing it. It needs a TaskBackend and applies to request rounds only.
+	Reconnect bool
 }
 
 // New creates an engine from its backend and configuration. Local context is
@@ -416,6 +426,9 @@ func New(b Backend, config Config) *Engine {
 		requests:      make(chan func()),
 		closing:       make(chan struct{}),
 		stopped:       make(chan struct{}),
+	}
+	if follower, ok := b.(TaskBackend); ok && config.Reconnect {
+		engine.follower = follower
 	}
 	engine.life, engine.endLife = context.WithCancel(context.Background())
 	go engine.loop()
@@ -874,6 +887,10 @@ func (t *turn) conclude(err error) Event {
 	// The turn's last state shows the tasks it started.
 	e.discoverTasks()
 	cause := t.parent.Err()
+	// An outage the turn did not recover from ends with it.
+	if e.connection.Reconnecting() {
+		e.connection = Connection{}
+	}
 	var end Event
 	switch {
 	case cause != nil && (t.ex == nil || err == nil || errors.Is(err, cause)):
@@ -908,7 +925,9 @@ func (t *turn) conclude(err error) Event {
 // otherwise, and to answer resumed calls, it uses request rounds.
 func (e *Engine) newExchange(req userRequest, resumed []ToolCall) exchange {
 	if len(resumed) > 0 {
-		return newRoundsExchange(e.backend, nil, req.opts, resumed)
+		x := newRoundsExchange(e.backend, nil, req.opts, resumed)
+		x.follower = e.follower
+		return x
 	}
 	if backend, ok := e.backend.(DuplexBackend); ok {
 		selector, selective := backend.(interface {
@@ -918,7 +937,9 @@ func (e *Engine) newExchange(req userRequest, resumed []ToolCall) exchange {
 			return &streamExchange{backend: backend, message: req.message, opts: req.opts}
 		}
 	}
-	return newRoundsExchange(e.backend, req.message, req.opts, nil)
+	x := newRoundsExchange(e.backend, req.message, req.opts, nil)
+	x.follower = e.follower
+	return x
 }
 
 // settleUnfinishedTools cancels run's open client tool blocks, including
@@ -950,6 +971,7 @@ func (e *Engine) state() State {
 	return State{
 		Version: e.version, ConversationID: e.opts.ConversationID, Title: e.title, SharedUntil: e.sharedUntil, ReadOnly: e.readOnly, Blocks: slices.Clone(e.transcript.Blocks()),
 		Usage: e.usage, Tasks: e.taskViews(), Fork: e.fork, Queued: slices.Clone(e.queue), InferenceMode: e.opts.InferenceMode,
+		Connection: e.connection,
 	}
 }
 
@@ -1025,6 +1047,7 @@ func (e *Engine) NewConversation() error {
 		e.resetContext()
 		e.transcript = NewTranscript()
 		e.usage = nil
+		e.connection = Connection{}
 		e.title = ""
 		e.sharedUntil = nil
 		e.readOnly = false
@@ -1066,6 +1089,9 @@ func (e *Engine) GrantSessionFor(callID string) error {
 		if err == nil {
 			e.gate.grant(c.gate.Key)
 			t.regateParked()
+			if c.offered {
+				t.admit(c, true)
+			}
 		}
 		return err
 	})
@@ -1127,6 +1153,7 @@ type clientCall struct {
 	gate     ApprovalRequirement          // the call's declared gate, set once dispatched
 	cancel   context.CancelFunc           // set once launched
 	response assistant.ClientToolResponse // set once resolved
+	offered  bool                         // seen only after the connection dropped; see offer
 }
 
 func resolved(c *clientCall) bool { return c.status == callResolved }
@@ -1322,6 +1349,16 @@ func (t *turn) apply(event exchangeEvent) error {
 		t.e.title = event.title
 		t.publish()
 	}
+	if event.lost && !t.e.connection.Reconnecting() {
+		t.e.connection = Connection{Lost: time.Now(), After: lastBlockID(t.e.transcript)}
+		t.publish()
+	}
+	if event.replay != nil {
+		t.acknowledge()
+		if !t.stopRequested {
+			t.replay(event.replay.messages)
+		}
+	}
 	if event.message != nil {
 		t.acknowledge()
 		if !t.stopRequested {
@@ -1334,6 +1371,7 @@ func (t *turn) apply(event exchangeEvent) error {
 		if calls[i], err = t.add(call); err != nil {
 			return err
 		}
+		calls[i].offered = event.offered
 	}
 	for _, c := range calls {
 		t.dispatch(c)
@@ -1393,6 +1431,10 @@ func (t *turn) dispatch(c *clientCall) {
 			return
 		}
 	}
+	if c.offered {
+		t.offer(c)
+		return
+	}
 	requirement, gated := t.tools.Approval(c.call)
 	if !gated {
 		t.start(c, false)
@@ -1413,10 +1455,10 @@ func (t *turn) parked(id string) (*clientCall, error) {
 
 // regateParked re-gates parked calls after a mode switch or a grant: a call
 // the permissions now allow runs, one the mode denies is denied, and the rest
-// stay parked.
+// stay parked. An offered call waits for its own answer.
 func (t *turn) regateParked() {
 	for _, c := range t.calls {
-		if c.status == callAwaitingApproval {
+		if c.status == callAwaitingApproval && !c.offered {
 			t.admit(c, false)
 		}
 	}
@@ -1564,6 +1606,29 @@ func toolCallOf(content assistant.Content) ToolCall {
 // fold applies remote content and tool-input reducers, then publishes the
 // transcript and usage.
 func (t *turn) fold(msg assistant.Message) {
+	changed := t.foldContent(msg)
+	usage := msg.Results != nil && msg.Results.Usage != nil
+	if changed || usage {
+		t.publish()
+	}
+	if usage {
+		t.emit(Event{Kind: EventUsage, Usage: msg.Results.Usage})
+	}
+}
+
+// foldQuietly folds msg without publishing and returns the usage it
+// reported, if any.
+func (t *turn) foldQuietly(msg assistant.Message) *assistant.Usage {
+	t.foldContent(msg)
+	if msg.Results != nil {
+		return msg.Results.Usage
+	}
+	return nil
+}
+
+// foldContent folds msg's content and usage and reports whether a block
+// changed.
+func (t *turn) foldContent(msg assistant.Message) bool {
 	e := t.e
 	b, ok := e.transcript.AppendMessage(msg)
 	if ok {
@@ -1582,16 +1647,10 @@ func (t *turn) fold(msg assistant.Message) {
 		// client-tool execution.
 		e.reduceToolInput(t.ctx, t.tools, msg, b)
 	}
-	usage := msg.Results != nil && msg.Results.Usage != nil
-	if usage {
+	if msg.Results != nil && msg.Results.Usage != nil {
 		e.usage = msg.Results.Usage
 	}
-	if ok || usage {
-		t.publish()
-	}
-	if usage {
-		t.emit(Event{Kind: EventUsage, Usage: msg.Results.Usage})
-	}
+	return ok
 }
 
 // reduceToolInput invokes a registered reducer for the client-side tool

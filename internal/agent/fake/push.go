@@ -45,7 +45,7 @@ func (f *Fake) pushConversation(ctx context.Context, title string, turns []pushe
 		out := &emitter{
 			ctx: ctx, convID: c.id,
 			fn:     func(assistant.AssistantResponse) error { return nil },
-			record: func(m assistant.Message) { f.record(c, m) },
+			record: func(m assistant.Message) { f.record(ctx, c, m) },
 			nextID: f.nextID,
 		}
 		if err := f.runScript(c, out, assistant.SendOptions{ConversationID: c.id}, f.startTurn(c, t.text, t.fn, nil)); err != nil {

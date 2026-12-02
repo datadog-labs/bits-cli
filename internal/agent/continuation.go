@@ -56,13 +56,16 @@ func (t *Transcript) settleTools(resuming map[string]bool) bool {
 		if tool == nil || resuming[block.ID.Key] || tool.Status.IsTerminal() {
 			continue
 		}
-		if _, updated := t.MarkToolExecuted(block.ID.Key, ToolResult{
-			Title: "Interrupted", Output: "the session ended before this call was answered", IsError: true, Cancelled: true,
-		}); updated {
+		if _, updated := t.MarkToolExecuted(block.ID.Key, interruptedResult()); updated {
 			changed = true
 		}
 	}
 	return changed
+}
+
+// interruptedResult answers a call nobody ran or decided on.
+func interruptedResult() ToolResult {
+	return ToolResult{Title: "Interrupted", Output: "the session ended before this call was answered", IsError: true, Cancelled: true}
 }
 
 // ResumePendingTools starts a run that restores safe handlers and sends their
