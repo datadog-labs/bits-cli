@@ -221,6 +221,39 @@ func (*Fake) LookupTeam(ctx context.Context, handle string) (assistant.Team, err
 	}, nil
 }
 
+// LookupMonitor knows the demo service's alerting monitor, the one search
+// suggests.
+func (*Fake) LookupMonitor(ctx context.Context, id string) (assistant.Monitor, error) {
+	if err := ctx.Err(); err != nil {
+		return assistant.Monitor{}, err
+	}
+	if id != "12345" {
+		return assistant.Monitor{}, fmt.Errorf("look up monitor %s: %w", id, assistant.ErrNotFound)
+	}
+	return assistant.Monitor{
+		ID: 12345, Name: "API latency is high", Type: "query alert", State: "Alert",
+		Since: time.Now().Add(-14 * time.Minute), Priority: 2,
+		Query: "avg(last_5m):p95:trace.http.request{service:checkout-api,env:prod} > 0.5",
+		Tags:  []string{"service:checkout-api", "team:checkout", "env:prod"},
+	}, nil
+}
+
+// LookupIncident knows the demo service's incident, the one search
+// suggests.
+func (*Fake) LookupIncident(ctx context.Context, id string) (assistant.Incident, error) {
+	if err := ctx.Err(); err != nil {
+		return assistant.Incident{}, err
+	}
+	if id != "42" {
+		return assistant.Incident{}, fmt.Errorf("look up incident %s: %w", id, assistant.ErrNotFound)
+	}
+	return assistant.Incident{
+		PublicID: 42, Title: "Checkout errors", Severity: "SEV-2", State: "active", Category: "live",
+		Created: time.Now().Add(-2 * time.Hour), CustomerImpacted: true,
+		Services: []string{"checkout-api"}, Teams: []string{"checkout"},
+	}, nil
+}
+
 // SearchEntities keeps demo mode useful without credentials or network access.
 // The fixed mixed catalog exercises the same labels and attachment path as the
 // real suggestions endpoint.

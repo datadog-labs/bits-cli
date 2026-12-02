@@ -53,6 +53,8 @@ type entityLookupBackend interface {
 	LookupServiceHealth(ctx context.Context, name string) (assistant.ServiceHealth, error)
 	CountMonitors(ctx context.Context, tag string) ([]assistant.MonitorCount, error)
 	LookupTeam(ctx context.Context, handle string) (assistant.Team, error)
+	LookupMonitor(ctx context.Context, id string) (assistant.Monitor, error)
+	LookupIncident(ctx context.Context, id string) (assistant.Incident, error)
 }
 
 // HistoryBackend adds conversation history loading
@@ -657,6 +659,26 @@ func (e *Engine) LookupTeam(ctx context.Context, handle string) (assistant.Team,
 		return assistant.Team{}, errEntityLookupUnavailable
 	}
 	return backend.LookupTeam(ctx, handle)
+}
+
+// LookupMonitor fetches a monitor the assistant linked, as LookupService
+// does.
+func (e *Engine) LookupMonitor(ctx context.Context, id string) (assistant.Monitor, error) {
+	backend, ok := e.backend.(entityLookupBackend)
+	if !ok {
+		return assistant.Monitor{}, errEntityLookupUnavailable
+	}
+	return backend.LookupMonitor(ctx, id)
+}
+
+// LookupIncident fetches an incident the assistant linked, as LookupService
+// does.
+func (e *Engine) LookupIncident(ctx context.Context, id string) (assistant.Incident, error) {
+	backend, ok := e.backend.(entityLookupBackend)
+	if !ok {
+		return assistant.Incident{}, errEntityLookupUnavailable
+	}
+	return backend.LookupIncident(ctx, id)
 }
 
 type TurnInput struct {

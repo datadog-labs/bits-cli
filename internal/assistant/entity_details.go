@@ -281,6 +281,80 @@ func (c *Client) LookupTeam(ctx context.Context, handle string) (Team, error) {
 	return Team{}, fmt.Errorf("look up team %q: %w", handle, ErrNotFound)
 }
 
+// Monitor is a Datadog monitor.
+type Monitor struct {
+	ID   int64  `json:"id"`
+	Name string `json:"name"`
+	Type string `json:"type"` // query alert, service check, slo alert…
+	// State is the monitor's overall state: OK, Alert, Warn, No Data…
+	State string `json:"overall_state"`
+	// Since is when State began, zero when the server does not say.
+	Since time.Time `json:"overall_state_modified"`
+	// Priority runs from 1, the highest, to 5; 0 when unset.
+	Priority int      `json:"priority"`
+	Query    string   `json:"query"`
+	Tags     []string `json:"tags"`
+}
+
+// LookupMonitor fetches the monitor whose id is id.
+func (c *Client) LookupMonitor(ctx context.Context, id string) (Monitor, error) {
+	var m Monitor
+	if err := c.getJSON(ctx, "/api/v1/monitor/"+url.PathEscape(id), nil, &m); err != nil {
+		return Monitor{}, fmt.Errorf("look up monitor %s: %w", id, err)
+	}
+	return m, nil
+}
+
+// Incident is a Datadog incident.
+type Incident struct {
+	PublicID int64
+	Title    string
+	Severity string // SEV-1 to SEV-5, or UNKNOWN
+	// State is the incident's state: active, stable, resolved, or one the
+	// org defined. Category is what the state means: live, resolved, or
+	// completed.
+	State, Category  string
+	Created          time.Time
+	CustomerImpacted bool
+	// Services are service names, Teams team handles.
+	Services, Teams []string
+}
+
+// LookupIncident fetches the incident whose public id, the number its page
+// shows, is id.
+func (c *Client) LookupIncident(ctx context.Context, id string) (Incident, error) {
+	type values struct {
+		Value []string `json:"value"`
+	}
+	var document struct {
+		Data struct {
+			Attributes struct {
+				PublicID         int64     `json:"public_id"`
+				Title            string    `json:"title"`
+				Severity         string    `json:"severity"`
+				State            string    `json:"state"`
+				Created          time.Time `json:"created"`
+				CustomerImpacted bool      `json:"customer_impacted"`
+				Fields           struct {
+					Category struct {
+						Value string `json:"value"`
+					} `json:"state_category"`
+					Services values `json:"services"`
+					Teams    values `json:"teams"`
+				} `json:"fields"`
+			} `json:"attributes"`
+		} `json:"data"`
+	}
+	if err := c.getJSON(ctx, "/api/v2/incidents/"+url.PathEscape(id), nil, &document); err != nil {
+		return Incident{}, fmt.Errorf("look up incident %s: %w", id, err)
+	}
+	a := document.Data.Attributes
+	return Incident{
+		PublicID: a.PublicID, Title: a.Title, Severity: a.Severity, State: a.State, Category: a.Fields.Category.Value,
+		Created: a.Created, CustomerImpacted: a.CustomerImpacted, Services: a.Fields.Services.Value, Teams: a.Fields.Teams.Value,
+	}, nil
+}
+
 // getJSON GETs path with query and decodes the JSON response into dst.
 func (c *Client) getJSON(ctx context.Context, path string, query url.Values, dst any) (err error) {
 	if len(query) > 0 {
