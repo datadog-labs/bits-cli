@@ -13,6 +13,7 @@ import (
 	"github.com/datadog-labs/bits-cli/internal/agent"
 	"github.com/datadog-labs/bits-cli/internal/assistant"
 	"github.com/datadog-labs/bits-cli/internal/browser"
+	"github.com/datadog-labs/bits-cli/internal/tui/cards"
 	"github.com/datadog-labs/bits-cli/internal/tui/components"
 	"github.com/datadog-labs/bits-cli/internal/tui/escape"
 	"github.com/datadog-labs/bits-cli/internal/tui/textwrap"
@@ -86,9 +87,10 @@ type Surface struct {
 
 // LinkHit identifies a hyperlink a block's rendered markdown shows.
 type LinkHit struct {
-	// Exactly one of URL and Action is set: Action on a widget, URL on a
-	// markdown link.
+	// Action is set on a widget, URL on a markdown link, Ref on an entity
+	// tag.
 	URL     string
+	Ref     cards.Ref
 	Action  WidgetAction
 	BlockID agent.BlockID
 	Rev     uint64
@@ -148,6 +150,7 @@ var headerBlockID = agent.BlockID{Scope: agent.ScopeLocal, Key: "\x00header"}
 type linkSpan struct {
 	start, end int
 	url        string
+	ref        cards.Ref
 }
 
 type listLineEntry struct {
@@ -597,7 +600,7 @@ func (l *List) LinkAt(x, y int) (LinkHit, bool) {
 	}
 	for _, span := range spans {
 		if x >= span.start && x < span.end {
-			hit.URL = span.url
+			hit.URL, hit.Ref = span.url, span.ref
 			return hit, true
 		}
 	}
@@ -623,11 +626,12 @@ func (l *List) parseRowLinks(text string) []linkSpan {
 			col++
 			continue
 		}
-		if url := line[col].Link.URL; url != "" {
-			if n := len(spans); n > 0 && spans[n-1].url == url && spans[n-1].end == col {
+		link := line[col].Link
+		if url, ref := link.URL, refFromParams(link.Params); url != "" || ref != (cards.Ref{}) {
+			if n := len(spans); n > 0 && spans[n-1].url == url && spans[n-1].ref == ref && spans[n-1].end == col {
 				spans[n-1].end = col + w
 			} else {
-				spans = append(spans, linkSpan{start: col, end: col + w, url: url})
+				spans = append(spans, linkSpan{start: col, end: col + w, url: url, ref: ref})
 			}
 		}
 		col += w
@@ -1043,6 +1047,38 @@ func (l *List) offsetRow() int {
 		row += l.itemHeight(idx) + l.gapAfter(idx)
 	}
 	return row + max(l.offsetLine, 0)
+}
+
+// Shows reports whether row of block id's item is in the viewport.
+func (l *List) Shows(id agent.BlockID, row int) bool {
+	target, ok := l.documentRow(id, row)
+	first := l.offsetRow()
+	return ok && target >= first && target < first+l.height
+}
+
+// Reveal scrolls down the least that shows row of block id's item, such as
+// the line a click landed on once a docked surface shrinks the viewport from
+// below. It never scrolls up: a row above the viewport is one the user
+// scrolled away from, or the tail the list follows moved past.
+func (l *List) Reveal(id agent.BlockID, row int) {
+	target, ok := l.documentRow(id, row)
+	if last := l.offsetRow() + l.height - 1; ok && target > last {
+		l.ScrollBy(target - last)
+	}
+}
+
+// documentRow is where row of block id's item sits from the top of the
+// list, or false when the list has no such item.
+func (l *List) documentRow(id agent.BlockID, row int) (int, bool) {
+	l.settle()
+	top := 0
+	for idx, item := range l.view {
+		if item.id == id && item.kind == itemBlock {
+			return top + row, true
+		}
+		top += l.itemHeight(idx) + l.gapAfter(idx)
+	}
+	return 0, false
 }
 
 // ScrollByChanged scrolls by lines and reports whether the viewport position

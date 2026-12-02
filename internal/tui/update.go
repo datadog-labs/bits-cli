@@ -17,6 +17,7 @@ import (
 	"github.com/datadog-labs/bits-cli/internal/assistant"
 	"github.com/datadog-labs/bits-cli/internal/browser"
 	"github.com/datadog-labs/bits-cli/internal/site"
+	"github.com/datadog-labs/bits-cli/internal/tui/cards"
 	"github.com/datadog-labs/bits-cli/internal/tui/chat"
 	conversationview "github.com/datadog-labs/bits-cli/internal/tui/conversations"
 	loginui "github.com/datadog-labs/bits-cli/internal/tui/login"
@@ -141,7 +142,13 @@ func (m *Model) reconcileFocus() tea.Cmd {
 	return nil
 }
 
-// reconcilePointerShape shows a hand over a clickable accordion row or link via OSC 22
+// pressableAt is a prompt that knows which of its cells press.
+type pressableAt interface {
+	PressableAt(p image.Point) bool
+}
+
+// reconcilePointerShape shows a hand over a clickable accordion row, link, or
+// prompt control via OSC 22
 // (kitty implements it fully; xterm and foot carry an older, simpler version;
 // other terminals ignore it). It must go through tea.Raw rather than
 // View.Content: Bubble Tea's renderer parses Content into a cell buffer that
@@ -157,6 +164,9 @@ func (m *Model) reconcilePointerShape() tea.Cmd {
 	hand := false
 	if m.mode == ModeChat && !m.widgets.closed && !m.frame.tooSmall && m.focus() != focusExitCard {
 		hand = m.list.Hovered() || m.follow.hover || m.editor.QueueHovered() || (m.focus() == focusEditor && m.editor.ChipHovered())
+		if p, ok := m.prompt().(pressableAt); ok && m.promptPointer != nil && p.PressableAt(*m.promptPointer) {
+			hand = true
+		}
 		if !hand && !m.frame.replaced && !m.editor.MenuOpen() {
 			if hit, ok := m.list.HoveredLink(); ok && m.clickableLink(hit) {
 				hand = true
@@ -320,6 +330,10 @@ func (m *Model) dispatch(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case entitySearchResultMsg:
 		m.applyEntitySearchResult(msg)
+		return m, nil
+
+	case entityCardMsg:
+		m.entityCard.apply(msg)
 		return m, nil
 
 	case fileSearchSnapshotMsg:
@@ -545,9 +559,18 @@ type pendingLinkClick struct {
 }
 
 // clickableLink reports whether a transcript link reacts to clicks: a live
-// widget action or a Datadog page.
+// widget action, an entity with a card, or a Datadog page.
 func (m *Model) clickableLink(hit chat.LinkHit) bool {
-	return hit.Action != chat.WidgetNone || datadogLink(hit.URL, m.engine.WebOrigin())
+	return hit.Action != chat.WidgetNone || hit.Ref.HasCard() || datadogLink(m.linkPage(hit), m.engine.WebOrigin())
+}
+
+// linkPage returns the page a click on hit opens: an entity tag's page,
+// which its hyperlink leaves out, or the link's own.
+func (m *Model) linkPage(hit chat.LinkHit) string {
+	if hit.Ref != (cards.Ref{}) {
+		return m.links().Resolve(hit.Ref.Page())
+	}
+	return hit.URL
 }
 
 // datadogLink accepts destinations opened by Bits on a plain click: https pages
@@ -604,6 +627,9 @@ func (m *Model) finishLinkClick(msg tea.MouseReleaseMsg) tea.Cmd {
 	if !ok || hit != p.hit || !m.clickableLink(hit) {
 		return cmd
 	}
+	if hit.Ref.HasCard() {
+		return tea.Batch(cmd, m.openEntityCard(hit))
+	}
 	if hit.Action != chat.WidgetNone {
 		action, page := m.widgets.click(hit)
 		if page != "" {
@@ -612,7 +638,7 @@ func (m *Model) finishLinkClick(msg tea.MouseReleaseMsg) tea.Cmd {
 		}
 		return tea.Batch(cmd, action)
 	}
-	return tea.Batch(cmd, m.openBrowser(hit.URL, "Opened link in your browser"))
+	return tea.Batch(cmd, m.openBrowser(m.linkPage(hit), "Opened link in your browser"))
 }
 
 func (m *Model) armSelectionScroll() tea.Cmd {
@@ -670,6 +696,10 @@ func (m *Model) handleMouse(msg tea.MouseMsg) tea.Cmd {
 			m.editor.SetPointer(at.X, at.Y)
 		} else {
 			m.editor.SetPointer(-1, -1)
+		}
+		m.promptPointer = nil
+		if over == regionPrompt {
+			m.promptPointer = &at
 		}
 		if over == regionQueue {
 			m.editor.SetQueuePointer(at.X, at.Y)
@@ -858,9 +888,14 @@ func (m *Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.list.PageDown()
 			return m, nil
 		case "ctrl+x":
-			// A command prompt shows over an ask, so ctrl+x dismisses it first.
+			// A command prompt or an entity card shows over an ask, so ctrl+x
+			// dismisses it first: neither has tools to stop.
 			if m.commandPrompt != nil {
-				m.commandPrompt = nil // a command prompt has no tools to stop
+				m.commandPrompt = nil
+				return m, nil
+			}
+			if m.entityCard.open() {
+				m.closeEntityCard()
 				return m, nil
 			}
 			if m.shown != nil {
@@ -1137,7 +1172,12 @@ func (m *Model) relayout() {
 	m.reshow()
 	m.syncQueue()
 	m.editor.SetPlaceholder(m.promptPlaceholder())
-	previousQueue := m.frame.queue
+	m.entityCard.sendable = m.sendsNow()
+	// Whether the clicked tag shows, asked of the viewport as last drawn:
+	// one the user scrolled away from stays away when the card grows.
+	c := &m.entityCard
+	revealTag := c.open() && m.list.Shows(c.anchor.BlockID, c.anchor.Row)
+	previousQueue, previousPrompt := m.frame.queue, m.frame.prompt.Dy()
 	m.frame = m.layout()
 	if m.frame.queue != previousQueue {
 		m.editor.SetQueuePointer(-1, -1)
@@ -1145,6 +1185,10 @@ func (m *Model) relayout() {
 	}
 	m.editor.SetMenuHeight(m.frame.inputTop())
 	m.list.SetHeight(m.frame.transcript.Dy())
+	// Keep the clicked tag in view as the card grows over it.
+	if revealTag && m.frame.prompt.Dy() > previousPrompt {
+		m.list.Reveal(c.anchor.BlockID, c.anchor.Row)
+	}
 	m.list.SetHeader(m.headerView())
 	// Floating surfaces depend on the menu and transcript heights just set.
 	m.frame.followLabel, m.frame.follow = m.followTarget()

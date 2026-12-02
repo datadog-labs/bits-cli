@@ -22,7 +22,7 @@ const (
 	exitCardCompactKeepHint = "enter/esc keep working"
 )
 
-// exitChoice indexes the card's buttons.
+// exitChoice keys the card's buttons.
 type exitChoice int
 
 const (
@@ -35,7 +35,7 @@ const (
 // shows its compact form.
 type exitCard struct {
 	open    bool
-	buttons components.ButtonRow
+	buttons components.ButtonRow[exitChoice]
 	dismiss image.Rectangle
 }
 
@@ -95,7 +95,7 @@ func (m *Model) updateExitCard(msg tea.Msg) tea.Cmd {
 
 // pressExitButton quits or keeps working, as the selected button says.
 func (m *Model) pressExitButton() tea.Cmd {
-	if exitChoice(m.exitCard.buttons.Selected) == exitQuit {
+	if m.exitCard.buttons.Selected == exitQuit {
 		_, cmd := m.quit()
 		return cmd
 	}
@@ -123,7 +123,7 @@ func exitButton(sty styles.ExitCard, label string, highlighted bool) string {
 // layoutExitCard centers the card and records where its controls landed.
 func (m *Model) layoutExitCard() (string, image.Rectangle) {
 	sty := m.styles.ExitCard
-	selected := exitChoice(m.exitCard.buttons.Selected)
+	selected := m.exitCard.buttons.Selected
 	buttons, rects := components.JoinButtons([]string{
 		exitQuit:        exitButton(sty, exitQuitLabel, selected == exitQuit),
 		exitKeepWorking: exitButton(sty, exitKeepLabel, selected == exitKeepWorking),
@@ -147,7 +147,7 @@ func (m *Model) layoutExitCard() (string, image.Rectangle) {
 	panel := components.NewPanel(sty.Panel)
 	layout := panel.Layout(m.width, m.height, content)
 	// The compact form shows a key hint instead: its buttons take keys only.
-	placed := []components.PlacedButton{{Index: int(exitQuit)}, {Index: int(exitKeepWorking)}}
+	placed := []components.PlacedButton[exitChoice]{{Key: exitQuit}, {Key: exitKeepWorking}}
 	m.exitCard.dismiss = image.Rectangle{}
 	if panel.Fits(m.width, m.height, content) {
 		// The buttons are the body's last row.

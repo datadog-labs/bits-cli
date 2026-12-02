@@ -125,6 +125,46 @@ func fitPrefix(prefix string, width int) string {
 	return ansi.Truncate(prefix, width-1, "")
 }
 
+// Fit joins head and tail with sep in width cells. tail stays whole and head
+// is cut by cut to make room; when head is empty, or tail leaves it no room,
+// tail shows alone, cut from the right.
+func Fit(width int, head, sep, tail string, cut func(s string, width int) string) string {
+	switch {
+	case tail == "" && ansi.StringWidth(head) <= width:
+		return head
+	case tail == "":
+		return cut(head, width)
+	case head == "":
+		return CutRight(tail, width)
+	}
+	if joined := head + sep + tail; ansi.StringWidth(joined) <= width {
+		return joined
+	}
+	room := width - ansi.StringWidth(sep+tail)
+	if room < 1 {
+		return CutRight(tail, width)
+	}
+	return cut(head, room) + sep + tail
+}
+
+// CutRight cuts s to width cells, ending it with "…" when cut.
+func CutRight(s string, width int) string { return ansi.Truncate(s, max(0, width), "…") }
+
+// CutLeft cuts s to width cells from the left, starting it with "…" when
+// cut, so a path keeps its last elements.
+func CutLeft(s string, width int) string {
+	w := ansi.StringWidth(s)
+	switch {
+	case width <= 0:
+		return ""
+	case w <= width:
+		return s
+	case width == 1:
+		return "…"
+	}
+	return ansi.TruncateLeft(s, w-width+1, "…")
+}
+
 // Render renders segs on one row, each with its style, without wrapping.
 func Render(segs ...Segment) string {
 	var b strings.Builder

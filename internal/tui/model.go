@@ -5,6 +5,7 @@ package tui
 import (
 	"context"
 	"errors"
+	"image"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
@@ -138,6 +139,8 @@ type Model struct {
 	commandPrompt *commandPrompt
 	// followUps shows below asks while the chat waits for a message.
 	followUps followUps
+	// entityCard shows the entity tag the user clicked, over asks.
+	entityCard entityCard
 
 	upgrade upgradePrompt
 
@@ -204,6 +207,9 @@ type Model struct {
 	// pointerIsHand is the OS pointer shape last written to the terminal, so
 	// reconcilePointerShape only emits an OSC 22 sequence on a real change.
 	pointerIsHand bool
+	// promptPointer is where the pointer rests on the shown prompt, nil while
+	// it is elsewhere.
+	promptPointer *image.Point
 	terminal      terminalStatus
 
 	// chatMouseMode is the chat surface's mouse tracking, resolved once from
@@ -388,6 +394,7 @@ func (m *Model) applyStyles(theme styles.Theme) {
 		m.commandPrompt.form.SetStyles(theme)
 	}
 	m.followUps.SetStyles(theme)
+	m.entityCard.SetStyles(theme)
 	if m.picker != nil {
 		m.picker.SetStyles(theme)
 	}

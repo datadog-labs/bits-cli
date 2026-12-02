@@ -20,12 +20,15 @@ const minimumPromptRows = 15
 
 // prompt returns the shown prompt, or nil. A command prompt shows over an
 // ask, which waits beneath it: the user just asked for the command, and only
-// commands allowed during a turn, such as /permissions, can meet an ask.
-// Follow-up suggestions show only when neither does.
+// commands allowed during a turn, such as /permissions, can meet an ask. The
+// entity card shows over an ask for the same reason. Follow-up suggestions
+// show only when none of these does.
 func (m *Model) prompt() components.Prompt {
 	switch {
 	case m.commandPrompt != nil:
 		return m.commandPrompt.form
+	case m.entityCard.open():
+		return &m.entityCard
 	case m.shown != nil:
 		return m.shown.prompt()
 	}

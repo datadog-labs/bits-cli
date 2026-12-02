@@ -92,7 +92,7 @@ func (r *blockRenderer) renderText(it agent.Block, width int, sty Styles) string
 	if it.Error {
 		return renderNotice(Notice{Level: NoticeError, Text: text}, width, sty)
 	}
-	return r.markdown.Render(text, width, sty.Markdown)
+	return r.markdown.Render(text, width, sty.Markdown, sty.EntityTag)
 }
 
 // renderUser renders the user prompt with a hanging indent, below read-only
@@ -204,7 +204,7 @@ func (r *blockRenderer) renderMemory(memory assistant.RetrievedMemory, c renderC
 	if c.disclosure == compactView || !hasMemoryText(memory) {
 		return header
 	}
-	rows := strings.Split(r.nested.Render(memory.Preview, max(1, c.width-4), c.sty.MarkdownNested), "\n")
+	rows := strings.Split(r.nested.Render(memory.Preview, max(1, c.width-4), c.sty.MarkdownNested, c.sty.EntityTag), "\n")
 	return header + "\n" + renderRows(rows, c.width, lipgloss.NewStyle(), c.sty)
 }
 
@@ -219,7 +219,7 @@ func (r *blockRenderer) renderProgress(it agent.Block, width int, sty Styles) st
 		return fallback(it, width, sty)
 	}
 	bar := sty.Meta.Render("│ ")
-	lines := strings.Split(r.markdown.Render(it.Progress.Content, max(1, width-2), sty.Markdown), "\n")
+	lines := strings.Split(r.markdown.Render(it.Progress.Content, max(1, width-2), sty.Markdown, sty.EntityTag), "\n")
 	for i, line := range lines {
 		lines[i] = bar + line
 	}

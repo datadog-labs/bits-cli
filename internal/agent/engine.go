@@ -48,6 +48,13 @@ type entitySearchBackend interface {
 	SearchEntities(context.Context, assistant.SearchEntitiesInput) (assistant.SearchEntitiesResponse, error)
 }
 
+type entityLookupBackend interface {
+	LookupService(ctx context.Context, name string) (assistant.Service, error)
+	LookupServiceHealth(ctx context.Context, name string) (assistant.ServiceHealth, error)
+	CountMonitors(ctx context.Context, tag string) ([]assistant.MonitorCount, error)
+	LookupTeam(ctx context.Context, handle string) (assistant.Team, error)
+}
+
 // HistoryBackend adds conversation history loading
 type HistoryBackend interface {
 	ConversationHistory(ctx context.Context, in assistant.ConversationHistoryInput) (*assistant.ConversationHistoryResponse, error)
@@ -600,6 +607,48 @@ func (e *Engine) SearchEntities(ctx context.Context, in assistant.SearchEntities
 		return assistant.SearchEntitiesResponse{}, errors.New("entity search is unavailable")
 	}
 	return backend.SearchEntities(ctx, in)
+}
+
+var errEntityLookupUnavailable = errors.New("entity details are unavailable")
+
+// LookupService fetches a service the assistant tagged, when the backend
+// reads the Datadog catalog. Like search, it does not claim the operation
+// gate.
+func (e *Engine) LookupService(ctx context.Context, name string) (assistant.Service, error) {
+	backend, ok := e.backend.(entityLookupBackend)
+	if !ok {
+		return assistant.Service{}, errEntityLookupUnavailable
+	}
+	return backend.LookupService(ctx, name)
+}
+
+// LookupServiceHealth fetches the health and traffic of a service the
+// assistant tagged, as LookupService does.
+func (e *Engine) LookupServiceHealth(ctx context.Context, name string) (assistant.ServiceHealth, error) {
+	backend, ok := e.backend.(entityLookupBackend)
+	if !ok {
+		return assistant.ServiceHealth{}, errEntityLookupUnavailable
+	}
+	return backend.LookupServiceHealth(ctx, name)
+}
+
+// CountMonitors counts the monitors tagged tag by state, as LookupService
+// does.
+func (e *Engine) CountMonitors(ctx context.Context, tag string) ([]assistant.MonitorCount, error) {
+	backend, ok := e.backend.(entityLookupBackend)
+	if !ok {
+		return nil, errEntityLookupUnavailable
+	}
+	return backend.CountMonitors(ctx, tag)
+}
+
+// LookupTeam fetches a team the assistant tagged, as LookupService does.
+func (e *Engine) LookupTeam(ctx context.Context, handle string) (assistant.Team, error) {
+	backend, ok := e.backend.(entityLookupBackend)
+	if !ok {
+		return assistant.Team{}, errEntityLookupUnavailable
+	}
+	return backend.LookupTeam(ctx, handle)
 }
 
 type TurnInput struct {

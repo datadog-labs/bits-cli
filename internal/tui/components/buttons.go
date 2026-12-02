@@ -25,12 +25,11 @@ func JoinButtons(labels []string) (string, []image.Rectangle) {
 	return strings.Join(labels, buttonGap), rects
 }
 
-// PlacedButton is a button its owner drew: its index among the owner's
-// buttons and the cells it covers, empty when the form shown has no button
-// to click.
-type PlacedButton struct {
-	Index int
-	At    image.Rectangle
+// PlacedButton is a button its owner drew: the owner's key for it and the
+// cells it covers, empty when the form shown has no button to click.
+type PlacedButton[K comparable] struct {
+	Key K
+	At  image.Rectangle
 }
 
 // ButtonRow is the selection of a row of buttons its owner draws. Selected
@@ -40,21 +39,32 @@ type PlacedButton struct {
 // A click selects the button under it; a click on the selected button of a
 // focused row presses it, as enter does. A row that is not focused leaves
 // left, right, and enter to the surface that holds the keyboard.
-type ButtonRow struct {
-	Selected int // the owner's index of the selected button
+type ButtonRow[K comparable] struct {
+	Selected K // the owner's key of the selected button
 
-	focused bool           // whether the row held the keyboard as last placed
-	placed  []PlacedButton // in order
+	focused bool              // whether the row held the keyboard as last placed
+	placed  []PlacedButton[K] // in order
 }
 
-// Place records the buttons as the owner drew them.
-func (r *ButtonRow) Place(buttons []PlacedButton, focused bool) {
+// Place records the buttons as the owner drew them. When the selected button
+// is not among them, the first one takes the selection.
+func (r *ButtonRow[K]) Place(buttons []PlacedButton[K], focused bool) {
 	r.placed, r.focused = buttons, focused
+	if len(buttons) > 0 && !slices.ContainsFunc(buttons, r.isSelected) {
+		r.Selected = buttons[0].Key
+	}
+}
+
+func (r *ButtonRow[K]) isSelected(b PlacedButton[K]) bool { return b.Key == r.Selected }
+
+// Covers reports whether p falls on a placed button.
+func (r *ButtonRow[K]) Covers(p image.Point) bool {
+	return slices.ContainsFunc(r.placed, func(b PlacedButton[K]) bool { return p.In(b.At) })
 }
 
 // Update applies a key or a click and reports whether it pressed the
 // selected button and whether the row used it.
-func (r *ButtonRow) Update(msg tea.Msg) (pressed, used bool) {
+func (r *ButtonRow[K]) Update(msg tea.Msg) (pressed, used bool) {
 	switch msg := msg.(type) {
 	case tea.KeyPressMsg:
 		switch msg.String() {
@@ -73,7 +83,9 @@ func (r *ButtonRow) Update(msg tea.Msg) (pressed, used bool) {
 		case "tab":
 			r.cycle(1)
 		case "enter":
-			return r.focused, r.focused
+			// With nothing placed the user sees no button to press.
+			press := r.focused && len(r.placed) > 0
+			return press, press
 		default:
 			return false, false
 		}
@@ -84,8 +96,8 @@ func (r *ButtonRow) Update(msg tea.Msg) (pressed, used bool) {
 		}
 		for _, b := range r.placed {
 			if image.Pt(msg.X, msg.Y).In(b.At) {
-				pressed = r.focused && b.Index == r.Selected
-				r.Selected = b.Index
+				pressed = r.focused && b.Key == r.Selected
+				r.Selected = b.Key
 				return pressed, true
 			}
 		}
@@ -96,11 +108,11 @@ func (r *ButtonRow) Update(msg tea.Msg) (pressed, used bool) {
 // cycle moves the selection by delta among the placed buttons. A row that is
 // not focused gets the keyboard on the first button going forward, the last
 // going back.
-func (r *ButtonRow) cycle(delta int) {
+func (r *ButtonRow[K]) cycle(delta int) {
 	if len(r.placed) == 0 {
 		return
 	}
-	pos := slices.IndexFunc(r.placed, func(b PlacedButton) bool { return b.Index == r.Selected })
+	pos := slices.IndexFunc(r.placed, r.isSelected)
 	switch {
 	case !r.focused && delta > 0:
 		pos = 0
@@ -109,5 +121,5 @@ func (r *ButtonRow) cycle(delta int) {
 	default:
 		pos = (max(0, pos) + delta + len(r.placed)) % len(r.placed)
 	}
-	r.Selected = r.placed[pos].Index
+	r.Selected = r.placed[pos].Key
 }

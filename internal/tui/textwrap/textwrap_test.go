@@ -404,3 +404,30 @@ func isPrintable(s string) bool {
 	}
 	return true
 }
+
+func TestFit(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		width           int
+		head, sep, tail string
+		cut             func(string, int) string
+		want            string
+	}{
+		{"both fit", 20, "/tmp/work", " · ", "12K", CutLeft, "/tmp/work · 12K"},
+		{"head cut from the left", 12, "/tmp/work", " · ", "12K", CutLeft, "…/work · 12K"},
+		{"head cut from the right", 12, "checkout-api", "  ", "● ok", CutRight, "check…  ● ok"},
+		{"no room for head", 6, "checkout-api", "  ", "● ok", CutRight, "● ok"},
+		{"tail cut alone", 3, "checkout-api", "  ", "● ok", CutRight, "● …"},
+		{"no tail, head fits", 12, "checkout-api", "  ", "", CutRight, "checkout-api"},
+		{"no tail, head cut", 6, "checkout-api", "  ", "", CutRight, "check…"},
+		{"no head", 10, "", " · ", "12K used", CutLeft, "12K used"},
+		{"one cell from the left", 1, "/tmp", "", "", CutLeft, "…"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := Fit(tc.width, tc.head, tc.sep, tc.tail, tc.cut)
+			if got != tc.want || ansi.StringWidth(got) > tc.width {
+				t.Fatalf("Fit(%d, %q, %q, %q) = %q, want %q", tc.width, tc.head, tc.sep, tc.tail, got, tc.want)
+			}
+		})
+	}
+}

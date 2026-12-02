@@ -159,6 +159,68 @@ func (*Fake) BackendStatus() assistant.BackendStatus {
 	}
 }
 
+// LookupService knows the services the demo catalog suggests, so entity
+// markers in scripted answers open a full card offline.
+func (*Fake) LookupService(ctx context.Context, name string) (assistant.Service, error) {
+	if err := ctx.Err(); err != nil {
+		return assistant.Service{}, err
+	}
+	if name != "checkout-api" {
+		return assistant.Service{}, fmt.Errorf("look up service %q: %w", name, assistant.ErrNotFound)
+	}
+	return assistant.Service{
+		Name: "checkout-api", DisplayName: "Checkout API", Description: "Takes orders and charges cards.",
+		Owner: "checkout", Lifecycle: "production", Tier: "1", Type: "web", Languages: []string{"go"},
+		Links:    []assistant.Link{{Name: "Runbook", Type: "runbook", URL: "https://example.com/runbooks/checkout"}},
+		Contacts: []assistant.Contact{{Name: "On-call", Type: "slack", Contact: "#checkout-oncall"}},
+	}, nil
+}
+
+// LookupServiceHealth reports the demo service as alerting, so its card
+// shows every health row offline.
+func (*Fake) LookupServiceHealth(ctx context.Context, name string) (assistant.ServiceHealth, error) {
+	if err := ctx.Err(); err != nil {
+		return assistant.ServiceHealth{}, err
+	}
+	if name != "checkout-api" {
+		return assistant.ServiceHealth{}, fmt.Errorf("look up health of service %q: %w", name, assistant.ErrNotFound)
+	}
+	return assistant.ServiceHealth{
+		Status: "critical",
+		Signals: []assistant.HealthSignal{
+			{Status: "critical", Type: "paging_monitor_alert", Count: 2},
+			{Status: "warning", Type: "paging_monitor_warning", Count: 1},
+			{Status: "warning", Type: "open_issue", Count: 3},
+		},
+		Traffic: &assistant.ServiceTraffic{RequestsPerSecond: 42.5, ErrorPercent: 1.8, LatencyP95: 812 * time.Millisecond},
+	}, nil
+}
+
+// CountMonitors counts the monitors of the demo service and its team.
+func (*Fake) CountMonitors(ctx context.Context, tag string) ([]assistant.MonitorCount, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if tag != "service:checkout-api" && tag != "team:checkout" {
+		return nil, nil
+	}
+	return []assistant.MonitorCount{{Status: "Alert", Count: 2}, {Status: "Warn", Count: 1}, {Status: "OK", Count: 11}}, nil
+}
+
+// LookupTeam knows the team owning the demo service.
+func (*Fake) LookupTeam(ctx context.Context, handle string) (assistant.Team, error) {
+	if err := ctx.Err(); err != nil {
+		return assistant.Team{}, err
+	}
+	if handle != "checkout" {
+		return assistant.Team{}, fmt.Errorf("look up team %q: %w", handle, assistant.ErrNotFound)
+	}
+	return assistant.Team{
+		ID: "team-1", Name: "Checkout", Handle: "checkout", Summary: "Checkout, carts, and payments.", UserCount: 12,
+		Links: []assistant.Link{{Name: "Slack", URL: "https://example.com/slack/checkout"}},
+	}, nil
+}
+
 // SearchEntities keeps demo mode useful without credentials or network access.
 // The fixed mixed catalog exercises the same labels and attachment path as the
 // real suggestions endpoint.

@@ -32,6 +32,7 @@ func (m *Model) requestNewConversation() tea.Cmd {
 // background stop. It returns how many it stopped.
 func (m *Model) enterConversation() int {
 	m.conversationEpoch++
+	m.closeEntityCard()
 	return m.backgroundCommands.stopAll()
 }
 

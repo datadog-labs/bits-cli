@@ -1,0 +1,217 @@
+package cards
+
+import (
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/charmbracelet/x/ansi"
+
+	"github.com/datadog-labs/bits-cli/internal/assistant"
+	"github.com/datadog-labs/bits-cli/internal/tui/styles"
+)
+
+var sty = styles.Default(true).Card
+
+// checkout fills every role, one row each at width 60 but signals and
+// prompts (two): 9 rows tight, 13 with a blank row between its 5 blocks.
+// Blank rows go after links, prose, and the second prompt.
+var checkout = Card{
+	Ref:     Ref{Kind: Service, Key: "checkout-api"},
+	Status:  &Status{Text: "critical", Tone: Alert},
+	Signals: []Span{{Text: "2 alerting service health monitors", Tone: Alert}, {Text: "3 new issues", Tone: Warn}},
+	Metrics: []Metric{{"42.5", "req/s"}, {"1.8%", "errors"}, {"812ms", "p95"}},
+	Context: []Span{{Ref: Ref{Kind: Team, Key: "checkout"}}, {Text: "web", Tone: Muted}, {Text: "tier 1", Tone: Muted}},
+	About:   "Checkout, carts, and payments.",
+	Links:   []assistant.Link{{Name: "Runbook", URL: "https://wiki.example/run"}, {Name: "Repo", URL: "git@example:shop"}},
+	Prompts: []string{"Why is checkout-api critical?", "What changed in checkout-api?"},
+}
+
+var buttons = []string{"Copy tag", "Open in browser"}
+
+// roleText names one row of each role of checkout.
+var roleText = map[Role]string{
+	Signals: "! 2 alerting service health monitors",
+	Metrics: "42.5 req/s   1.8% errors   812ms p95",
+	Context: "team:checkout › · web · tier 1",
+	About:   "Checkout, carts, and payments.",
+	Links:   "Runbook ↗ · Repo ↗",
+	Prompts: "› Why is checkout-api critical?",
+	Buttons: " Copy tag ",
+}
+
+func TestRenderFitsByRole(t *testing.T) {
+	for _, tc := range []struct {
+		height int
+		rows   int    // rows drawn
+		gone   []Role // roles with no row left
+		air    bool
+		extra  string // a row that must be present
+		absent string // a row that must be gone
+	}{
+		{height: 13, rows: 13, air: true, extra: "› What changed"},
+		{height: 12, rows: 11, air: true, gone: []Role{Links}},
+		{height: 10, rows: 10, air: true, gone: []Role{Links, About}},
+		{height: 9, rows: 9, air: true, gone: []Role{Links, About}, absent: "› What changed"},
+		{height: 8, rows: 6, gone: []Role{Links, About}, extra: "! 3 new issues"},
+		{height: 5, rows: 5, gone: []Role{Links, About, Context}},
+		{height: 4, rows: 4, gone: []Role{Links, About, Context, Metrics}},
+		{height: 3, rows: 3, gone: []Role{Links, About, Context, Metrics, Prompts}, extra: "! 3 new issues"},
+		{height: 2, rows: 2, gone: []Role{Links, About, Context, Metrics, Prompts}, absent: "! 3 new issues"},
+		{height: 1, rows: 2, gone: []Role{Links, About, Context, Metrics, Prompts}, absent: "! 3 new issues"},
+	} {
+		out, _ := Render(checkout, Options{Width: 60, Height: tc.height, Buttons: buttons}, sty)
+		lines := strings.Split(ansi.Strip(out), "\n")
+		if len(lines) != tc.rows {
+			t.Errorf("height %d: %d rows, want %d:\n%s", tc.height, len(lines), tc.rows, ansi.Strip(out))
+			continue
+		}
+		if slices.Contains(lines, "") != tc.air {
+			t.Errorf("height %d: blank rows %v, want %v:\n%s", tc.height, !tc.air, tc.air, ansi.Strip(out))
+		}
+		for role := range roles {
+			present := slices.ContainsFunc(lines, func(l string) bool { return strings.HasPrefix(l, roleText[role]) })
+			if present == slices.Contains(tc.gone, role) {
+				t.Errorf("height %d: role %d present %v:\n%s", tc.height, role, present, ansi.Strip(out))
+			}
+		}
+		if tc.extra != "" && !strings.Contains(ansi.Strip(out), tc.extra) {
+			t.Errorf("height %d: no %q:\n%s", tc.height, tc.extra, ansi.Strip(out))
+		}
+		if tc.absent != "" && strings.Contains(ansi.Strip(out), tc.absent) {
+			t.Errorf("height %d: has %q:\n%s", tc.height, tc.absent, ansi.Strip(out))
+		}
+	}
+}
+
+// At a narrow width the context wraps, prompts and long prose cut, and no
+// row is wider than the body.
+func TestRenderNarrow(t *testing.T) {
+	c := checkout
+	c.About = strings.Repeat("Checkout, carts, and payments. ", 4)
+	c.Links = append(c.Links, assistant.Link{Name: "Dashboard", URL: "https://x/d"}, assistant.Link{Name: "Docs", URL: "https://x/docs"})
+	out, _ := Render(c, Options{Width: 24, Height: 40, Buttons: buttons[:1]}, sty)
+	plain := ansi.Strip(out)
+	for _, row := range strings.Split(plain, "\n") {
+		if ansi.StringWidth(row) > 24 {
+			t.Errorf("row %q is wider than 24", row)
+		}
+	}
+	for _, want := range []string{"team:checkout › · web\ntier 1\n", "› Why is checkout-api c…\n", "! 2 alerting service he…\n"} {
+		if !strings.Contains(plain, want) {
+			t.Errorf("no %q in:\n%s", want, plain)
+		}
+	}
+	if n := strings.Count(plain, "↗"); n != 2 || !strings.Contains(plain, "Runbook ↗ · Repo ↗\n") {
+		t.Errorf("links take more than a row (%d shown):\n%s", n, plain)
+	}
+	if !strings.Contains(plain, "\nCheckout, carts, and\npayments. Checkout,…\n\n") {
+		t.Errorf("about is not cut to 2 rows:\n%s", plain)
+	}
+}
+
+// Each placed control covers its own label where it is drawn, in reading
+// order, and only https links press.
+func TestRenderPlacesControls(t *testing.T) {
+	c := checkout
+	// Wide runes take two cells: controls after them must still line up.
+	c.Context = append([]Span{{Text: "決済", Tone: Muted}}, c.Context...)
+	for _, width := range []int{60, 30} {
+		out, placed := Render(c, Options{Width: width, Height: 40, Buttons: buttons}, sty)
+		lines := strings.Split(ansi.Strip(out), "\n")
+		labels := map[Control]string{
+			{Context, 1}: "team:checkout ›",
+			{Links, 0}:   "Runbook ↗",
+			{Prompts, 0}: "› Why is",
+			{Prompts, 1}: "› What changed",
+			{Buttons, 0}: "Copy tag",
+			{Buttons, 1}: "Open in browser",
+		}
+		var order []Control
+		for _, p := range placed {
+			order = append(order, p.Key)
+			got := strings.TrimSpace(ansi.Cut(lines[p.At.Min.Y], p.At.Min.X, p.At.Max.X))
+			if want := labels[p.Key]; !strings.HasPrefix(got, want) && !strings.HasPrefix(want, strings.TrimSuffix(got, "…")) {
+				t.Errorf("width %d: %v covers %q, want %q", width, p.Key, got, want)
+			}
+		}
+		want := []Control{{Context, 1}, {Links, 0}, {Prompts, 0}, {Prompts, 1}, {Buttons, 0}, {Buttons, 1}}
+		if !slices.Equal(order, want) {
+			t.Errorf("width %d: placed %v, want %v", width, order, want)
+		}
+	}
+}
+
+// Selecting a control restyles its row and no other.
+func TestRenderSelected(t *testing.T) {
+	o := Options{Width: 60, Height: 40, Buttons: buttons}
+	plain, _ := Render(checkout, o, sty)
+	for _, ctl := range []Control{{Context, 0}, {Links, 0}, {Prompts, 1}, {Buttons, 1}} {
+		o.Selected = &ctl
+		selected, _ := Render(checkout, o, sty)
+		if ansi.Strip(selected) != ansi.Strip(plain) {
+			t.Errorf("%v: selection changed the text:\n%s", ctl, ansi.Strip(selected))
+		}
+		a, b := strings.Split(plain, "\n"), strings.Split(selected, "\n")
+		var changed []string
+		for y := range a {
+			if a[y] != b[y] {
+				changed = append(changed, ansi.Strip(b[y]))
+			}
+		}
+		if len(changed) != 1 || !strings.Contains(changed[0], map[Role]string{Context: "team:", Links: "Runbook", Prompts: "What changed", Buttons: "Open in"}[ctl.Role]) {
+			t.Errorf("%v: changed rows %q", ctl, changed)
+		}
+	}
+}
+
+// Server text cannot reach the terminal as control sequences.
+func TestRenderEscapesServerText(t *testing.T) {
+	evil := "\x1b[31mred\x1b]8;;https://evil\a"
+	c := Card{
+		Ref:     Ref{Kind: Service, Key: "a" + evil},
+		Name:    evil,
+		Status:  &Status{Text: evil, Tone: Warn},
+		Signals: []Span{{Text: evil}},
+		Metrics: []Metric{{evil, evil}},
+		Context: []Span{{Text: evil}, {Text: evil, Ref: Ref{Kind: Team, Key: evil}}},
+		About:   evil,
+		Links:   []assistant.Link{{Name: evil, URL: "https://x"}},
+		Prompts: []string{evil},
+	}
+	out, _ := Render(c, Options{Width: 200, Height: 40}, sty)
+	for _, s := range []string{out, Title(c, 200, sty)} {
+		if strings.Contains(s, "\x1b[31m") || strings.Contains(s, "evil") && strings.Contains(s, "\x1b]8") {
+			t.Errorf("server escapes reached the output: %q", s)
+		}
+	}
+}
+
+// A narrow title gives up the tag after a name, then the identity's tail;
+// the status stays whole.
+func TestTitle(t *testing.T) {
+	named := checkout
+	named.Name = "Checkout API"
+	team := Card{Ref: Ref{Kind: Team, Key: "payments"}, Name: "Payments"}
+	for _, tc := range []struct {
+		card  Card
+		width int
+		want  string
+	}{
+		{checkout, 60, "service:checkout-api  ● critical"},
+		{checkout, 25, "service:chec…  ● critical"},
+		{named, 60, "Checkout API service:checkout-api  ● critical"},
+		{named, 30, "Checkout API  ● critical"},
+		{named, 20, "Checkou…  ● critical"},
+		{named, 12, "● critical"},
+		{named, 6, "● cri…"},
+		{team, 30, "Payments team:payments"},
+		{team, 12, "Payments"},
+		{team, 6, "Payme…"},
+		{Pending(Ref{Kind: Team, Key: "payments"}), 60, "team:payments  looking up…"},
+	} {
+		if got := ansi.Strip(Title(tc.card, tc.width, sty)); got != tc.want || ansi.StringWidth(got) > tc.width {
+			t.Errorf("Title(%q, %d) = %q, want %q", tc.card.Name, tc.width, got, tc.want)
+		}
+	}
+}

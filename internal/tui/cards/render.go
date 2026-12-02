@@ -1,0 +1,363 @@
+package cards
+
+import (
+	"cmp"
+	"image"
+	"strings"
+
+	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/ansi"
+
+	"github.com/datadog-labs/bits-cli/internal/assistant"
+	"github.com/datadog-labs/bits-cli/internal/tui/components"
+	"github.com/datadog-labs/bits-cli/internal/tui/escape"
+	"github.com/datadog-labs/bits-cli/internal/tui/styles"
+	"github.com/datadog-labs/bits-cli/internal/tui/textwrap"
+)
+
+// tones is indexed by Tone. A status in a state shows a dot, so it reads
+// without color.
+var tones = [...]struct {
+	style func(styles.Card) lipgloss.Style
+	dot   string
+}{
+	Plain: {style: func(s styles.Card) lipgloss.Style { return s.Plain }},
+	Muted: {style: func(s styles.Card) lipgloss.Style { return s.Muted }},
+	OK:    {style: func(s styles.Card) lipgloss.Style { return s.OK }, dot: "● "},
+	Warn:  {style: func(s styles.Card) lipgloss.Style { return s.Warn }, dot: "● "},
+	Alert: {style: func(s styles.Card) lipgloss.Style { return s.Alert }, dot: "● "},
+}
+
+// Title draws the card's identity once, then its status, in width cells:
+// "service:checkout-api  ● critical", "Payments team:payments". When that
+// does not fit, it drops the tag after a name, then cuts the identity: the
+// status is what a narrow title is read for.
+func Title(c Card, width int, sty styles.Card) string {
+	var status string
+	if st := c.Status; st != nil {
+		t := tones[st.Tone]
+		status = t.style(sty).Render(t.dot + escape.SingleLine(st.Text))
+	}
+	identity := sty.Key.Render(c.Ref.Kind.Key()+":") + sty.Value.Render(escape.SingleLine(c.Ref.Key))
+	cut := textwrap.CutRight
+	if c.Name != "" {
+		name := sty.Plain.Bold(true).Render(escape.SingleLine(c.Name))
+		identity = name + " " + sty.Muted.Render(tagText(c.Ref))
+		// The name says who it is; the tag after it goes first.
+		cut = func(_ string, width int) string { return textwrap.CutRight(name, width) }
+	}
+	return textwrap.Fit(width, identity, "  ", status, cut)
+}
+
+// Options sizes a card's body and says what the host draws in it.
+type Options struct {
+	Width, Height int
+	// Selected is the highlighted control, nil while the card lacks the
+	// keyboard.
+	Selected *Control
+	// Buttons are the host's action labels: the last row, never dropped nor
+	// cut, so the host gives the body at least their width.
+	Buttons []string
+}
+
+// blocks group the roles a blank row separates, in reading order.
+var blocks = [...][]Role{{Signals, Metrics}, {Context, About}, {Links}, {Prompts}, {Buttons}}
+
+// fitSteps say what a card gives up, in order, when it is taller than its
+// room: each keeps at most that many rows of its role, or drops the blank
+// rows between blocks. The blank rows go only once the card has given up
+// its extras, so a card that fits reads in blocks. Signals then shrink down
+// to one, and buttons stay.
+var fitSteps = [...]struct {
+	role Role
+	keep int
+	air  bool
+}{{role: Links}, {role: About}, {role: Prompts, keep: 1}, {air: true}, {role: Context, keep: 1}, {role: Context}, {role: Metrics}, {role: Prompts}}
+
+// linkRows is as many rows of links as a card shows: the web page lists
+// them all.
+const linkRows = 1
+
+// Render draws the body of c in o.Width cells and at most o.Height rows when
+// it can, and reports where its controls landed, relative to the body. It
+// follows fitSteps; a card
+// that still does not fit is returned at its minimum, taller than o.Height,
+// for the host to fall back from.
+func Render(c Card, o Options, sty styles.Card) (string, []components.PlacedButton[Control]) {
+	d := drawer{sty: sty, width: max(1, o.Width), selected: o.Selected}
+	rows := [roles][]line{
+		Signals: d.signals(c.Signals),
+		Metrics: d.metrics(c.Metrics),
+		Context: d.context(c.Context),
+		About:   d.about(c.About),
+		Links:   d.links(c.Links),
+		Prompts: d.prompts(c.Prompts),
+		Buttons: d.buttons(o.Buttons),
+	}
+	var keep [roles]int
+	for role := range rows {
+		keep[role] = len(rows[role])
+	}
+	air := true
+	fits := func() bool { return len(stack(rows, keep, air)) <= o.Height }
+	for _, step := range fitSteps {
+		if fits() {
+			break
+		}
+		if step.air {
+			air = false
+			continue
+		}
+		keep[step.role] = min(keep[step.role], step.keep)
+	}
+	for !fits() && keep[Signals] > 1 {
+		keep[Signals]--
+	}
+	lines := stack(rows, keep, air)
+	text := make([]string, len(lines))
+	var placed []components.PlacedButton[Control]
+	for y, l := range lines {
+		text[y] = l.text
+		for _, h := range l.hits {
+			placed = append(placed, components.PlacedButton[Control]{Key: h.ctl, At: image.Rect(h.from, y, h.to, y+1)})
+		}
+	}
+	return strings.Join(text, "\n"), placed
+}
+
+// stack lays the kept rows of each role out in blocks, with a blank row
+// between blocks when air is set.
+func stack(rows [roles][]line, keep [roles]int, air bool) []line {
+	var out []line
+	for _, block := range blocks {
+		var lines []line
+		for _, role := range block {
+			lines = append(lines, rows[role][:keep[role]]...)
+		}
+		if len(lines) > 0 && len(out) > 0 && air {
+			out = append(out, line{})
+		}
+		out = append(out, lines...)
+	}
+	return out
+}
+
+// line is one row of the body and the controls on it.
+type line struct {
+	text string
+	hits []hit
+}
+
+// hit is the cells [from, to) a control covers on its row.
+type hit struct {
+	ctl      Control
+	from, to int
+}
+
+// fit cuts l to width, and its controls with it.
+func (l line) fit(width int) line {
+	if ansi.StringWidth(l.text) <= width {
+		return l
+	}
+	out := line{text: ansi.Truncate(l.text, width, "…")}
+	for _, h := range l.hits {
+		if h.from < width {
+			h.to = min(h.to, width)
+			out.hits = append(out.hits, h)
+		}
+	}
+	return out
+}
+
+// drawer draws the roles of a card. Every server string is escaped here, so
+// builders never have to.
+type drawer struct {
+	sty      styles.Card
+	width    int
+	selected *Control
+}
+
+func (d drawer) isSelected(ctl Control) bool { return d.selected != nil && *d.selected == ctl }
+
+// pressable draws text in style, or as selected.
+func (d drawer) pressable(ctl Control, text string, style lipgloss.Style) string {
+	if d.isSelected(ctl) {
+		return d.sty.Selected.Render(text)
+	}
+	return style.Render(text)
+}
+
+func tagText(r Ref) string { return r.Kind.Key() + ":" + escape.SingleLine(r.Key) }
+
+// span draws s: its text, then its entity's tag.
+func (d drawer) span(s Span) string {
+	style := tones[s.Tone].style(d.sty)
+	text := style.Render(escape.SingleLine(s.Text))
+	if s.Ref == (Ref{}) {
+		return text
+	}
+	tag := d.sty.Key.Render(s.Ref.Kind.Key()+":") + d.sty.Value.Render(escape.SingleLine(s.Ref.Key))
+	if s.Text == "" {
+		return tag
+	}
+	return text + " " + tag
+}
+
+func spanText(s Span) string {
+	switch {
+	case s.Ref == (Ref{}):
+		return escape.SingleLine(s.Text)
+	case s.Text == "":
+		return tagText(s.Ref)
+	}
+	return escape.SingleLine(s.Text) + " " + tagText(s.Ref)
+}
+
+func (d drawer) signals(signals []Span) []line {
+	lines := make([]line, len(signals))
+	for i, s := range signals {
+		bang := tones[s.Tone].style(d.sty).Render("! ")
+		lines[i] = line{text: bang + d.span(s)}.fit(d.width)
+	}
+	return lines
+}
+
+func (d drawer) metrics(metrics []Metric) []line {
+	items := make([]item, len(metrics))
+	for i, m := range metrics {
+		items[i] = item{text: d.sty.Plain.Bold(true).Render(escape.SingleLine(m.Value)) + " " + d.sty.Muted.Render(escape.SingleLine(m.Unit))}
+	}
+	return d.flow(items, "   ")
+}
+
+// context draws the context as a flow; an entity in it opens its card.
+func (d drawer) context(context []Span) []line {
+	items := make([]item, len(context))
+	for i, s := range context {
+		if s.Ref == (Ref{}) {
+			items[i] = item{text: d.span(s)}
+			continue
+		}
+		ctl := Control{Context, i}
+		text := d.span(s) + d.sty.Muted.Render(" ›")
+		if d.isSelected(ctl) {
+			text = d.sty.Selected.Render(spanText(s) + " ›")
+		}
+		items[i] = item{text: text, ctl: &ctl}
+	}
+	return d.flow(items, " · ")
+}
+
+// aboutRows is as much prose as a card shows.
+const aboutRows = 2
+
+func (d drawer) about(about string) []line {
+	if about == "" {
+		return nil
+	}
+	rows := textwrap.WrapProse(d.width, escape.SingleLine(about), d.sty.Plain)
+	if len(rows) > aboutRows {
+		rows = rows[:aboutRows]
+		rows[aboutRows-1] = ansi.Truncate(rows[aboutRows-1], d.width-1, "") + d.sty.Plain.Render("…")
+	}
+	lines := make([]line, len(rows))
+	for i, r := range rows {
+		lines[i] = line{text: r}
+	}
+	return lines
+}
+
+// links draws links as a flow. Only https links press: others name what the
+// catalog holds but are no page to open.
+func (d drawer) links(links []assistant.Link) []line {
+	items := make([]item, len(links))
+	for i, l := range links {
+		name := escape.SingleLine(cmp.Or(l.Name, l.URL)) + " ↗"
+		if !strings.HasPrefix(l.URL, "https://") {
+			items[i] = item{text: d.sty.Muted.Render(name)}
+			continue
+		}
+		ctl := Control{Links, i}
+		items[i] = item{text: d.pressable(ctl, name, d.sty.Control), ctl: &ctl}
+	}
+	lines := d.flow(items, " · ")
+	return lines[:min(len(lines), linkRows)]
+}
+
+func (d drawer) prompts(prompts []string) []line {
+	lines := make([]line, len(prompts))
+	for i, p := range prompts {
+		ctl := Control{Prompts, i}
+		text := d.pressable(ctl, "› "+escape.SingleLine(p), d.sty.Control)
+		lines[i] = line{text: text, hits: []hit{{ctl: ctl, from: 0, to: ansi.StringWidth(text)}}}.fit(d.width)
+	}
+	return lines
+}
+
+// ButtonsWidth is the width of the button row Render draws for labels: the
+// least body width a host gives a card.
+func ButtonsWidth(labels []string, sty styles.Card) int {
+	row := drawer{sty: sty}.buttons(labels)
+	if len(row) == 0 {
+		return 0
+	}
+	return ansi.StringWidth(row[0].text)
+}
+
+func (d drawer) buttons(labels []string) []line {
+	if len(labels) == 0 {
+		return nil
+	}
+	styled := make([]string, len(labels))
+	for i, label := range labels {
+		style := d.sty.Button
+		if d.isSelected(Control{Buttons, i}) {
+			style = d.sty.ButtonSelected
+		}
+		styled[i] = style.Render(label)
+	}
+	row, rects := components.JoinButtons(styled)
+	l := line{text: row}
+	for i, r := range rects {
+		l.hits = append(l.hits, hit{ctl: Control{Buttons, i}, from: r.Min.X, to: r.Max.X})
+	}
+	return []line{l}
+}
+
+// item is a part of a flow, pressable when ctl is set.
+type item struct {
+	text string
+	ctl  *Control
+}
+
+// flow lays items out in rows of d.width, sep apart, starting a row when the
+// next item does not fit; an item wider than a row is cut.
+func (d drawer) flow(items []item, sep string) []line {
+	sepWidth := ansi.StringWidth(sep)
+	var lines []line
+	var cur line
+	x := 0
+	for _, it := range items {
+		w := ansi.StringWidth(it.text)
+		if x > 0 && x+sepWidth+w > d.width {
+			lines = append(lines, cur)
+			cur, x = line{}, 0
+		}
+		if x > 0 {
+			cur.text += d.sty.Muted.Render(sep)
+			x += sepWidth
+		}
+		if it.ctl != nil {
+			cur.hits = append(cur.hits, hit{ctl: *it.ctl, from: x, to: x + w})
+		}
+		cur.text += it.text
+		x += w
+	}
+	if x > 0 {
+		lines = append(lines, cur)
+	}
+	for i := range lines {
+		lines[i] = lines[i].fit(d.width)
+	}
+	return lines
+}
