@@ -27,10 +27,13 @@ const (
 // key. page is the entity's web route built from the tag alone, nil when the
 // route needs a lookup. missing says what a lookup that found nothing means:
 // a tag can name a service the catalog lacks, and a catalog owner can be text
-// that is no team. numeric kinds are keyed by a number.
+// that is no team. numeric kinds are keyed by a number. route is the page
+// of a kind whose page is the route and the key, such as /monitors/12345,
+// which ParseLink reads back.
 var kinds = [...]struct {
 	key     string
 	page    func(key string) string
+	route   string
 	missing string
 	numeric bool
 }{
@@ -42,12 +45,8 @@ var kinds = [...]struct {
 	Host: {key: "host", page: func(name string) string {
 		return "/infrastructure?" + url.Values{"host": {name}}.Encode()
 	}},
-	Monitor: {key: "monitor", missing: "no monitor has this id", numeric: true, page: func(id string) string {
-		return "/monitors/" + id
-	}},
-	Incident: {key: "incident", missing: "no incident has this id", numeric: true, page: func(id string) string {
-		return "/incidents/" + id
-	}},
+	Monitor:  {key: "monitor", route: "/monitors/", missing: "no monitor has this id", numeric: true},
+	Incident: {key: "incident", route: "/incidents/", missing: "no incident has this id", numeric: true},
 }
 
 // Key returns the tag key of the kind, such as "service".
@@ -92,6 +91,55 @@ func parseKey(kind Kind, key string) (Ref, bool) {
 	return Ref{Kind: kind, Key: key}, true
 }
 
+// ParseLink reads the entity the Datadog web page u shows: a monitor
+// (/monitors/{id}), an incident (/incidents/{id}), or a service
+// (/apm/entity/service:{name}, /apm/services/{name}, or the legacy
+// /apm/service/{name}). Pages within one, such as a monitor's editor, and
+// other routes are no entity. It reads the path alone: browser.Links.Route
+// says whether a link is a route of the org.
+func ParseLink(u *url.URL) (Ref, bool) {
+	var segments []string
+	for s := range strings.SplitSeq(strings.Trim(u.EscapedPath(), "/"), "/") {
+		segment, err := url.PathUnescape(s)
+		if err != nil || segment == "" {
+			return Ref{}, false
+		}
+		segments = append(segments, segment)
+	}
+	for kind, k := range kinds {
+		if k.route != "" && len(segments) == 2 && "/"+segments[0]+"/" == k.route {
+			return parseKey(Kind(kind), segments[1])
+		}
+	}
+	switch {
+	case len(segments) == 3 && segments[0] == "apm" && (segments[1] == "services" || segments[1] == "service"):
+		return parseKey(Service, segments[2])
+	case len(segments) == 3 && segments[0] == "apm" && segments[1] == "entity":
+		return serviceIdentity(segments[2])
+	}
+	return Ref{}, false
+}
+
+// serviceIdentity reads the service an APM entity page's identity tags name,
+// such as "service:checkout-api,env:prod". Tags of a peer, such as
+// peer.db.name, make the entity what the service calls, not the service.
+func serviceIdentity(identityTags string) (Ref, bool) {
+	var service string
+	for tag := range strings.SplitSeq(identityTags, ",") {
+		key, value, _ := strings.Cut(strings.TrimSpace(tag), ":")
+		switch {
+		case strings.HasPrefix(key, "peer."):
+			return Ref{}, false
+		case key == "service":
+			service = value
+		}
+	}
+	if service == "" {
+		return Ref{}, false
+	}
+	return parseKey(Service, service)
+}
+
 // Tag returns the entity as the assistant writes it.
 func (r Ref) Tag() string { return r.Kind.Key() + ":" + r.Key }
 
@@ -129,8 +177,11 @@ func Lookup(ctx context.Context, engine *agent.Engine, r Ref) (Card, error) {
 // Page returns the entity's root-relative web route, or "" when it has none
 // without a lookup.
 func (r Ref) Page() string {
-	if page := kinds[r.Kind].page; page != nil {
-		return page(r.Key)
+	switch k := kinds[r.Kind]; {
+	case k.route != "":
+		return k.route + r.Key
+	case k.page != nil:
+		return k.page(r.Key)
 	}
 	return ""
 }

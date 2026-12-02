@@ -201,6 +201,85 @@ func TestEntityCardActions(t *testing.T) {
 	}
 }
 
+// originFake is the demo backend on a web origin, as a signed-in backend is.
+type originFake struct {
+	*fake.Fake
+	origin string
+}
+
+func (f originFake) BackendStatus() assistant.BackendStatus {
+	status := f.Fake.BackendStatus()
+	status.WebOrigin = f.origin
+	return status
+}
+
+// A link to a page of the org that shows an entity opens its card, as a tag
+// does; the card opens the link itself. Other pages open at once.
+func TestEntityCardFromLinks(t *testing.T) {
+	const origin = "https://acme.us3.datadoghq.com"
+	script := "say(\"See [the latency monitor](/monitors/12345?from_ts=1), [incident 42](" + origin + "/incidents/42), " +
+		"[its editor](/monitors/12345/edit), [the board](/dashboard/abc), " +
+		"[another site's monitor](https://app.datadoghq.com/monitors/12345), and more.\")"
+	opened := make(chan string, 1)
+	backend := originFake{Fake: &fake.Fake{ContinueDir: t.TempDir(), BundledFixtures: true}, origin: origin}
+	m := New(agent.New(backend, agent.Config{}), Config{
+		OpenURL: func(_ context.Context, url string) error { opened <- url; return nil },
+	})
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 60})
+	setConversationInput(m, script)
+	_, _ = m.submit()
+	drainConversationRemote(t, m)
+	m.View()
+	// The prompt shows the script raw: the answer draws each title before
+	// what follows it.
+	click := func(label string) tea.Cmd {
+		t.Helper()
+		m.selection.clicks.reset()
+		p := labelAt(t, m, label+",")
+		m.Update(clickAt(p))
+		_, cmd := m.Update(tea.MouseReleaseMsg(tea.Mouse{X: p.X, Y: p.Y, Button: tea.MouseLeft}))
+		return cmd
+	}
+
+	m.Update(msgOf[entityCardMsg](t, click("the latency monitor")))
+	if text := viewText(m); !strings.Contains(text, "API latency is high monitor:12345  ● Alert for 14m") ||
+		!strings.Contains(text, "service:checkout-api ›") {
+		t.Fatalf("no monitor card:\n%s", text)
+	}
+	_, cmd := m.Update(clickAt(labelAt(t, m, "Open in browser")))
+	msgOf[browserOpenResultMsg](t, cmd)
+	if got, want := <-opened, origin+"/monitors/12345?from_ts=1"; got != want {
+		t.Errorf("opened %q, want the link %q", got, want)
+	}
+
+	m.Update(msgOf[entityCardMsg](t, click("incident 42")))
+	if text := viewText(m); !strings.Contains(text, "Checkout errors incident:42  ● SEV-2 · active") ||
+		!strings.Contains(text, "! customers impacted") {
+		t.Fatalf("no incident card:\n%s", text)
+	}
+	// The owner opened from the card opens its own page, not the link.
+	_, cmd = m.Update(clickAt(labelAt(t, m, "service:checkout-api ›")))
+	m.Update(msgOf[entityCardMsg](t, cmd))
+	m.View()
+	_, cmd = m.Update(clickAt(labelAt(t, m, "Open in browser")))
+	msgOf[browserOpenResultMsg](t, cmd)
+	if got, want := <-opened, origin+"/apm/entity/service:checkout-api"; got != want {
+		t.Errorf("opened %q, want the service page %q", got, want)
+	}
+
+	for _, link := range []struct{ label, url string }{
+		{"its editor", origin + "/monitors/12345/edit"},
+		{"the board", origin + "/dashboard/abc"},
+		// Ids are the org's: another site's monitor is another monitor.
+		{"another site's monitor", "https://app.datadoghq.com/monitors/12345"},
+	} {
+		msgOf[browserOpenResultMsg](t, click(link.label))
+		if got := <-opened; got != link.url {
+			t.Errorf("%s opened %q, want %q", link.label, got, link.url)
+		}
+	}
+}
+
 // A prompt is sent at once with the card's entity as context, and closes
 // the card. Prompts show only while a message would start a turn.
 func TestEntityCardPrompts(t *testing.T) {

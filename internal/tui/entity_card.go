@@ -201,7 +201,13 @@ func (m *Model) pressEntityControl(ctl cards.Control) tea.Cmd {
 		case entityCopyTag:
 			return tea.Batch(m.postNotice(notice(chat.NoticeInfo, nil, "Copied %s to clipboard.", tag)), tea.SetClipboard(tag))
 		case entityOpenPage:
-			return m.openBrowser(m.links().Resolve(card.Page), "Opened "+tag+" in your browser")
+			page := m.links().Resolve(card.Page)
+			// A card opened from a link opens that link, which can name a
+			// timeframe or a tab.
+			if a := m.entityCard.anchor; a.URL != "" && a.Ref == p.ref {
+				page = a.URL
+			}
+			return m.openBrowser(page, "Opened "+tag+" in your browser")
 		}
 	}
 	return nil

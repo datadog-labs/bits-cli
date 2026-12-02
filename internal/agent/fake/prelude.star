@@ -8,7 +8,9 @@ def kitchen():
     think("Planning a tour of every output type.")
     say("# Kitchen sink\n\nSome **bold**, `code`, and a [link](https://docs.datadoghq.com).\n\n" +
         "Entity tags: `service:checkout-api` in `env:prod`, owned by `team:checkout`, on `host:i-0a4f`; " +
-        "`service:billing` is not in the catalog.\n")
+        "`service:billing` is not in the catalog.\n\n" +
+        "Entity links: the [p95 latency monitor](/monitors/12345?from_ts=1) is alerting " +
+        "during [incident 42](/incidents/42).\n")
     tool("search_logs", {"query": "status:error"}, out="12 results")
     tool("search_logs", {"query": "status:warn"}, out="index unavailable", err=True)
     tool("search", {"q": "p95"}, out="3 monitors", ns="datadog", title="Datadog search", detail="**3** monitors match")

@@ -566,10 +566,13 @@ type pendingLinkClick struct {
 	dragged bool
 }
 
-// clickableLink reports whether a transcript link reacts to clicks: a live
-// widget action, an entity with a card, or a Datadog page.
+// clickableLink reports whether a transcript link reacts to clicks: an entity
+// with a card, a live widget action, or a Datadog page.
 func (m *Model) clickableLink(hit chat.LinkHit) bool {
-	return hit.Action != chat.WidgetNone || hit.Ref.HasCard() || datadogLink(m.linkPage(hit), m.engine.WebOrigin())
+	if _, ok := m.linkEntity(hit); ok {
+		return true
+	}
+	return hit.Action != chat.WidgetNone || datadogLink(m.linkPage(hit), m.engine.WebOrigin())
 }
 
 // linkPage returns the page a click on hit opens: an entity tag's page,
@@ -579,6 +582,22 @@ func (m *Model) linkPage(hit chat.LinkHit) string {
 		return m.links().Resolve(hit.Ref.Page())
 	}
 	return hit.URL
+}
+
+// linkEntity returns the entity with a card that hit opens: an entity tag's,
+// or the one a page of this org shows, such as /monitors/12345. The server's
+// prompt asks the model to link monitors and incidents, so a link opens a
+// card as a tag does; the card's "Open in browser" opens the link.
+func (m *Model) linkEntity(hit chat.LinkHit) (cards.Ref, bool) {
+	if hit.Ref != (cards.Ref{}) {
+		return hit.Ref, hit.Ref.HasCard()
+	}
+	route, ok := m.links().Route(hit.URL)
+	if !ok {
+		return cards.Ref{}, false
+	}
+	ref, ok := cards.ParseLink(route)
+	return ref, ok && ref.HasCard()
 }
 
 // datadogLink accepts destinations opened by Bits on a plain click: https pages
@@ -635,7 +654,8 @@ func (m *Model) finishLinkClick(msg tea.MouseReleaseMsg) tea.Cmd {
 	if !ok || hit != p.hit || !m.clickableLink(hit) {
 		return cmd
 	}
-	if hit.Ref.HasCard() {
+	if ref, ok := m.linkEntity(hit); ok {
+		hit.Ref = ref
 		return tea.Batch(cmd, m.openEntityCard(hit))
 	}
 	if hit.Action != chat.WidgetNone {
