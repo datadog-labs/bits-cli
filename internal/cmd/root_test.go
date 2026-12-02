@@ -4,13 +4,48 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
+	"os"
 	"strings"
 	"testing"
 
 	"github.com/datadog-labs/bits-cli/internal/site"
 	"github.com/datadog-labs/bits-cli/internal/update"
+	"github.com/zalando/go-keyring"
 )
+
+// config.Dir ignores HOME and the OS keyring ignores BITS_CONFIG_DIR, so
+// without this a test that falls through to the real chat or auth path would
+// use the user's real config dir or stored session and could reach Datadog.
+// Tests that need other values override them with t.Setenv.
+func TestMain(m *testing.M) {
+	keyring.MockInit()
+	dir, err := os.MkdirTemp("", "bits-cmd-test-")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	for key, value := range map[string]string{
+		"BITS_CONFIG_DIR":      dir,
+		"BITS_FAKE_BACKEND":    "1",
+		"BITS_NO_UPDATE_CHECK": "1",
+		"BROWSER":              "/bin/false",
+		"DD_API_KEY":           "",
+		"DD_APP_KEY":           "",
+	} {
+		if err := os.Setenv(key, value); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+	}
+	code := m.Run()
+	if err := os.RemoveAll(dir); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		code = 1
+	}
+	os.Exit(code)
+}
 
 func clearStagingEnv(t *testing.T) {
 	t.Helper()
@@ -73,6 +108,13 @@ func TestCommandUsageErrors(t *testing.T) {
 		{[]string{"run", "--prompt", "x", "--delivery", "adeep", "--turbo", "--reasoning", "deep"}, "[reasoning turbo] were all set"},
 		{[]string{"run", "--prompt", "x", "--delivery", "adeep", "--image", "/nonexistent/shot.png"}, `could not attach "/nonexistent/shot.png"`},
 		{[]string{"run", "--prompt", "x", "--delivery", "adeep", "--disable-local-access", "--skill", "./skills"}, "--skill cannot be used with --disable-local-access"},
+		{[]string{"deep-link"}, "accepts 1 arg(s), received 0"},
+		{[]string{"deep-link", "a", "b"}, "accepts 1 arg(s), received 2"},
+		{[]string{"deep-link", "https://open?conversation=0b1c2d3e-4f50-6172-8394-a5b6c7d8e9f0"}, "invalid link"},
+		{[]string{"deep-link", "datadog-bits-cli://open"}, "link needs exactly one conversation parameter"},
+		{[]string{"deep-link", "--permissions", "skip-permissions", "datadog-bits-cli://open?conversation=0b1c2d3e-4f50-6172-8394-a5b6c7d8e9f0"}, "unknown flag: --permissions"},
+		{[]string{"--permissions", "skip-permissions", "deep-link", "datadog-bits-cli://open?conversation=0b1c2d3e-4f50-6172-8394-a5b6c7d8e9f0"}, "unknown flag: --permissions"},
+		{[]string{"deep-link", "--disable-local-access", "datadog-bits-cli://open?conversation=0b1c2d3e-4f50-6172-8394-a5b6c7d8e9f0"}, "unknown flag: --disable-local-access"},
 	}
 	for _, tc := range cases {
 		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {

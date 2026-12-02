@@ -82,16 +82,10 @@ func newRootCommand(invoked *bool, stdout, stderr io.Writer) *cobra.Command {
 			}
 			opts.AuthMode = mode
 			opts.PermissionsMode = permissions
-			if model, ok := os.LookupEnv("BITS_ASSISTANT_MODEL"); ok {
-				opts.Model = model
-			}
-			if inferenceMode, ok := os.LookupEnv("BITS_ASSISTANT_INFERENCE_MODE"); ok {
-				opts.InferenceMode = inferenceMode
-			}
+			opts = withEnvironment(opts)
 			if turbo {
 				opts.InferenceMode = assistant.InferenceModeFast
 			}
-			opts.NoUpdateCheck = os.Getenv("BITS_NO_UPDATE_CHECK") == "1"
 			*invoked = true
 			return runChat(command.Context(), opts, stdout, stderr)
 		},
@@ -112,8 +106,20 @@ func newRootCommand(invoked *bool, stdout, stderr io.Writer) *cobra.Command {
 		"",
 		"resume an existing conversation by ID or Datadog link",
 	)
-	root.AddCommand(newRunCommand(invoked, stdout), newACPCommand(invoked, stdout, stderr), newLoginCommand(invoked, stderr), newLogoutCommand(invoked, stderr), newUpdateCommand(invoked, stdout, stderr))
+	root.AddCommand(newRunCommand(invoked, stdout), newACPCommand(invoked, stdout, stderr), newLoginCommand(invoked, stderr), newLogoutCommand(invoked, stderr), newUpdateCommand(invoked, stdout, stderr), newDeepLinkCommand(invoked, stdout, stderr))
 	return root
+}
+
+// withEnvironment applies the environment settings every chat reads.
+func withEnvironment(opts ChatOptions) ChatOptions {
+	if model, ok := os.LookupEnv("BITS_ASSISTANT_MODEL"); ok {
+		opts.Model = model
+	}
+	if inferenceMode, ok := os.LookupEnv("BITS_ASSISTANT_INFERENCE_MODE"); ok {
+		opts.InferenceMode = inferenceMode
+	}
+	opts.NoUpdateCheck = os.Getenv("BITS_NO_UPDATE_CHECK") == "1"
+	return opts
 }
 
 // promptArgs accepts one quoted prompt. Setting Args turns off Cobra's
