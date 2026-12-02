@@ -30,7 +30,9 @@ type ChatOptions struct {
 	DisableLocalAccess     bool
 	NoUpdateCheck          bool
 	NoDeepLinkRegistration bool
-	InitialPrompt          string
+	// NoDeepLinks stops remembering clones for repo links.
+	NoDeepLinks   bool
+	InitialPrompt string
 	// StartupNotice is shown in the transcript once the chat is ready; zero
 	// shows nothing.
 	StartupNotice chat.Notice
@@ -130,6 +132,7 @@ func withEnvironment(opts ChatOptions) ChatOptions {
 	// Deep links are opt-in until the feature is complete: set
 	// BITS_NO_DEEP_LINK_REGISTRATION=0 to register.
 	opts.NoDeepLinkRegistration = os.Getenv("BITS_NO_DEEP_LINK_REGISTRATION") != "0"
+	opts.NoDeepLinks = os.Getenv("BITS_NO_DEEP_LINKS") == "1"
 	return opts
 }
 
