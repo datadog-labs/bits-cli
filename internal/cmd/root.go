@@ -11,6 +11,7 @@ import (
 	"github.com/datadog-labs/bits-cli/internal/agent"
 	"github.com/datadog-labs/bits-cli/internal/assistant"
 	"github.com/datadog-labs/bits-cli/internal/auth"
+	"github.com/datadog-labs/bits-cli/internal/tui/chat"
 	"github.com/datadog-labs/bits-cli/internal/version"
 	"github.com/spf13/cobra"
 )
@@ -29,6 +30,9 @@ type ChatOptions struct {
 	DisableLocalAccess bool
 	NoUpdateCheck      bool
 	InitialPrompt      string
+	// StartupNotice is shown in the transcript once the chat is ready; zero
+	// shows nothing.
+	StartupNotice chat.Notice
 }
 
 // Execute builds a fresh command tree for args and runs it with ctx, writing

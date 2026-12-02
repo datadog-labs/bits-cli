@@ -59,6 +59,13 @@ type (
 	}
 )
 
+// postStartupNotice posts the startup notice, at most once.
+func (m *Model) postStartupNotice() tea.Cmd {
+	n := m.startupNotice
+	m.startupNotice = chat.Notice{}
+	return m.postNotice(n)
+}
+
 // postNotice adds a session-only message at the current point in the agent
 // transcript. It never enters the engine's transcript or backend.
 func (m *Model) postNotice(n chat.Notice) tea.Cmd {

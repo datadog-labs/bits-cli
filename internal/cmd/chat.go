@@ -116,6 +116,7 @@ func startupModelWithStore(ctx context.Context, opts ChatOptions, store auth.Cre
 		Workspace:     local.workspace,
 		Upgrade:       upgrade,
 		InitialPrompt: opts.InitialPrompt,
+		StartupNotice: opts.StartupNotice,
 		Logout: func(logoutCtx context.Context) (bool, error, error) {
 			return auth.Logout(logoutCtx, store, nil)
 		},
