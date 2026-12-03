@@ -449,6 +449,7 @@ func TestInitialPrompt(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			f := fake.New()
+			f.Delay = 0
 			config := agent.Config{}
 			if tc.restore {
 				id, err := f.PushConversation(t.Context(), "Earlier", earlier)

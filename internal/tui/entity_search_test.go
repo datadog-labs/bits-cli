@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
@@ -48,17 +49,30 @@ func (b *acceptingBackend) Send(_ context.Context, _ any, opts assistant.SendOpt
 	return "conversation-1", nil
 }
 
+func syncAndRunEntitySearchDebounce(t *testing.T, m *Model) entitySearchDebounceMsg {
+	t.Helper()
+	var msg tea.Msg
+	synctest.Test(t, func(t *testing.T) {
+		debounce := m.syncEntitySearch()
+		if debounce == nil {
+			t.Fatal("query did not arm debounce")
+		}
+		msg = debounce()
+	})
+	debounceMsg, ok := msg.(entitySearchDebounceMsg)
+	if !ok {
+		t.Fatalf("debounce message = %#v", msg)
+	}
+	return debounceMsg
+}
+
 func TestEntitySearchDebouncesThenCancelsSupersededRequest(t *testing.T) {
 	searcher := &blockingEntitySearcher{started: make(chan assistant.SearchEntitiesInput, 1), canceled: make(chan struct{})}
 	m := New(agent.New(&acceptingBackend{requests: make(chan assistant.SendOptions, 1)}, agent.Config{}), Config{EntitySearcher: searcher})
 	m.editor.Focus()
 	m.editor.Update(tea.PasteMsg{Content: "@checkout api"})
-	debounce := m.syncEntitySearch()
-	if debounce == nil {
-		t.Fatal("query did not arm debounce")
-	}
-	message, ok := debounce().(entitySearchDebounceMsg)
-	if !ok || message.query != "checkout api" {
+	message := syncAndRunEntitySearchDebounce(t, m)
+	if message.query != "checkout api" {
 		t.Fatalf("debounce message = %#v", message)
 	}
 	request := m.beginEntitySearch(message)
@@ -91,8 +105,7 @@ func TestEntitySearchTypePrefixNarrowsRequest(t *testing.T) {
 	m := New(agent.New(&acceptingBackend{requests: make(chan assistant.SendOptions, 1)}, agent.Config{}), Config{EntitySearcher: searcher})
 	m.editor.Focus()
 	m.editor.Update(tea.PasteMsg{Content: `@service:"Assistant API"`})
-	debounce := m.syncEntitySearch()
-	message := debounce().(entitySearchDebounceMsg)
+	message := syncAndRunEntitySearchDebounce(t, m)
 	_ = m.beginEntitySearch(message)()
 
 	if len(searcher.inputs) != 1 {
@@ -112,8 +125,7 @@ func TestQuotedEditorQueryReachesSearchIntact(t *testing.T) {
 	m := New(agent.New(&acceptingBackend{requests: make(chan assistant.SendOptions, 1)}, agent.Config{}), Config{EntitySearcher: searcher})
 	m.editor.Focus()
 	m.editor.Update(tea.PasteMsg{Content: `@service:"API \"東京\" @prod"`})
-	debounce := m.syncEntitySearch()
-	_ = m.beginEntitySearch(debounce().(entitySearchDebounceMsg))()
+	_ = m.beginEntitySearch(syncAndRunEntitySearchDebounce(t, m))()
 	if len(searcher.inputs) != 1 {
 		t.Fatalf("search requests = %d, want 1", len(searcher.inputs))
 	}
@@ -221,11 +233,7 @@ func TestLogoutInvalidatesQueuedSearchAndFailureAllowsRetry(t *testing.T) {
 	if m.beginEntitySearch(message) != nil {
 		t.Fatal("failed logout revived a stale debounce")
 	}
-	debounce := m.syncEntitySearch()
-	if debounce == nil {
-		t.Fatal("search did not resume after failed logout")
-	}
-	m.applyEntitySearchResult(m.beginEntitySearch(debounce().(entitySearchDebounceMsg))().(entitySearchResultMsg))
+	m.applyEntitySearchResult(m.beginEntitySearch(syncAndRunEntitySearchDebounce(t, m))().(entitySearchResultMsg))
 	if len(searcher.inputs) != 1 {
 		t.Fatal("retried search did not reach backend")
 	}
@@ -324,8 +332,7 @@ func TestSearchFailureLeavesSubmissionUsable(t *testing.T) {
 	m := New(agent.New(backend, agent.Config{}), Config{EntitySearcher: searcher})
 	m.editor.Focus()
 	m.editor.Update(tea.PasteMsg{Content: "@missing entity"})
-	debounce := m.syncEntitySearch()
-	debounceMessage := debounce().(entitySearchDebounceMsg)
+	debounceMessage := syncAndRunEntitySearchDebounce(t, m)
 	result := m.beginEntitySearch(debounceMessage)().(entitySearchResultMsg)
 	m.applyEntitySearchResult(result)
 	if !strings.Contains(m.editor.MenuView(), "Entity search unavailable") {

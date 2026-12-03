@@ -578,7 +578,7 @@ func TestLargeWidgetLinkOpens(t *testing.T) {
 // runWidgetTasks runs cmd, applies viz completions it yields, and returns the
 // raw terminal output written along the way.
 func runWidgetTasks(m *Model, cmd tea.Cmd) string {
-	if cmd == nil {
+	if cmd == nil || isTickCmd(cmd) {
 		return ""
 	}
 	var raw strings.Builder
