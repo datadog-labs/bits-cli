@@ -26,7 +26,27 @@ const (
 	menuMinWidth    = 40
 	menuVisibleRows = 5
 	menuSidePadding = 2
+	// A menu side keeps the list this wide, sideGap cells away. The list then
+	// shows up to sideVisibleRows items, so the side has room, and the menu
+	// keeps at least sideMinRows rows.
+	menuMinListWidth    = 52
+	menuSideGap         = 3
+	menuSideVisibleRows = 10
+	menuSideMinRows     = 6
 )
+
+// MenuSide draws beside the menu's rows, inside its frame, such as a preview
+// of the highlighted item. Without Shows or Draw it draws nothing.
+type MenuSide struct {
+	Width int
+	// Shows reports whether a menu of items gives the side its room. It
+	// depends on the items, not the highlight, so the list keeps its width as
+	// the highlight moves.
+	Shows func(items []Candidate) bool
+	// Draw draws the side in width cells and at most height rows; "" leaves
+	// it empty.
+	Draw func(width, height int) string
+}
 
 const (
 	// maxHeight caps the visible input rows; taller content scrolls within the
@@ -59,6 +79,7 @@ type Editor struct {
 	dismissedValue    string
 	picker            commandPicker
 	history           history
+	menuSide          MenuSide // see SetMenuSide
 	queue             promptQueue
 	queueUI           queuePresentation
 	focus             inputFocus
@@ -574,6 +595,36 @@ func (e *Editor) ContentOffset() int { return e.inputStyle.ContentOffset() }
 // SetMenuHeight limits the overlay to the rows available above the composer.
 func (e *Editor) SetMenuHeight(height int) { e.menuHeight = max(0, height) }
 
+// SetMenuSide sets what the menu draws beside its rows; the zero value draws
+// nothing.
+func (e *Editor) SetMenuSide(side MenuSide) { e.menuSide = side }
+
+// ShowsMenuSide reports whether the open menu draws its side: its items ask
+// for it and the list keeps its room beside it. A host draws nothing, and
+// fetches nothing to draw, while it does not.
+func (e *Editor) ShowsMenuSide() bool {
+	frame := e.styles.MenuFrame.GetHorizontalFrameSize() + 2*menuSidePadding
+	return e.menu.open && e.showsMenuSide(e.menuWidth()-frame)
+}
+
+func (e *Editor) showsMenuSide(innerWidth int) bool {
+	side := e.menuSide
+	return side.Draw != nil && side.Shows != nil && side.Shows(e.menu.items) && innerWidth-menuSideGap-side.Width >= menuMinListWidth
+}
+
+// SelectedAttachment returns what the highlighted menu item attaches, if it
+// attaches anything.
+func (e *Editor) SelectedAttachment() (Attachment, bool) {
+	if !e.menu.open || e.menu.selector == nil || len(e.menu.items) == 0 {
+		return Attachment{}, false
+	}
+	item := e.menu.items[e.menu.selector.Index()]
+	if item.Attachment == nil {
+		return Attachment{}, false
+	}
+	return *item.Attachment, true
+}
+
 // MenuView renders the completion menu as an opaque, fixed-width block, or ""
 // when closed. The parent floats it above the input; giving every row a
 // background makes it read as a popup over the transcript rather than letting
@@ -592,6 +643,11 @@ func (e *Editor) MenuView() string {
 	if maxHeight < 4 || outerWidth < frameWidth+2*menuSidePadding+1 {
 		return ""
 	}
+	listWidth, side := innerWidth, MenuSide{}
+	if e.showsMenuSide(innerWidth) {
+		side = e.menuSide
+		listWidth = innerWidth - menuSideGap - side.Width
+	}
 
 	parts := make([]string, 0, menuVisibleRows+2)
 	remaining := maxHeight - e.styles.MenuFrame.GetVerticalFrameSize() - len(parts)
@@ -599,7 +655,11 @@ func (e *Editor) MenuView() string {
 	if e.menu.status != "" {
 		statusRows = 1
 	}
-	rowBudget := min(menuVisibleRows, len(e.menu.items))
+	visibleRows := menuVisibleRows
+	if side.Draw != nil {
+		visibleRows = menuSideVisibleRows
+	}
+	rowBudget := min(visibleRows, len(e.menu.items))
 	rowBudget = min(rowBudget, max(0, remaining-statusRows))
 	showFooter := len(e.menu.items) > rowBudget && remaining-statusRows >= 2
 	if showFooter {
@@ -609,20 +669,51 @@ func (e *Editor) MenuView() string {
 
 	window := components.SelectionWindow{}
 	if e.menu.selector != nil && len(e.menu.items) > 0 && rowBudget > 0 {
-		selector, visible := e.menu.selector.ViewWindow(innerWidth, rowBudget)
+		selector, visible := e.menu.selector.ViewWindow(listWidth, rowBudget)
 		parts = append(parts, selector)
 		window = visible
 	}
 	if e.menu.status != "" {
-		parts = append(parts, e.menuLine(e.menu.status, innerWidth, e.styles.MenuHelp))
+		parts = append(parts, e.menuLine(e.menu.status, listWidth, e.styles.MenuHelp))
 	}
 	if showFooter {
 		if showFooterGap {
-			parts = append(parts, e.menuLine("", innerWidth, e.styles.MenuHelp))
+			parts = append(parts, e.menuLine("", listWidth, e.styles.MenuHelp))
 		}
-		parts = append(parts, e.menuLine(overflowHint(window), innerWidth, e.styles.MenuHelp))
+		parts = append(parts, e.menuLine(overflowHint(window), listWidth, e.styles.MenuHelp))
 	}
-	return e.styles.MenuFrame.Width(outerWidth).Padding(0, menuSidePadding).Render(strings.Join(parts, "\n"))
+	rows := strings.Split(strings.Join(parts, "\n"), "\n")
+	if side.Draw != nil {
+		rows = e.besideMenu(rows, side, maxHeight-e.styles.MenuFrame.GetVerticalFrameSize(), listWidth)
+	}
+	return e.styles.MenuFrame.Width(outerWidth).Padding(0, menuSidePadding).Render(strings.Join(rows, "\n"))
+}
+
+// besideMenu draws side to the right of the menu's rows, listWidth cells
+// wide, on the menu's background. A rule in the frame's color sets the side
+// apart while it draws something; an empty side is just room. The side draws
+// within the list's rows, which depend on the items alone, so the menu keeps
+// its height as the highlight moves.
+func (e *Editor) besideMenu(rows []string, side MenuSide, maxRows, listWidth int) []string {
+	height := min(max(len(rows), menuSideMinRows), maxRows)
+	drawn := strings.Split(side.Draw(side.Width, height), "\n")
+	for len(rows) < height {
+		rows = append(rows, e.menuLine("", listWidth, e.styles.MenuHelp))
+	}
+	gap := e.menuLine("", menuSideGap, e.styles.MenuHelp)
+	if strings.TrimSpace(ansi.Strip(strings.Join(drawn, ""))) != "" {
+		rule := lipgloss.NewStyle().Foreground(e.styles.MenuFrame.GetBorderTopForeground()).Background(e.styles.MenuFrame.GetBackground())
+		gap = e.menuLine("", menuSideGap/2, e.styles.MenuHelp) + rule.Render("│") + e.menuLine("", menuSideGap-menuSideGap/2-1, e.styles.MenuHelp)
+	}
+	background := e.styles.MenuFrame.GetBackground()
+	for i := range rows {
+		var line string
+		if i < len(drawn) {
+			line = drawn[i]
+		}
+		rows[i] += gap + components.PaintRowBackground(ansi.Truncate(line, side.Width, "…"), side.Width, background)
+	}
+	return rows
 }
 
 func (e *Editor) menuWidth() int {

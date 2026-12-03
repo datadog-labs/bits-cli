@@ -1294,3 +1294,67 @@ func TestBareSkillsLibraryWordShowsOneCommandRow(t *testing.T) {
 		t.Fatalf("value %q, picker %v, rows %d", e.Value(), e.CommandPickerActive(), len(e.menu.items))
 	}
 }
+
+// A menu side draws inside the menu's frame, beside its rows, only where the
+// list keeps its room and the items ask for it, with a rule only while it
+// draws something; it never changes the frame's width.
+func TestMenuSide(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		width  int
+		attach bool
+		empty  bool   // the side draws nothing, as for an item without a card
+		drawn  string // on the first row; "" for no side
+	}{
+		{name: "beside an entity", width: 100, attach: true, drawn: "│ card 30x6"},
+		{name: "an empty side is just room", width: 100, attach: true, empty: true},
+		{name: "not beside a file", width: 100},
+		{name: "not where the list would lose its room", width: 70, attach: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := New()
+			e.Focus()
+			e.SetWidth(tc.width)
+			e.SetMenuSide(MenuSide{
+				Width: 30,
+				Shows: func(items []Candidate) bool { return items[0].Attachment != nil },
+				Draw: func(width, height int) string {
+					if tc.empty {
+						return ""
+					}
+					return "card " + strconv.Itoa(width) + "x" + strconv.Itoa(height)
+				},
+			})
+			e.Update(tea.PasteMsg{Content: "@x"})
+			c := Candidate{Kind: CandidateEntity, ID: "c1", Label: "checkout-api", Insert: "@checkout-api"}
+			if tc.attach {
+				c.Attachment = &Attachment{Type: "service", ID: "checkout-api"}
+			}
+			e.SetEntityResults("x", RemoteReady, []Candidate{c})
+			plain := e.MenuView()
+			e.SetMenuSide(MenuSide{})
+			if got, want := lipgloss.Width(plain), lipgloss.Width(e.MenuView()); got != want {
+				t.Errorf("width = %d, want the plain menu's %d", got, want)
+			}
+			// The side's room is its minimum rows, whether it draws or not, so
+			// the height does not follow the highlight; without it, the plain
+			// menu's.
+			want := lipgloss.Height(e.MenuView())
+			if tc.attach && tc.width >= 100 {
+				want = menuSideMinRows + 2
+			}
+			if got := lipgloss.Height(plain); got != want {
+				t.Errorf("height = %d, want %d", got, want)
+			}
+			row := strings.Split(ansi.Strip(plain), "\n")[1]
+			switch {
+			case !strings.Contains(row, "checkout-api"):
+				t.Errorf("first row = %q, want the item", row)
+			case tc.drawn == "" && (strings.Contains(row, "card") || strings.Count(row, "│") > 2):
+				t.Errorf("first row = %q, want no side", row)
+			case tc.drawn != "" && !strings.Contains(row, tc.drawn):
+				t.Errorf("first row = %q, want the side %q", row, tc.drawn)
+			}
+		})
+	}
+}
