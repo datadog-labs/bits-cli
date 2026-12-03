@@ -91,6 +91,12 @@ func TestEntityCard(t *testing.T) {
 			_, cmd := m.Update(clickAt(labelAt(t, m, "team:checkout ›")))
 			m.Update(msgOf[entityCardMsg](t, cmd))
 		}, shows: []string{"Checkout team:checkout", "! 2 monitors alerting", "12 members"}, hides: []string{"Checkout API"}, focus: focusPrompt},
+		{name: "alerts recovered since the count was read", then: func(t *testing.T, m *Model) {
+			_, cmd := m.Update(clickAt(labelAt(t, m, "2 monitors alerting ▸")))
+			reply := msgOf[alertingMonitorsMsg](t, cmd)
+			reply.matches = assistant.MonitorMatches{}
+			m.Update(reply)
+		}, shows: []string{"Alerting monitors ▾", "No monitors are currently alerting."}, hides: []string{"2 monitors alerting"}, focus: focusPrompt},
 		{name: "another tag replaces it", then: func(t *testing.T, m *Model) {
 			m.Update(msgOf[entityCardMsg](t, clickTag(t, m, "service:billing")))
 		}, shows: []string{"service:billing  not in the Software Catalog"}, hides: []string{"Checkout API"}, focus: focusPrompt},
@@ -141,7 +147,7 @@ func TestEntityCard(t *testing.T) {
 				m.View()
 			}
 			m.Update(tea.WindowSizeMsg{Width: 80, Height: 30})
-		}, hides: []string{"Runbook ↗"}, focus: focusPrompt, highlight: "team:checkout ›"},
+		}, hides: []string{"Runbook ↗"}, focus: focusPrompt, highlight: "! 2 monitors alerting ▸"},
 		{name: "a turn's end leaves it the keyboard", then: func(_ *testing.T, m *Model) {
 			m.clearAsks()
 			m.relayout()
@@ -171,6 +177,57 @@ func TestEntityCard(t *testing.T) {
 			}
 			if tc.highlight != "" && !strings.Contains(m.View().Content, m.entityCard.theme.Card.Selected.Render(tc.highlight)) {
 				t.Errorf("%q not highlighted in:\n%s", tc.highlight, text)
+			}
+		})
+	}
+}
+
+func TestEntityCardAlertingMonitors(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		team    bool
+		open    func(*testing.T, *Model) tea.Cmd
+		monitor string
+	}{
+		{"service by mouse", false, func(t *testing.T, m *Model) tea.Cmd {
+			_, cmd := m.Update(clickAt(labelAt(t, m, "API latency is high ›")))
+			return cmd
+		}, "monitor:12345"},
+		{"team by keyboard after resize", true, func(t *testing.T, m *Model) tea.Cmd {
+			for range 2 {
+				m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+			}
+			m.Update(tea.WindowSizeMsg{Width: 100, Height: 9})
+			if text := viewText(m); !strings.Contains(text, "Alerting monitors ▾") || !strings.Contains(text, "Checkout errors ›") {
+				t.Fatalf("selected row disappeared after resize:\n%s", text)
+			}
+			_, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+			return cmd
+		}, "monitor:12346"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := newFollowUpsModel(t, entitiesScript)
+			m.Update(tea.WindowSizeMsg{Width: 100, Height: 60})
+			openService(t, m)
+			if tc.team {
+				_, cmd := m.Update(clickAt(labelAt(t, m, "team:checkout ›")))
+				m.Update(msgOf[entityCardMsg](t, cmd))
+			}
+			toggle := func(label string) tea.Cmd {
+				_, cmd := m.Update(clickAt(labelAt(t, m, label)))
+				return cmd
+			}
+			stale := msgOf[alertingMonitorsMsg](t, toggle("2 monitors alerting ▸"))
+			toggle("Alerting monitors ▾")
+			current := msgOf[alertingMonitorsMsg](t, toggle("2 monitors alerting ▸"))
+			m.Update(stale)
+			if text := viewText(m); !strings.Contains(text, "Loading alerting monitors…") {
+				t.Fatalf("earlier search replaced the current one:\n%s", text)
+			}
+			m.Update(current)
+			m.Update(msgOf[entityCardMsg](t, tc.open(t, m)))
+			if text := viewText(m); !strings.Contains(text, tc.monitor) {
+				t.Errorf("wrong card opened:\n%s", text)
 			}
 		})
 	}

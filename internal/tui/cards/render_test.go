@@ -69,8 +69,8 @@ func TestRenderFitsByRole(t *testing.T) {
 		if slices.Contains(lines, "") != tc.air {
 			t.Errorf("height %d: blank rows %v, want %v:\n%s", tc.height, !tc.air, tc.air, ansi.Strip(out))
 		}
-		for role := range roles {
-			present := slices.ContainsFunc(lines, func(l string) bool { return strings.HasPrefix(l, roleText[role]) })
+		for role, prefix := range roleText {
+			present := slices.ContainsFunc(lines, func(l string) bool { return strings.HasPrefix(l, prefix) })
 			if present == slices.Contains(tc.gone, role) {
 				t.Errorf("height %d: role %d present %v:\n%s", tc.height, role, present, ansi.Strip(out))
 			}
@@ -142,12 +142,34 @@ func TestRenderPlacesControls(t *testing.T) {
 	}
 }
 
+// A short card keeps the count and selected monitor clickable even when
+// the list starts below higher-priority signals and only one row fits.
+func TestRenderExpandedMonitorWindow(t *testing.T) {
+	c := checkout
+	c.Signals = append(slices.Clone(c.Signals), Span{Text: "5 monitors alerting", Tone: Alert, AlertingMonitors: true})
+	last := Control{Monitors, 2}
+	list := &MonitorList{MonitorMatches: assistant.MonitorMatches{
+		Total: 5, Monitors: []assistant.MonitorSummary{{ID: 1, Name: "Latency"}, {ID: 2, Name: "CPU"}, {ID: 3, Name: "Disk"}},
+	}}
+	for _, focused := range []bool{false, true} {
+		out, placed := Render(c, Options{Width: 60, Height: 3, Buttons: buttons, Monitors: list, Selected: last, Focused: focused}, sty)
+		rows := strings.Split(ansi.Strip(out), "\n")
+		if len(rows) != 3 || !strings.Contains(rows[0], "Alerting monitors ▾") || !strings.Contains(rows[0], "showing 3 of 5") ||
+			!strings.Contains(rows[1], "Disk ›") || !strings.Contains(rows[2], "Open in browser") {
+			t.Fatalf("focused %v: wrong window:\n%s", focused, ansi.Strip(out))
+		}
+		if len(placed) < 2 || placed[0].Key != (Control{Signals, 2}) || placed[1].Key != last || placed[1].At.Min.Y != 1 {
+			t.Errorf("wrong monitor hit areas: %+v", placed)
+		}
+	}
+}
+
 // Selecting a control restyles its row and no other.
 func TestRenderSelected(t *testing.T) {
 	o := Options{Width: 60, Height: 40, Buttons: buttons}
 	plain, _ := Render(checkout, o, sty)
 	for _, ctl := range []Control{{Context, 0}, {Links, 0}, {Prompts, 1}, {Buttons, 1}} {
-		o.Selected = &ctl
+		o.Selected, o.Focused = ctl, true
 		selected, _ := Render(checkout, o, sty)
 		if ansi.Strip(selected) != ansi.Strip(plain) {
 			t.Errorf("%v: selection changed the text:\n%s", ctl, ansi.Strip(selected))

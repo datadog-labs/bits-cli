@@ -39,7 +39,7 @@ func (m *Model) showIncidentMessages() tea.Cmd {
 	c.markdown.SetLinks(m.links())
 	c.page.messages = &incidentMessages{}
 	c.controls.Selected = cards.Control{Role: cards.Buttons}
-	ctx, gen := c.messagesTask.start(context.Background(), entityLookupTimeout)
+	ctx, gen := c.detailsTask.start(context.Background(), entityLookupTimeout)
 	engine, id := m.engine, c.page.shown().Ref.Key
 	return func() tea.Msg {
 		messages, err := engine.IncidentMessages(ctx, id)
@@ -49,17 +49,17 @@ func (m *Model) showIncidentMessages() tea.Cmd {
 
 // applyMessages shows a read's result on the messages that asked for it.
 func (c *entityCard) applyMessages(msg incidentMessagesMsg) {
-	if msg.gen != c.messagesTask.gen || !c.open() || c.page.messages == nil {
+	if msg.gen != c.detailsTask.gen || !c.open() || c.page.messages == nil {
 		return
 	}
-	c.messagesTask.done()
+	c.detailsTask.done()
 	// The panel clamps the offset, so the messages open on the latest.
 	c.page.messages.reply, c.page.messages.window.Offset = &msg, math.MaxInt
 }
 
 // closeMessages shows the card again.
 func (c *entityCard) closeMessages() {
-	c.messagesTask.stop()
+	c.detailsTask.stop()
 	c.page.messages = nil
 	c.controls.Selected = cards.Control{Role: cards.Buttons}
 }
@@ -74,13 +74,8 @@ func messagesScroll(msg tea.Msg, window components.Window) (int, bool) {
 	}
 	switch msg := msg.(type) {
 	case tea.MouseWheelMsg:
-		switch msg.Button {
-		case tea.MouseWheelUp:
-			return -mouseWheelDelta, true
-		case tea.MouseWheelDown:
-			return mouseWheelDelta, true
-		default:
-		}
+		rows := wheelDirection(msg.Button) * mouseWheelDelta
+		return rows, rows != 0
 	case tea.KeyPressMsg:
 		switch msg.String() {
 		case "pgup":

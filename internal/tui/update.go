@@ -34,6 +34,16 @@ const stopTimeout = 90 * time.Second
 // mouseWheelDelta is how many transcript lines one wheel notch scrolls,
 const mouseWheelDelta = 1
 
+func wheelDirection(button tea.MouseButton) int {
+	if button == tea.MouseWheelUp {
+		return -1
+	}
+	if button == tea.MouseWheelDown {
+		return 1
+	}
+	return 0
+}
+
 // selectionAutoScrollInterval controls how often an active drag advances the
 // transcript while its pointer rests against a viewport edge.
 const selectionAutoScrollInterval = 25 * time.Millisecond
@@ -348,6 +358,10 @@ func (m *Model) dispatch(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case entityCardMsg:
 		m.entityCard.apply(msg)
+		return m, nil
+
+	case alertingMonitorsMsg:
+		m.entityCard.applyMonitors(msg)
 		return m, nil
 
 	case incidentMessagesMsg:

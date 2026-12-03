@@ -2,7 +2,10 @@ package cards
 
 import (
 	"cmp"
+	"fmt"
 	"image"
+	"slices"
+	"strconv"
 	"strings"
 
 	"charm.land/lipgloss/v2"
@@ -57,12 +60,21 @@ func Title(c Card, width int, sty styles.Card) string {
 // Options sizes a card's body and says what the host draws in it.
 type Options struct {
 	Width, Height int
-	// Selected is the highlighted control, nil while the card lacks the
-	// keyboard.
-	Selected *Control
+	// The selected monitor stays in view while the composer has focus.
+	Selected Control
+	Focused  bool
 	// Buttons are the host's action labels: the last row, never dropped nor
 	// cut, so the host gives the body at least their width.
 	Buttons []string
+	// Monitors is the expanded alert count; nil keeps it collapsed.
+	Monitors *MonitorList
+}
+
+// MonitorList holds the search result or the notice shown while loading,
+// after an error, or when all monitors have recovered.
+type MonitorList struct {
+	assistant.MonitorMatches
+	Notice string
 }
 
 // blocks group the roles a blank row separates, in reading order.
@@ -89,9 +101,12 @@ const linkRows = 1
 // that still does not fit is returned at its minimum, taller than o.Height,
 // for the host to fall back from.
 func Render(c Card, o Options, sty styles.Card) (string, []components.PlacedButton[Control]) {
-	d := drawer{sty: sty, width: max(1, o.Width), selected: o.Selected}
+	d := drawer{sty: sty, width: max(1, o.Width)}
+	if o.Focused {
+		d.selected = &o.Selected
+	}
 	rows := [roles][]line{
-		Signals: d.signals(c.Signals),
+		Signals: d.signals(c.Signals, o),
 		Metrics: d.metrics(c.Metrics),
 		Context: d.context(c.Context),
 		About:   d.about(c.About),
@@ -104,7 +119,12 @@ func Render(c Card, o Options, sty styles.Card) (string, []components.PlacedButt
 		keep[role] = len(rows[role])
 	}
 	air := true
-	fits := func() bool { return len(stack(rows, keep, air)) <= o.Height }
+	alert := slices.IndexFunc(c.Signals, func(s Span) bool { return s.AlertingMonitors })
+	var list []line
+	if alert >= 0 && o.Monitors != nil {
+		list = d.monitorRows(o.Monitors)
+	}
+	fits := func() bool { return len(stack(rows, keep, air))+len(list) <= o.Height }
 	for _, step := range fitSteps {
 		if fits() {
 			break
@@ -117,6 +137,22 @@ func Render(c Card, o Options, sty styles.Card) (string, []components.PlacedButt
 	}
 	for !fits() && keep[Signals] > 1 {
 		keep[Signals]--
+		if len(list) > 0 && keep[Signals] == alert {
+			// The open count stays beside its rows as other signals fall away.
+			alert--
+			rows[Signals][alert] = rows[Signals][alert+1]
+		}
+	}
+	if len(list) > 0 {
+		// If even one entry cannot fit, let the host try the unframed card.
+		room := max(1, o.Height-len(stack(rows, keep, air)))
+		visible := min(len(list), room)
+		start := 0
+		if o.Selected.Role == Monitors {
+			start = max(0, min(o.Selected.Index-visible+1, len(list)-visible))
+		}
+		rows[Signals] = slices.Insert(rows[Signals][:keep[Signals]], alert+1, list[start:start+visible]...)
+		keep[Signals] += visible
 	}
 	lines := stack(rows, keep, air)
 	text := make([]string, len(lines))
@@ -225,13 +261,43 @@ func spanText(s Span) string {
 	return escape.SingleLine(s.Text) + " " + tagText(s.Ref)
 }
 
-func (d drawer) signals(signals []Span) []line {
+func (d drawer) signals(signals []Span, o Options) []line {
 	lines := make([]line, len(signals))
 	for i, s := range signals {
 		bang := tones[s.Tone].style(d.sty).Render("! ")
-		lines[i] = line{text: bang + d.span(s)}.fit(d.width)
+		l := line{text: bang + d.span(s)}
+		if s.AlertingMonitors && (len(o.Buttons) > 0 || o.Monitors != nil) {
+			ctl := Control{Signals, i}
+			label := "! " + escape.SingleLine(s.Text) + " ▸"
+			if v := o.Monitors; v != nil {
+				label = "Alerting monitors ▾"
+				if n := len(v.Monitors); n > 0 {
+					label += "  ↑↓"
+					if n < v.Total {
+						label += fmt.Sprintf("  showing %d of %d", n, v.Total)
+					}
+				}
+			}
+			l.text = d.pressable(ctl, label, tones[s.Tone].style(d.sty))
+			l.hits = []hit{{ctl: ctl, to: ansi.StringWidth(l.text)}}
+		}
+		lines[i] = l.fit(d.width)
 	}
 	return lines
+}
+
+func (d drawer) monitorRows(list *MonitorList) []line {
+	if list.Notice != "" {
+		return []line{{text: d.sty.Muted.Render(textwrap.CutRight("  "+list.Notice, d.width))}}
+	}
+	rows := make([]line, len(list.Monitors))
+	for i, monitor := range list.Monitors {
+		ctl := Control{Monitors, i}
+		label := cmp.Or(escape.SingleLine(monitor.Name), "monitor:"+strconv.FormatInt(monitor.ID, 10)) + " ›"
+		text := "  " + d.pressable(ctl, label, d.sty.Control)
+		rows[i] = line{text: text, hits: []hit{{ctl: ctl, from: 2, to: ansi.StringWidth(text)}}}.fit(d.width)
+	}
+	return rows
 }
 
 func (d drawer) metrics(metrics []Metric) []line {

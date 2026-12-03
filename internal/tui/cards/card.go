@@ -52,6 +52,8 @@ type Span struct {
 	Text string
 	Tone Tone
 	Ref  Ref
+	// AlertingMonitors opens the tagged monitors counted by this signal.
+	AlertingMonitors bool
 }
 
 type Metric struct {
@@ -68,7 +70,8 @@ const (
 	About
 	Links
 	Prompts
-	Buttons // the host's actions
+	Monitors // rows expanded beneath the tagged monitor count
+	Buttons  // the host's actions
 )
 
 const roles = Buttons + 1

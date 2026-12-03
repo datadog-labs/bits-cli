@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"image"
+	"strconv"
 	"strings"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/datadog-labs/bits-cli/internal/agent"
+	"github.com/datadog-labs/bits-cli/internal/assistant"
 	"github.com/datadog-labs/bits-cli/internal/tui/cards"
 	"github.com/datadog-labs/bits-cli/internal/tui/chat"
 	"github.com/datadog-labs/bits-cli/internal/tui/components"
@@ -30,9 +32,8 @@ type entityCard struct {
 	page   *entityPage  // nil while closed
 	anchor chat.LinkHit // the tag that opened the card
 	task   task         // the page's lookup
-	// messagesTask reads the page's messages. It outlives them, so a reply
-	// for messages the user left is never taken for the next ones'.
-	messagesTask task
+	// detailsTask reads the open list of monitors or incident messages.
+	detailsTask task
 	// controls selects among the parts of the card the last layout placed.
 	controls components.ButtonRow[cards.Control]
 	// pressed holds the control the user pressed until the host carries it
@@ -60,6 +61,7 @@ type entityPage struct {
 	err  error
 	// messages show in place of the card; nil shows the card.
 	messages *incidentMessages
+	monitors *cards.MonitorList
 }
 
 // shown is the card the page shows: the looked-up one, or a card that says
@@ -123,7 +125,7 @@ func (c *entityCard) open() bool { return c.page != nil }
 
 func (c *entityCard) close() {
 	c.task.stop()
-	c.messagesTask.stop()
+	c.detailsTask.stop()
 	c.page, c.pressed = nil, nil
 }
 
@@ -204,7 +206,12 @@ func (m *Model) pressEntityControl(ctl cards.Control) tea.Cmd {
 	p := m.entityCard.page
 	card := p.shown()
 	switch ctl.Role {
-	case cards.Signals, cards.Metrics, cards.About:
+	case cards.Signals:
+		return m.toggleAlertingMonitors()
+	case cards.Monitors:
+		id := p.monitors.Monitors[ctl.Index].ID
+		return m.showEntity(cards.Ref{Kind: cards.Monitor, Key: strconv.FormatInt(id, 10)})
+	case cards.Metrics, cards.About:
 		// Not pressable.
 	case cards.Context:
 		return m.showEntity(card.Context[ctl.Index].Ref)
@@ -243,6 +250,43 @@ func (m *Model) pressEntityControl(ctl cards.Control) tea.Cmd {
 		}
 	}
 	return nil
+}
+
+type alertingMonitorsMsg struct {
+	gen     uint64
+	matches assistant.MonitorMatches
+	err     error
+}
+
+func (m *Model) toggleAlertingMonitors() tea.Cmd {
+	c := &m.entityCard
+	if c.page.monitors != nil {
+		c.detailsTask.stop()
+		c.page.monitors = nil
+		return nil
+	}
+	c.page.monitors = &cards.MonitorList{Notice: "Loading alerting monitors…"}
+	ctx, gen := c.detailsTask.start(context.Background(), entityLookupTimeout)
+	engine, tag := m.engine, c.page.card.Ref.Tag()
+	return func() tea.Msg {
+		matches, err := engine.AlertingMonitors(ctx, tag)
+		return alertingMonitorsMsg{gen: gen, matches: matches, err: err}
+	}
+}
+
+func (c *entityCard) applyMonitors(msg alertingMonitorsMsg) {
+	if msg.gen != c.detailsTask.gen || !c.open() || c.page.monitors == nil {
+		return
+	}
+	c.detailsTask.done()
+	v := c.page.monitors
+	v.MonitorMatches, v.Notice = msg.matches, ""
+	switch {
+	case msg.err != nil:
+		v.Notice = "Could not load monitors. Collapse and reopen to retry."
+	case len(v.Monitors) == 0:
+		v.Notice = "No monitors are currently alerting."
+	}
 }
 
 // cardAttachment is the entity a card's prompts are sent with, as @ search
@@ -296,6 +340,31 @@ func (c *entityCard) Update(msg tea.Msg) (tea.Cmd, bool) {
 			return nil, true
 		}
 	}
+	if list := c.page.monitors; list != nil && len(list.Monitors) > 0 {
+		selected := c.controls.Selected
+		var delta int
+		switch msg := msg.(type) {
+		case tea.KeyPressMsg:
+			if c.focused && (selected.Role == cards.Monitors || selected.Role == cards.Signals) {
+				switch msg.String() {
+				case "down":
+					delta = 1
+				case "up":
+					delta = -1
+				}
+			}
+		case tea.MouseWheelMsg:
+			delta = wheelDirection(msg.Button)
+		}
+		if delta != 0 {
+			index := 0
+			if selected.Role == cards.Monitors {
+				index = max(0, min(selected.Index+delta, len(list.Monitors)-1))
+			}
+			c.controls.Selected = cards.Control{Role: cards.Monitors, Index: index}
+			return nil, true
+		}
+	}
 	pressed, used := c.controls.Update(msg)
 	if pressed || (isClick && used) {
 		ctl := c.controls.Selected
@@ -340,13 +409,9 @@ func (c *entityCard) draw(slot components.Slot) (string, []components.PlacedButt
 	if !c.sendable {
 		card.Prompts = nil
 	}
-	o := cards.Options{}
+	o := cards.Options{Monitors: c.page.monitors, Selected: c.controls.Selected, Focused: c.focused}
 	for _, a := range c.page.actions() {
 		o.Buttons = append(o.Buttons, entityActionLabels[a])
-	}
-	if c.focused {
-		selected := c.controls.Selected
-		o.Selected = &selected
 	}
 	sty := c.theme.Card
 	const dismiss = "ESC x"
@@ -399,8 +464,12 @@ func (c *entityCard) draw(slot components.Slot) (string, []components.PlacedButt
 			origin.Y = layout.Body.Max.Y - 1 + offset.Y
 		}
 		view = lipgloss.PlaceHorizontal(slot.Width, lipgloss.Left, lipgloss.NewStyle().MarginLeft(offset.X).Render(layout.View))
-	case messages == nil && slot.Height >= 2 && width >= buttonsWidth:
+	case messages == nil && slot.Height >= 2 && (width >= buttonsWidth || o.Monitors != nil):
 		o.Width, o.Height = width, slot.Height-1
+		if o.Monitors != nil && (o.Height < 3 || width < buttonsWidth) {
+			// Keep the open count and a monitor row reachable in a short dock.
+			o.Buttons = nil
+		}
 		var body string
 		body, placed = cards.Render(card, o, sty)
 		lines := []string{cards.Title(card, width, sty)}

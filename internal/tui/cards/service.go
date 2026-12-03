@@ -239,7 +239,7 @@ func monitorSignals(counts []assistant.MonitorCount, err error) []Span {
 	for _, state := range monitorStates {
 		for _, c := range counts {
 			if c.Status == state.status && c.Count > 0 {
-				spans = append(spans, Span{Text: count(c.Count, state.nouns), Tone: state.tone})
+				spans = append(spans, Span{Text: count(c.Count, state.nouns), Tone: state.tone, AlertingMonitors: state.status == "Alert"})
 			}
 		}
 	}
