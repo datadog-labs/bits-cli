@@ -14,6 +14,7 @@ import (
 	"github.com/datadog-labs/bits-cli/internal/assistant"
 	"github.com/datadog-labs/bits-cli/internal/browser"
 	"github.com/datadog-labs/bits-cli/internal/tools"
+	"github.com/datadog-labs/bits-cli/internal/tui/cards"
 	"github.com/datadog-labs/bits-cli/internal/tui/chat"
 	conversationview "github.com/datadog-labs/bits-cli/internal/tui/conversations"
 	"github.com/datadog-labs/bits-cli/internal/tui/editor"
@@ -93,6 +94,7 @@ type Model struct {
 	entitySearchActive   bool
 	entitySearchTask     task
 	entitySearchCache    expiringCache[string, assistant.SearchEntitiesResponse]
+	preview              entityPreview
 
 	skillMenu     skillMenu
 	skillsLibrary skillsLibrary
@@ -338,10 +340,12 @@ func newShell() *Model {
 		styles:            theme,
 		searchSessionID:   newSearchSessionID(),
 		entitySearchCache: newExpiringCache[string, assistant.SearchEntitiesResponse](entitySearchCacheTTL, entitySearchCacheMax),
+		preview:           entityPreview{found: newExpiringCache[cards.Ref, cards.Card](entityPreviewTTL, entityPreviewMax)},
 		approvals:         make(map[string]*approvalAsk),
 		resume:            resume{now: time.Now},
 		chatMouseMode:     chatMouseMode(),
 	}
+	m.editor.SetMenuSide(editor.MenuSide{Width: entityPreviewWidth, Shows: entityPreviewShows, Draw: m.drawEntityPreview})
 	m.editor.SetHistorySource(func() []editor.HistoryEntry { return historyEntries(m.state.UserPrompts()) })
 	m.editor.SetQueueRemover(func(id uint64) {
 		if m.engine != nil {

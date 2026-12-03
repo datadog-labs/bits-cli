@@ -46,6 +46,17 @@ func (c *expiringCache[K, V]) put(key K, value V, now time.Time) {
 	}
 }
 
+// peek is get without dropping an expired value, for drawing, which changes
+// nothing.
+func (c *expiringCache[K, V]) peek(key K, now time.Time) (V, bool) {
+	entry, ok := c.entries[key]
+	if ok && now.Before(entry.expiresAt) {
+		return entry.value, true
+	}
+	var none V
+	return none, false
+}
+
 func (c *expiringCache[K, V]) drop(key K) {
 	delete(c.entries, key)
 	c.order = slices.DeleteFunc(c.order, func(k K) bool { return k == key })

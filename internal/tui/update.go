@@ -257,9 +257,11 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, tea.Batch(cmd, m.syncTerminalStatus())
 	}
 
-	loadSkillMenu, loadOffer := m.syncClientSkills(), m.syncResume()
+	// The preview follows the menu however its items change: a key, or
+	// search results arriving.
+	loadSkillMenu, loadOffer, preview := m.syncClientSkills(), m.syncResume(), m.syncEntityPreview()
 	m.relayout()
-	return m, tea.Batch(cmd, loadSkillMenu, loadOffer, m.syncWidgets(), m.syncAnimations(), m.reconcileFocus(), m.reconcilePointerShape(), m.syncTerminalStatus())
+	return m, tea.Batch(cmd, loadSkillMenu, loadOffer, preview, m.syncWidgets(), m.syncAnimations(), m.reconcileFocus(), m.reconcilePointerShape(), m.syncTerminalStatus())
 }
 
 func isDismissKey(msg tea.Msg) bool {
@@ -332,6 +334,13 @@ func (m *Model) dispatch(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case entitySearchDebounceMsg:
 		return m, m.beginEntitySearch(msg)
+
+	case entityPreviewRestMsg:
+		return m, m.lookUpEntityPreview(msg)
+
+	case entityPreviewMsg:
+		m.preview.apply(msg)
+		return m, nil
 
 	case entitySearchResultMsg:
 		m.applyEntitySearchResult(msg)
