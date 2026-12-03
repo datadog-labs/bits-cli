@@ -19,7 +19,7 @@ import (
 // Link is a labeled URL an entity points to, such as a runbook or a repo.
 type Link struct {
 	Name string `json:"name"`
-	Type string `json:"type"` // the catalog's link type (repo, doc, runbook…); "" for team links
+	Type string `json:"type"` // the catalog's link type (repo, doc, runbook…); "" for team and incident links
 	URL  string `json:"url"`
 }
 
@@ -279,6 +279,161 @@ func (c *Client) LookupTeam(ctx context.Context, handle string) (Team, error) {
 		return out, nil
 	}
 	return Team{}, fmt.Errorf("look up team %q: %w", handle, ErrNotFound)
+}
+
+// Monitor is a Datadog monitor.
+type Monitor struct {
+	ID   int64  `json:"id"`
+	Name string `json:"name"`
+	Type string `json:"type"` // query alert, service check, slo alert…
+	// State is the monitor's overall state: OK, Alert, Warn, No Data…
+	State string `json:"overall_state"`
+	// Since is when State began, zero when the server does not say.
+	Since time.Time `json:"overall_state_modified"`
+	// Priority runs from 1, the highest, to 5; 0 when unset.
+	Priority int      `json:"priority"`
+	Query    string   `json:"query"`
+	Tags     []string `json:"tags"`
+}
+
+// LookupMonitor fetches the monitor whose id is id.
+func (c *Client) LookupMonitor(ctx context.Context, id string) (Monitor, error) {
+	var m Monitor
+	if err := c.getJSON(ctx, "/api/v1/monitor/"+url.PathEscape(id), nil, &m); err != nil {
+		return Monitor{}, fmt.Errorf("look up monitor %s: %w", id, err)
+	}
+	return m, nil
+}
+
+// Incident is a Datadog incident.
+type Incident struct {
+	PublicID int64
+	Title    string
+	Severity string // SEV-1 to SEV-5, or UNKNOWN
+	// State is the incident's state: active, stable, resolved, or one the
+	// org defined. Category is what the state means: live, resolved, or
+	// completed.
+	State, Category  string
+	Created          time.Time
+	CustomerImpacted bool
+	// Services are service names, Teams team handles.
+	Services, Teams []string
+	// Channels link the Slack channels the incident is run in.
+	Channels []Link
+}
+
+// LookupIncident fetches the incident whose public id, the number its page
+// shows, is id, and the Slack channels of its integrations.
+func (c *Client) LookupIncident(ctx context.Context, id string) (Incident, error) {
+	type values struct {
+		Value []string `json:"value"`
+	}
+	var document struct {
+		Data struct {
+			Attributes struct {
+				PublicID         int64     `json:"public_id"`
+				Title            string    `json:"title"`
+				Severity         string    `json:"severity"`
+				State            string    `json:"state"`
+				Created          time.Time `json:"created"`
+				CustomerImpacted bool      `json:"customer_impacted"`
+				Fields           struct {
+					Category struct {
+						Value string `json:"value"`
+					} `json:"state_category"`
+					Services values `json:"services"`
+					Teams    values `json:"teams"`
+				} `json:"fields"`
+			} `json:"attributes"`
+		} `json:"data"`
+		Included []struct {
+			Type       string `json:"type"`
+			Attributes struct {
+				// Each integration's metadata has its own shape: a Slack
+				// one lists channels.
+				Metadata struct {
+					Channels []struct {
+						Name string `json:"channel_name"`
+						URL  string `json:"redirect_url"`
+					} `json:"channels"`
+				} `json:"metadata"`
+			} `json:"attributes"`
+		} `json:"included"`
+	}
+	query := url.Values{"include": {"integrations"}}
+	if err := c.getJSON(ctx, "/api/v2/incidents/"+url.PathEscape(id), query, &document); err != nil {
+		return Incident{}, fmt.Errorf("look up incident %s: %w", id, err)
+	}
+	a := document.Data.Attributes
+	out := Incident{
+		PublicID: a.PublicID, Title: a.Title, Severity: a.Severity, State: a.State, Category: a.Fields.Category.Value,
+		Created: a.Created, CustomerImpacted: a.CustomerImpacted, Services: a.Fields.Services.Value, Teams: a.Fields.Teams.Value,
+	}
+	for _, included := range document.Included {
+		if included.Type != "incident_integrations" {
+			continue
+		}
+		for _, ch := range included.Attributes.Metadata.Channels {
+			out.Channels = append(out.Channels, Link{Name: ch.Name, URL: ch.URL})
+		}
+	}
+	return out, nil
+}
+
+// IncidentMessage is a message of an incident's timeline, such as one its
+// responders posted in its Slack channel, or one a bot did.
+type IncidentMessage struct {
+	Author string
+	At     time.Time
+	Text   string // markdown
+}
+
+// incidentTimelineLimit is as many timeline cells as one request reads.
+const incidentTimelineLimit = 1000
+
+// IncidentMessages fetches the messages of the timeline of the incident whose
+// public id is id, in the order they were posted. Other cells, such as state
+// changes, are left out.
+// NOTE: an incident with more cells than incidentTimelineLimit loses the
+// newest; it is the most a page holds.
+func (c *Client) IncidentMessages(ctx context.Context, id string) ([]IncidentMessage, error) {
+	query := url.Values{"page[limit]": {strconv.Itoa(incidentTimelineLimit)}}
+	var document struct {
+		Data []struct {
+			Attributes struct {
+				CellType string `json:"cell_type"`
+				// DisplayTime is when the message was posted, such as in
+				// Slack, which can precede the cell.
+				DisplayTime time.Time `json:"display_time"`
+				Created     time.Time `json:"created"`
+				Content     struct {
+					Author struct {
+						Name string `json:"name"`
+					} `json:"author"`
+					Content string `json:"content"`
+				} `json:"content"`
+			} `json:"attributes"`
+		} `json:"data"`
+	}
+	if err := c.getJSON(ctx, "/api/v2/incidents/"+url.PathEscape(id)+"/timeline", query, &document); err != nil {
+		return nil, fmt.Errorf("read the timeline of incident %s: %w", id, err)
+	}
+	var out []IncidentMessage
+	for _, cell := range document.Data {
+		a := cell.Attributes
+		if a.CellType != "markdown" {
+			continue
+		}
+		at := a.DisplayTime
+		if at.IsZero() {
+			at = a.Created
+		}
+		out = append(out, IncidentMessage{Author: a.Content.Author.Name, At: at, Text: a.Content.Content})
+	}
+	// The server orders cells by when they were made, which a message
+	// imported from Slack can follow by seconds.
+	slices.SortStableFunc(out, func(a, b IncidentMessage) int { return a.At.Compare(b.At) })
+	return out, nil
 }
 
 // getJSON GETs path with query and decodes the JSON response into dst.

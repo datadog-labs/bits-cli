@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"net/url"
 	"slices"
 	"testing"
 
@@ -23,7 +24,7 @@ func TestMarkdownLinkClickOpensDatadogPages(t *testing.T) {
 		{"staging origin", "https://dd.datad0g.com", "[home](https://dd.datad0g.com/apm)", []string{"https://dd.datad0g.com/apm"}},
 		{"external", "https://app.datadoghq.com", "[dashboard](https://evil.example/login)", nil},
 		{"http", "https://app.datadoghq.com", "[dashboard](http://app.datadoghq.com/apm)", nil},
-		{"host marker", "https://acme.ap1.datadoghq.com", "On `host:i-0a4f`.", []string{"https://acme.ap1.datadoghq.com/infrastructure?host=i-0a4f"}},
+		{"host marker", "https://acme.ap1.datadoghq.com", "On `host:i-0a4f`.", []string{"https://acme.ap1.datadoghq.com/infrastructure/hosts?sp=" + url.QueryEscape(`[{"i":"resource-catalog-main-panel","p":{"resourceType":"host","resourceId":"na","hostname":"i-0a4f"}}]`)}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			var opened []string

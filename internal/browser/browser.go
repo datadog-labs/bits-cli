@@ -95,6 +95,24 @@ func (l Links) Resolve(ref string) string {
 	return u.String()
 }
 
+// Route returns the app route a link Resolve returned names: a page on the
+// origin, or a root-relative route while the origin is unknown. Files and
+// other sites, Datadog's included, name no route of this org.
+func (l Links) Route(link string) (*url.URL, bool) {
+	u, err := url.Parse(link)
+	if err != nil {
+		return nil, false
+	}
+	if u.Scheme == "" && u.Host == "" {
+		return u, strings.HasPrefix(u.Path, "/")
+	}
+	origin, err := url.Parse(l.Origin)
+	if err != nil || origin.Host == "" {
+		return nil, false
+	}
+	return u, u.Scheme == origin.Scheme && strings.EqualFold(u.Host, origin.Host)
+}
+
 // fileURLPath returns the path of the file:// URL for name: slash-separated,
 // with a leading slash before a Windows volume (file:///C:/repo).
 func fileURLPath(name string) string {

@@ -221,6 +221,57 @@ func (*Fake) LookupTeam(ctx context.Context, handle string) (assistant.Team, err
 	}, nil
 }
 
+// LookupMonitor knows the demo service's alerting monitor, the one search
+// suggests.
+func (*Fake) LookupMonitor(ctx context.Context, id string) (assistant.Monitor, error) {
+	if err := ctx.Err(); err != nil {
+		return assistant.Monitor{}, err
+	}
+	if id != "12345" {
+		return assistant.Monitor{}, fmt.Errorf("look up monitor %s: %w", id, assistant.ErrNotFound)
+	}
+	return assistant.Monitor{
+		ID: 12345, Name: "API latency is high", Type: "query alert", State: "Alert",
+		Since: time.Now().Add(-14 * time.Minute), Priority: 2,
+		Query: "avg(last_5m):p95:trace.http.request{service:checkout-api,env:prod} > 0.5",
+		Tags:  []string{"service:checkout-api", "team:checkout", "env:prod"},
+	}, nil
+}
+
+// LookupIncident knows the demo service's incident, the one search
+// suggests.
+func (*Fake) LookupIncident(ctx context.Context, id string) (assistant.Incident, error) {
+	if err := ctx.Err(); err != nil {
+		return assistant.Incident{}, err
+	}
+	if id != "42" {
+		return assistant.Incident{}, fmt.Errorf("look up incident %s: %w", id, assistant.ErrNotFound)
+	}
+	return assistant.Incident{
+		PublicID: 42, Title: "Checkout errors", Severity: "SEV-2", State: "active", Category: "live",
+		Created: time.Now().Add(-2 * time.Hour), CustomerImpacted: true,
+		Services: []string{"checkout-api"}, Teams: []string{"checkout"},
+		Channels: []assistant.Link{{Name: "#incident-42", URL: "https://example.com/slack/incident-42"}},
+	}, nil
+}
+
+// IncidentMessages tells how the demo incident went in its Slack channel.
+func (*Fake) IncidentMessages(ctx context.Context, id string) ([]assistant.IncidentMessage, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if id != "42" {
+		return nil, fmt.Errorf("read the timeline of incident %s: %w", id, assistant.ErrNotFound)
+	}
+	start := time.Now().Add(-2 * time.Hour)
+	return []assistant.IncidentMessage{
+		{Author: "Datadog", At: start, Text: "**[Triggered] API latency is high** on `service:checkout-api`"},
+		{Author: "Peter Caldwell", At: start.Add(time.Minute), Text: "I'll take IC. Alex has the page for checkout."},
+		{Author: "Alice Hamlin", At: start.Add(3 * time.Minute), Text: "checkout-api 5xx on /cart/checkout since the v2.14 deploy, see [the monitor](/monitors/12345)."},
+		{Author: "Peter Caldwell", At: start.Add(9 * time.Minute), Text: "Rolling back to v2.13, 3 pods at a time."},
+	}, nil
+}
+
 // SearchEntities keeps demo mode useful without credentials or network access.
 // The fixed mixed catalog exercises the same labels and attachment path as the
 // real suggestions endpoint.

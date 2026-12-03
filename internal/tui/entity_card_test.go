@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"reflect"
-	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -16,6 +15,7 @@ import (
 	"github.com/datadog-labs/bits-cli/internal/agent/fake"
 	"github.com/datadog-labs/bits-cli/internal/assistant"
 	"github.com/datadog-labs/bits-cli/internal/tui/cards"
+	"github.com/datadog-labs/bits-cli/internal/tui/editor"
 )
 
 const entitiesScript = "say(\"Slow `service:checkout-api`, see `service:billing`, `team:nobody`, and `host:i-0a4f`.\")"
@@ -76,7 +76,7 @@ func TestEntityCard(t *testing.T) {
 		// What the card says is the cards package's to test; here, that the
 		// lookups reach it and the host adds its buttons.
 		{name: "a click shows the service", shows: []string{
-			"Checkout API service:checkout-api  ● critical", "! 2 monitors alerting", "team:checkout ›", " Copy tag ", " Open in browser ",
+			"Checkout API service:checkout-api  ● critical", "! 2 monitors alerting", "team:checkout ›", " Add to message ", " Open in browser ",
 		}, focus: focusPrompt},
 		{name: "a click on the same tag closes it", then: func(t *testing.T, m *Model) {
 			if cmd := clickTag(t, m, "service:checkout-api"); m.entityCard.open() {
@@ -95,7 +95,25 @@ func TestEntityCard(t *testing.T) {
 		}, shows: []string{"service:billing  not in the Software Catalog"}, hides: []string{"Checkout API"}, focus: focusPrompt},
 		{name: "an unknown team says so", then: func(t *testing.T, m *Model) {
 			m.Update(msgOf[entityCardMsg](t, clickTag(t, m, "team:nobody")))
-		}, shows: []string{"team:nobody  no Datadog team has this handle", " Copy tag "}, hides: []string{"Open in browser"}, focus: focusPrompt},
+		}, shows: []string{"team:nobody  no Datadog team has this handle"}, hides: []string{"Add to message", "Open in browser"}, focus: focusPrompt},
+		{name: "enter on a card with nothing to press keeps the draft", then: func(t *testing.T, m *Model) {
+			m.editor.SetValue("half a thought")
+			clickTag(t, m, "team:nobody") // still looking up: no buttons
+			m.View()
+			m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+			if got := m.editor.Value(); got != "half a thought" {
+				t.Errorf("draft = %q", got)
+			}
+		}, shows: []string{"team:nobody  looking up…"}, focus: focusPrompt},
+		{name: "enter on a failed card keeps the draft", then: func(t *testing.T, m *Model) {
+			m.editor.SetValue("half a thought")
+			m.Update(msgOf[entityCardMsg](t, clickTag(t, m, "team:nobody")))
+			m.View()
+			m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+			if got := m.editor.Value(); got != "half a thought" {
+				t.Errorf("draft = %q", got)
+			}
+		}, shows: []string{"team:nobody  no Datadog team has this handle"}, focus: focusPrompt},
 		{name: "a stale lookup is dropped", then: func(t *testing.T, m *Model) {
 			stale := msgOf[entityCardMsg](t, clickTag(t, m, "service:billing"))
 			clickTag(t, m, "team:nobody")
@@ -113,7 +131,7 @@ func TestEntityCard(t *testing.T) {
 			m.Update(tea.KeyPressMsg{Code: tea.KeyPgUp})
 		}, shows: []string{"Checkout API"}, focus: focusEditor},
 		{name: "a refit that hides the selection highlights where it went", then: func(_ *testing.T, m *Model) {
-			for range 3 { // from Copy tag back to the link, past both prompts
+			for range 3 { // from Add to message back to the link, past both prompts
 				m.Update(tea.KeyPressMsg{Code: tea.KeyTab, Mod: tea.ModShift})
 				m.View()
 			}
@@ -166,26 +184,26 @@ func TestEntityCardActions(t *testing.T) {
 	drainConversationRemote(t, m)
 	m.View()
 
+	// Until it is looked up, the entity is not added: a team's id is unknown.
 	lookup := clickTag(t, m, "service:checkout-api")
-	if text := viewText(m); !strings.Contains(text, "service:checkout-api  looking up…") || !strings.Contains(text, " Copy tag ") {
+	if text := viewText(m); !strings.Contains(text, "service:checkout-api  looking up…") || strings.Contains(text, "Add to message") {
 		t.Fatalf("no loading card:\n%s", text)
 	}
 	m.Update(msgOf[entityCardMsg](t, lookup))
 	m.View()
 
-	press := func(keys ...rune) tea.Cmd {
-		var cmd tea.Cmd
-		for _, k := range keys {
-			_, cmd = m.Update(tea.KeyPressMsg{Code: k})
-			m.View()
-		}
-		return cmd
+	// Open in browser is selected first; tab then enter adds the entity to
+	// the composer, which takes the keyboard for the message.
+	for _, k := range []rune{tea.KeyTab, tea.KeyEnter} {
+		m.Update(tea.KeyPressMsg{Code: k})
+		m.View()
 	}
-	// Copy tag is selected first and enter presses it.
-	copied := tea.SetClipboard("service:checkout-api")()
-	if msgs := flattenMsgs(t, press(tea.KeyEnter)); !slices.ContainsFunc(msgs, func(msg tea.Msg) bool { return reflect.DeepEqual(msg, copied) }) {
-		t.Errorf("enter did not copy the tag: %v", msgs)
+	want := []editor.Attachment{{Type: "service", ID: "checkout-api", Label: "Checkout API"}}
+	if got := m.editor.Attachments(); !reflect.DeepEqual(got, want) || m.entityCard.open() || m.editor.Value() != "" {
+		t.Errorf("attachments = %+v, card open %v, draft %q; want %+v in an empty composer", got, m.entityCard.open(), m.editor.Value(), want)
 	}
+	openService(t, m)
+
 	// One click presses Open in browser: unlike an approval's buttons, none
 	// needs a second click.
 	_, cmd := m.Update(clickAt(labelAt(t, m, "Open in browser")))
@@ -198,6 +216,85 @@ func TestEntityCardActions(t *testing.T) {
 	msgOf[browserOpenResultMsg](t, cmd)
 	if got := <-opened; got != "https://example.com/runbooks/checkout" {
 		t.Errorf("opened %q", got)
+	}
+}
+
+// originFake is the demo backend on a web origin, as a signed-in backend is.
+type originFake struct {
+	*fake.Fake
+	origin string
+}
+
+func (f originFake) BackendStatus() assistant.BackendStatus {
+	status := f.Fake.BackendStatus()
+	status.WebOrigin = f.origin
+	return status
+}
+
+// A link to a page of the org that shows an entity opens its card, as a tag
+// does; the card opens the link itself. Other pages open at once.
+func TestEntityCardFromLinks(t *testing.T) {
+	const origin = "https://acme.us3.datadoghq.com"
+	script := "say(\"See [the latency monitor](/monitors/12345?from_ts=1), [incident 42](" + origin + "/incidents/42), " +
+		"[its editor](/monitors/12345/edit), [the board](/dashboard/abc), " +
+		"[another site's monitor](https://app.datadoghq.com/monitors/12345), and more.\")"
+	opened := make(chan string, 1)
+	backend := originFake{Fake: &fake.Fake{ContinueDir: t.TempDir(), BundledFixtures: true}, origin: origin}
+	m := New(agent.New(backend, agent.Config{}), Config{
+		OpenURL: func(_ context.Context, url string) error { opened <- url; return nil },
+	})
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 60})
+	setConversationInput(m, script)
+	_, _ = m.submit()
+	drainConversationRemote(t, m)
+	m.View()
+	// The prompt shows the script raw: the answer draws each title before
+	// what follows it.
+	click := func(label string) tea.Cmd {
+		t.Helper()
+		m.selection.clicks.reset()
+		p := labelAt(t, m, label+",")
+		m.Update(clickAt(p))
+		_, cmd := m.Update(tea.MouseReleaseMsg(tea.Mouse{X: p.X, Y: p.Y, Button: tea.MouseLeft}))
+		return cmd
+	}
+
+	m.Update(msgOf[entityCardMsg](t, click("the latency monitor")))
+	if text := viewText(m); !strings.Contains(text, "API latency is high monitor:12345  ● Alert for 14m") ||
+		!strings.Contains(text, "service:checkout-api ›") {
+		t.Fatalf("no monitor card:\n%s", text)
+	}
+	_, cmd := m.Update(clickAt(labelAt(t, m, "Open in browser")))
+	msgOf[browserOpenResultMsg](t, cmd)
+	if got, want := <-opened, origin+"/monitors/12345?from_ts=1"; got != want {
+		t.Errorf("opened %q, want the link %q", got, want)
+	}
+
+	m.Update(msgOf[entityCardMsg](t, click("incident 42")))
+	if text := viewText(m); !strings.Contains(text, "Checkout errors incident:42  ● SEV-2 · active") ||
+		!strings.Contains(text, "! customers impacted") {
+		t.Fatalf("no incident card:\n%s", text)
+	}
+	// The owner opened from the card opens its own page, not the link.
+	_, cmd = m.Update(clickAt(labelAt(t, m, "service:checkout-api ›")))
+	m.Update(msgOf[entityCardMsg](t, cmd))
+	m.View()
+	_, cmd = m.Update(clickAt(labelAt(t, m, "Open in browser")))
+	msgOf[browserOpenResultMsg](t, cmd)
+	if got, want := <-opened, origin+"/apm/entity/service:checkout-api"; got != want {
+		t.Errorf("opened %q, want the service page %q", got, want)
+	}
+
+	for _, link := range []struct{ label, url string }{
+		{"its editor", origin + "/monitors/12345/edit"},
+		{"the board", origin + "/dashboard/abc"},
+		// Ids are the org's: another site's monitor is another monitor.
+		{"another site's monitor", "https://app.datadoghq.com/monitors/12345"},
+	} {
+		msgOf[browserOpenResultMsg](t, click(link.label))
+		if got := <-opened; got != link.url {
+			t.Errorf("%s opened %q, want %q", link.label, got, link.url)
+		}
 	}
 }
 
@@ -249,7 +346,7 @@ func TestEntityCardPrompts(t *testing.T) {
 		openService(t, m)
 		m.state.Queued = append(m.state.Queued, agent.QueuedPrompt{Message: "later"})
 		m.relayout()
-		if text := viewText(m); strings.Contains(text, "› What changed") || !strings.Contains(text, " Copy tag ") {
+		if text := viewText(m); strings.Contains(text, "› What changed") || !strings.Contains(text, " Add to message ") {
 			t.Fatalf("prompts drawn while a message would queue:\n%s", text)
 		}
 	})
@@ -332,11 +429,11 @@ func TestEntityCardLayout(t *testing.T) {
 		width, height int
 		shows, hides  []string
 	}{
-		{80, 30, []string{"ESC x", " Copy tag "}, nil},                                               // the panel
-		{80, 10, []string{" Copy tag "}, []string{"ESC x"}},                                          // the body without the frame
+		{80, 30, []string{"ESC x", " Add to message "}, nil},                                         // the panel
+		{80, 10, []string{" Add to message "}, []string{"ESC x"}},                                    // the body without the frame
 		{50, 30, []string{"Checkout API  ● critical", "ESC x"}, []string{"service:checkout-api  ●"}}, // a narrow title keeps the status
 		// Its title alone, which the jump-to-latest label covers here.
-		{30, 30, nil, []string{" Copy tag ", "ESC x"}},
+		{30, 30, nil, []string{" Add to message ", "ESC x"}},
 	} {
 		t.Run(strconv.Itoa(tc.width)+"x"+strconv.Itoa(tc.height), func(t *testing.T) {
 			m := newFollowUpsModel(t, `say("`+filler+"Slow `service:checkout-api`.\\n\\n"+filler+`")`)
