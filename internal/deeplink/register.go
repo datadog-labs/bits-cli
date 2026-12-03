@@ -20,22 +20,50 @@ const (
 )
 
 // stamp records the last registration, so a chat redoes it only when the
-// binary or the handler changed, or when the last one was incomplete.
+// binary, the handler or where it goes changed, or when the last one was
+// incomplete.
+//
+// NOTE: config directories that share one data directory, through
+// BITS_CONFIG_DIR, each register once, and the last one wins until another's
+// binary changes.
 type stamp struct {
 	Executable     string `json:"executable"`
 	HandlerVersion int    `json:"handler_version"`
 	Scheme         string `json:"scheme"`
-	MimeDefault    bool   `json:"mime_default"`
+	// Target is where the handler is installed, such as the desktop entry.
+	Target string `json:"target"`
+	// MimeDefault records that the handler for Executable is the default. It
+	// is false from before an install changes anything until it succeeds.
+	MimeDefault bool `json:"mime_default"`
 	// Failure identifies the last failure already reported, so the next chats
 	// retry it without printing it again.
 	Failure string `json:"failure,omitempty"`
+}
+
+// handler is how this OS registers links. prepare checks that executable can
+// be registered without changing anything and returns where its handler goes
+// and what it holds; install puts it there and reports whether it became the
+// default.
+type handler struct {
+	prepare func(executable string) (target string, entry []byte, err error)
+	install func(ctx context.Context, target string, entry []byte) (mimeDefault bool, err error)
 }
 
 // Register makes the running binary the handler of datadog-bits-cli:// links
 // unless it already is. It returns an error only the first time a given
 // failure happens.
 func Register(ctx context.Context) error {
-	exe, err := os.Executable()
+	return register(ctx, os.Executable)
+}
+
+// register locates the binary with executable, which tests replace.
+func register(ctx context.Context, executable func() (string, error)) error {
+	// This OS has no handler yet: write nothing, not even a stamp, and do not
+	// locate the binary, which can fail where links are not supported.
+	if handlerVersion == 0 {
+		return nil
+	}
+	exe, err := executable()
 	if err != nil {
 		return fmt.Errorf("locate bits: %w", err)
 	}
@@ -43,17 +71,41 @@ func Register(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("locate bits: %w", err)
 	}
+	tmp := os.TempDir()
+	// A temporary directory that does not resolve cannot hold exe, which
+	// resolved, so comparing its unresolved path is as good.
+	if resolved, err := filepath.EvalSymlinks(tmp); err == nil {
+		tmp = resolved
+	}
+	if transient(exe, tmp) {
+		return nil
+	}
 	dir, err := config.Dir()
 	if err != nil {
 		return err
 	}
-	return ensure(ctx, dir, exe, installHandler)
+	return ensure(ctx, dir, exe, handler{prepare: prepareHandler, install: installHandler})
 }
 
-// ensure runs install for executable unless the stamp in dir shows it is done.
-// install reports whether the handler became the default; when it did not,
-// the next chat tries again.
-func ensure(ctx context.Context, dir, executable string, install func(context.Context, string) (bool, error)) (err error) {
+// transient reports whether executable is a build that is deleted when it
+// exits, such as one go run or go test made, even of a release: registering
+// it would leave links pointing at nothing.
+func transient(executable, tempDir string) bool {
+	if rel, err := filepath.Rel(tempDir, executable); err == nil && filepath.IsLocal(rel) {
+		return true
+	}
+	for part := range strings.SplitSeq(executable, string(filepath.Separator)) {
+		// Go names its build directories go-build followed by digits.
+		if digits, ok := strings.CutPrefix(part, "go-build"); ok && digits != "" && strings.Trim(digits, "0123456789") == "" {
+			return true
+		}
+	}
+	return false
+}
+
+// ensure installs the handler for executable unless the stamp in dir shows it
+// is in place. When it did not become the default, the next chat tries again.
+func ensure(ctx context.Context, dir, executable string, h handler) (err error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
@@ -75,29 +127,50 @@ func ensure(ctx context.Context, dir, executable string, install func(context.Co
 
 	path := filepath.Join(dir, stampFile)
 	prev := loadStamp(path)
-	if prev.Executable == executable && prev.HandlerVersion == handlerVersion && prev.Scheme == scheme && prev.MimeDefault {
-		return nil
-	}
-	mimeDefault, installErr := install(ctx, executable)
-	if installErr == nil {
-		return saveStamp(path, stamp{
-			Executable:     executable,
-			HandlerVersion: handlerVersion,
-			Scheme:         scheme,
-			MimeDefault:    mimeDefault,
-		})
-	}
-	// The chat ended and cut the install short: that is not a failure.
-	if ctx.Err() != nil {
+	installErr := replaceHandler(ctx, path, prev, executable, h)
+	// A chat that ended and cut the install short did not fail: the stamp
+	// is unverified, so the next chat retries.
+	if installErr == nil || ctx.Err() != nil {
 		return nil
 	}
 	failure := failureKey(executable, installErr)
 	if failure == prev.Failure {
 		return nil
 	}
-	// Keep what the last successful install did: it is still in place.
-	prev.Failure = failure
-	return errors.Join(installErr, saveStamp(path, prev))
+	// The saved stamp says what changed before the failure: nothing, or the
+	// handler, if replaceHandler got far enough to mark it unverified.
+	failed := loadStamp(path)
+	failed.Failure = failure
+	return errors.Join(installErr, saveStamp(path, failed))
+}
+
+// replaceHandler installs the handler for executable unless prev shows it in
+// place. Before anything changes, it saves prev as no longer vouching that its
+// handler is the default, so a stamp that no longer describes the installed
+// handler never matches: a rollback to the previous binary after an
+// interrupted install registers again.
+func replaceHandler(ctx context.Context, path string, prev stamp, executable string, h handler) error {
+	target, entry, err := h.prepare(executable)
+	if err != nil {
+		return err
+	}
+	want := stamp{Executable: executable, HandlerVersion: handlerVersion, Scheme: scheme, Target: target, MimeDefault: true}
+	current := prev
+	current.Failure = ""
+	if current == want {
+		return nil
+	}
+	unverified := prev
+	unverified.MimeDefault = false
+	if err := saveStamp(path, unverified); err != nil {
+		return err
+	}
+	mimeDefault, err := h.install(ctx, target, entry)
+	if err != nil {
+		return err
+	}
+	want.MimeDefault = mimeDefault
+	return saveStamp(path, want)
 }
 
 // failureKey identifies a failure by what failed and why, so the same failure
@@ -142,7 +215,7 @@ func writeFile(path string, data []byte) (err error) {
 	}
 	f, err := os.CreateTemp(dir, ".deeplink-*.tmp")
 	if err != nil {
-		return err
+		return replaceError(path, err)
 	}
 	defer func() {
 		if err == nil {

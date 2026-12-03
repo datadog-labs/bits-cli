@@ -6,22 +6,33 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
 	"github.com/gofrs/flock"
 )
 
+const testTarget = "/apps/bits.desktop"
+
+// fakeHandler installs nothing; install counts its calls into calls.
+func fakeHandler(calls *int, mimeDefault bool, installErr error) handler {
+	return handler{
+		prepare: func(string) (string, []byte, error) { return testTarget, nil, nil },
+		install: func(context.Context, string, []byte) (bool, error) {
+			*calls++
+			return mimeDefault, installErr
+		},
+	}
+}
+
 func TestEnsure(t *testing.T) {
 	const exe = "/usr/local/bin/bits"
-	done := stamp{Executable: exe, HandlerVersion: handlerVersion, Scheme: scheme, MimeDefault: true}
-	old := stamp{Executable: "/old/bits", HandlerVersion: handlerVersion, Scheme: scheme, MimeDefault: true}
+	done := stamp{Executable: exe, HandlerVersion: handlerVersion, Scheme: scheme, Target: testTarget, MimeDefault: true}
+	old := stamp{Executable: "/old/bits", HandlerVersion: handlerVersion, Scheme: scheme, Target: testTarget, MimeDefault: true}
+	unverifiedOld := *with(old, func(s *stamp) { s.MimeDefault = false })
 	failed := errors.New("xdg-mime: exit status 1\nusage: xdg-mime ...")
 	failure := fmt.Sprintf("%s v%d: xdg-mime: exit status 1", exe, handlerVersion)
-	with := func(s stamp, change func(*stamp)) *stamp {
-		change(&s)
-		return &s
-	}
 
 	cases := []struct {
 		name       string
@@ -39,23 +50,25 @@ func TestEnsure(t *testing.T) {
 		{name: "matching stamp", prev: &done, wantCalls: 0, want: done},
 		{name: "executable changed", prev: &old, mime: true, wantCalls: 1, want: done},
 		{name: "handler changed", prev: with(done, func(s *stamp) { s.HandlerVersion++ }), mime: true, wantCalls: 1, want: done},
+		{name: "target changed", prev: with(done, func(s *stamp) { s.Target = "/old/apps/bits.desktop" }), mime: true, wantCalls: 1, want: done},
+		{name: "matching stamp with reported failure", prev: with(done, func(s *stamp) { s.Failure = "earlier" }), wantCalls: 0, want: *with(done, func(s *stamp) { s.Failure = "earlier" })},
 		{name: "corrupt stamp", corrupt: true, mime: true, wantCalls: 1, want: done},
 		{name: "matching stamp without default retries", prev: with(done, func(s *stamp) { s.MimeDefault = false }), mime: true, wantCalls: 1, want: done},
 		{name: "install without default", wantCalls: 1, want: *with(done, func(s *stamp) { s.MimeDefault = false })},
 		{name: "success clears failure", prev: with(old, func(s *stamp) { s.Failure = "earlier" }), mime: true, wantCalls: 1, want: done},
 		{
 			name: "install fails", prev: &old, installErr: failed, wantCalls: 1, wantErr: failed,
-			want: *with(old, func(s *stamp) { s.Failure = failure }),
+			want: *with(unverifiedOld, func(s *stamp) { s.Failure = failure }),
 		},
 		{
 			name: "same failure again", prev: with(old, func(s *stamp) { s.Failure = failure }), installErr: failed, wantCalls: 1,
-			want: *with(old, func(s *stamp) { s.Failure = failure }),
+			want: *with(unverifiedOld, func(s *stamp) { s.Failure = failure }),
 		},
 		{
 			name: "different failure", prev: with(old, func(s *stamp) { s.Failure = exe + " v1: other" }), installErr: failed, wantCalls: 1, wantErr: failed,
-			want: *with(old, func(s *stamp) { s.Failure = failure }),
+			want: *with(unverifiedOld, func(s *stamp) { s.Failure = failure }),
 		},
-		{name: "chat ended during install", prev: &old, cancel: true, installErr: context.Canceled, wantCalls: 1, want: old},
+		{name: "chat ended during install", prev: &old, cancel: true, installErr: context.Canceled, wantCalls: 1, want: unverifiedOld},
 		{name: "lock held by another chat", lockHeld: true, mime: true, wantCalls: 0},
 	}
 	for _, tc := range cases {
@@ -93,13 +106,7 @@ func TestEnsure(t *testing.T) {
 				cancel()
 			}
 			calls := 0
-			err := ensure(ctx, dir, exe, func(_ context.Context, executable string) (bool, error) {
-				calls++
-				if executable != exe {
-					t.Errorf("install executable = %q, want %q", executable, exe)
-				}
-				return tc.mime, tc.installErr
-			})
+			err := ensure(ctx, dir, exe, fakeHandler(&calls, tc.mime, tc.installErr))
 			if !errors.Is(err, tc.wantErr) || (err == nil) != (tc.wantErr == nil) {
 				t.Fatalf("ensure error = %v, want %v", err, tc.wantErr)
 			}
@@ -116,23 +123,135 @@ func TestEnsure(t *testing.T) {
 	}
 }
 
-// A failure to write the desktop entry repeats with the same message, so the
-// second chat does not report it again.
+func with(s stamp, change func(*stamp)) *stamp {
+	change(&s)
+	return &s
+}
+
+// An install that fails or is cut off midway may have replaced the handler of
+// the binary registered before it, so both binaries must register again.
+func TestEnsureAfterInterruptedInstall(t *testing.T) {
+	const a, b = "/opt/a/bits", "/opt/b/bits"
+	for _, cancelled := range []bool{false, true} {
+		for _, next := range []string{a, b} {
+			t.Run(fmt.Sprintf("cancelled %v then %s", cancelled, next), func(t *testing.T) {
+				dir := t.TempDir()
+				calls := 0
+				if err := ensure(context.Background(), dir, a, fakeHandler(&calls, true, nil)); err != nil {
+					t.Fatal(err)
+				}
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				interrupted := handler{
+					prepare: func(string) (string, []byte, error) { return testTarget, nil, nil },
+					install: func(context.Context, string, []byte) (bool, error) {
+						if cancelled {
+							cancel()
+						}
+						return false, errors.New("interrupted")
+					},
+				}
+				if err := ensure(ctx, dir, b, interrupted); (err == nil) != cancelled {
+					t.Fatalf("interrupted ensure error = %v", err)
+				}
+				calls = 0
+				if err := ensure(context.Background(), dir, next, fakeHandler(&calls, true, nil)); err != nil || calls != 1 {
+					t.Fatalf("ensure %s = %v with %d installs, want one install", next, err, calls)
+				}
+			})
+		}
+	}
+}
+
+// A failure to write the desktop entry repeats with the same message, which
+// names the entry rather than a temporary file, so the second chat does not
+// report it again.
 func TestEnsureReportsRepeatedWriteFailureOnce(t *testing.T) {
-	root := t.TempDir()
-	dir := filepath.Join(root, "cfg")
-	entry := filepath.Join(root, "applications", "bits.desktop")
-	if err := os.MkdirAll(entry, 0o700); err != nil {
+	cases := []struct {
+		name  string
+		setup func(t *testing.T, apps string)
+	}{
+		{"destination is a directory", func(t *testing.T, apps string) {
+			if err := os.MkdirAll(filepath.Join(apps, "bits.desktop"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"directory is read-only", func(t *testing.T, apps string) {
+			if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+				t.Skip("a read-only directory still accepts new files here")
+			}
+			if err := os.MkdirAll(apps, 0o500); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				if err := os.Chmod(apps, 0o700); err != nil {
+					t.Error(err)
+				}
+			})
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			dir := filepath.Join(root, "cfg")
+			apps := filepath.Join(root, "applications")
+			entry := filepath.Join(apps, "bits.desktop")
+			tc.setup(t, apps)
+			h := handler{
+				prepare: func(string) (string, []byte, error) { return entry, []byte("[Desktop Entry]\n"), nil },
+				install: func(_ context.Context, target string, data []byte) (bool, error) {
+					return true, writeFile(target, data)
+				},
+			}
+			err := ensure(context.Background(), dir, "/usr/local/bin/bits", h)
+			if err == nil || !strings.HasPrefix(err.Error(), "replace "+entry+": ") {
+				t.Fatalf("first ensure error = %v, want it to name %s", err, entry)
+			}
+			if err := ensure(context.Background(), dir, "/usr/local/bin/bits", h); err != nil {
+				t.Fatalf("second ensure error = %v, want the failure reported once", err)
+			}
+		})
+	}
+}
+
+func TestTransient(t *testing.T) {
+	tmp := filepath.FromSlash("/tmp")
+	cases := []struct {
+		path string
+		want bool
+	}{
+		{"/tmp/bits", true},
+		{"/tmp/x/bits", true},
+		{"/home/me/.cache/go-build1234/b001/exe/bits", true},
+		{"/var/folders/go-build5678/b001/exe/bits", true},
+		{"/usr/local/bin/bits", false},
+		{"/home/me/go-builder/bits", false},
+		{"/home/me/go-build-tools/bits", false},
+		{"/home/me/go-build/bits", false},
+		{"/tmpfoo/bits", false},
+	}
+	for _, tc := range cases {
+		if got := transient(filepath.FromSlash(tc.path), tmp); got != tc.want {
+			t.Errorf("transient(%q, %q) = %v, want %v", tc.path, tmp, got, tc.want)
+		}
+	}
+}
+
+// Without a handler on this OS, an opted-in chat writes nothing at all.
+func TestRegisterWithoutHandlerWritesNothing(t *testing.T) {
+	if handlerVersion != 0 {
+		t.Skip("this OS registers a handler")
+	}
+	dir := filepath.Join(t.TempDir(), "cfg")
+	t.Setenv("BITS_CONFIG_DIR", dir)
+	executable := func() (string, error) {
+		t.Error("located the binary")
+		return "/usr/local/bin/bits", nil
+	}
+	if err := register(context.Background(), executable); err != nil {
 		t.Fatal(err)
 	}
-	install := func(context.Context, string) (bool, error) {
-		return true, writeFile(entry, []byte("[Desktop Entry]\n"))
-	}
-	err := ensure(context.Background(), dir, "/usr/local/bin/bits", install)
-	if err == nil || !strings.Contains(err.Error(), "replace "+entry) {
-		t.Fatalf("first ensure error = %v, want it to name %s", err, entry)
-	}
-	if err := ensure(context.Background(), dir, "/usr/local/bin/bits", install); err != nil {
-		t.Fatalf("second ensure error = %v, want the failure reported once", err)
+	if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("config directory: %v, want nothing written", err)
 	}
 }
