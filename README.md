@@ -44,9 +44,9 @@ Datadog tools are built in. Browser sign-in needs no API keys or separate tool
 server. Type `@` to find services, monitors, incidents, and dashboards.
 Click a `service:` or `team:` tag, or a link to a monitor, incident, or
 service, in an answer for a card with what Datadog knows (health, state,
-owner, links) and questions to send about it; an incident's card also shows
-its messages, such as its Slack channel's. Click a `host:` tag to open it in
-Datadog.
+owner, links), questions to send about it, and "Add to message" to attach it
+to your next message as `@` does; an incident's card also shows its messages,
+such as its Slack channel's. Click a `host:` tag to open it in Datadog.
 
 - `/resume` selects a saved conversation.
 - `/fork` (or `/branch`) copies the saved conversation and continues in the copy.

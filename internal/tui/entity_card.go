@@ -79,28 +79,33 @@ func (p *entityPage) shown() cards.Card {
 type entityAction uint8
 
 const (
-	entityCopyTag entityAction = iota
-	entityOpenPage
+	entityOpenPage entityAction = iota
+	entityAddToMessage
 	entityShowMessages
 	entityBack
 )
 
 var entityActionLabels = [...]string{
-	entityCopyTag:      "Copy tag",
 	entityOpenPage:     "Open in browser",
+	entityAddToMessage: "Add to message",
 	entityShowMessages: "Show messages",
 	entityBack:         "Back",
 }
 
 // actions lists the buttons the page offers, in order. Only a looked-up
-// incident has messages to show.
+// entity is added to a message, by what Datadog calls it, such as a team's
+// id; only a looked-up incident has messages to show. Those come after the
+// page, so the button selected first stays when the lookup lands.
 func (p *entityPage) actions() []entityAction {
 	if p.messages != nil {
 		return []entityAction{entityBack}
 	}
-	out := []entityAction{entityCopyTag}
+	var out []entityAction
 	if p.shown().Page != "" {
 		out = append(out, entityOpenPage)
+	}
+	if p.card != nil {
+		out = append(out, entityAddToMessage)
 	}
 	if p.card != nil && p.card.Ref.Kind == cards.Incident {
 		out = append(out, entityShowMessages)
@@ -214,13 +219,16 @@ func (m *Model) pressEntityControl(ctl cards.Control) tea.Cmd {
 		}
 		return m.startTurn(m.engine.StartTurn, in)
 	case cards.Buttons:
-		// The looked-up card names the entity by its tag even when the
-		// request did not.
-		tag := card.Ref.Tag()
 		switch p.actions()[ctl.Index] {
-		case entityCopyTag:
-			return tea.Batch(m.postNotice(notice(chat.NoticeInfo, nil, "Copied %s to clipboard.", tag)), tea.SetClipboard(tag))
+		case entityAddToMessage:
+			// The chip shows what the next message is sent with; the
+			// composer takes the keyboard for it.
+			m.editor.AddAttachment(cardAttachment(card))
+			m.closeEntityCard()
 		case entityOpenPage:
+			// The looked-up card names the entity by its tag even when the
+			// request did not.
+			tag := card.Ref.Tag()
 			page := m.links().Resolve(card.Page)
 			// A card opened from a link opens that link, which can name a
 			// timeframe or a tab.
@@ -290,6 +298,11 @@ func (c *entityCard) Update(msg tea.Msg) (tea.Cmd, bool) {
 	if pressed || (isClick && used) {
 		ctl := c.controls.Selected
 		c.pressed = &ctl
+	}
+	// A focused card whose lookup runs or failed, such as a team's, has
+	// nothing to press, yet the user aims Enter at it, not at the draft.
+	if isKey && key.String() == "enter" && c.focused && c.page.card == nil {
+		used = true
 	}
 	return nil, used
 }
