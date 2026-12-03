@@ -40,6 +40,7 @@ var answerTags = map[string]string{
 	"service:checkout-api": "Slow service:checkout-api",
 	"service:billing":      "see service:billing",
 	"team:nobody":          "team:nobody, and",
+	"host:i-0a4f":          "and host:i-0a4f.",
 }
 
 // clickTag clicks tag in the answer and returns what the release starts.
@@ -93,6 +94,10 @@ func TestEntityCard(t *testing.T) {
 		{name: "another tag replaces it", then: func(t *testing.T, m *Model) {
 			m.Update(msgOf[entityCardMsg](t, clickTag(t, m, "service:billing")))
 		}, shows: []string{"service:billing  not in the Software Catalog"}, hides: []string{"Checkout API"}, focus: focusPrompt},
+		{name: "a host tag opens its inventory card", then: func(t *testing.T, m *Model) {
+			m.Update(tea.WindowSizeMsg{Width: 100, Height: 60})
+			m.Update(msgOf[entityCardMsg](t, clickTag(t, m, "host:i-0a4f")))
+		}, shows: []string{"host:i-0a4f  ● up", "0.75 load", "last reported", "Open in browser"}, focus: focusPrompt},
 		{name: "an unknown team says so", then: func(t *testing.T, m *Model) {
 			m.Update(msgOf[entityCardMsg](t, clickTag(t, m, "team:nobody")))
 		}, shows: []string{"team:nobody  not a Datadog team"}, hides: []string{"Add to message", "Open in browser"}, focus: focusPrompt},

@@ -81,18 +81,31 @@ type Control struct {
 	Index int
 }
 
+// A host alias needs a successful inventory lookup before its canonical
+// Infrastructure page is known.
+func unresolvedCard(ref Ref, status Status) Card {
+	card := Card{Ref: ref, Status: &status}
+	if ref.Kind != Host {
+		card.Page = ref.Page()
+	}
+	return card
+}
+
 // Pending is the card of an entity being looked up.
 func Pending(ref Ref) Card {
-	return Card{Ref: ref, Status: &Status{Text: "looking up…", Tone: Muted}, Page: ref.Page()}
+	return unresolvedCard(ref, Status{Text: "looking up…", Tone: Muted})
 }
 
 // Failed is the card of an entity whose lookup failed with err.
 func Failed(ref Ref, err error) Card {
-	status := &Status{Text: "could not look up", Tone: Warn}
-	if missing := kinds[ref.Kind].missing; missing != "" && errors.Is(err, assistant.ErrNotFound) {
-		status = &Status{Text: missing, Tone: Muted}
+	status := Status{Text: "could not look up", Tone: Warn}
+	switch {
+	case errors.Is(err, assistant.ErrAmbiguousHost):
+		status = Status{Text: "could not identify a unique host", Tone: Warn}
+	case errors.Is(err, assistant.ErrNotFound):
+		status = Status{Text: kinds[ref.Kind].missing, Tone: Muted}
 	}
-	return Card{Ref: ref, Status: status, Page: ref.Page()}
+	return unresolvedCard(ref, status)
 }
 
 // elapsed is d in its largest whole unit: "40s", "14m", "5h", "3d".

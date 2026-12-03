@@ -3,6 +3,7 @@ package assistant
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"reflect"
@@ -378,5 +379,52 @@ func TestIncidentMessages(t *testing.T) {
 		if got[i].Author != want[i].Author || !got[i].At.Equal(want[i].At) || got[i].Text != want[i].Text {
 			t.Errorf("message %d = %+v, want %+v", i, got[i], want[i])
 		}
+	}
+}
+
+func TestLookupHost(t *testing.T) {
+	const name = "web-1"
+	for _, tc := range []struct {
+		name, byHost, byText, want string
+		err                        error
+		wantFilters                []string
+		totalInBareSearch          int
+	}{
+		{"prefer canonical over alias and substring", `[{"name":"web-10"},{"name":"old","aliases":["web-1"]},{"name":"web-1"}]`, "", name, nil, []string{"host:web-1"}, 0},
+		{"alias in bare search", `[]`, `[{"name":"web-10"},{"name":"canonical","aliases":["web-1"],"up":false,"is_muted":true,"metrics":{"load":0},"last_reported_time":1750000000}]`, "canonical", nil, []string{"host:web-1", "web-1"}, 0},
+		{"only partial matches", `[{"name":"web-10"}]`, `[{"name":"web-11","aliases":["web-12"]}]`, "", ErrNotFound, []string{"host:web-1", "web-1"}, 0},
+		{"more candidates than fit on the page", `[]`, `[{"name":"old","aliases":["web-1"]},{},{},{},{}]`, "", ErrAmbiguousHost, []string{"host:web-1", "web-1"}, 6},
+		{"same alias on distinct hosts", `[{"name":"old","aliases":["web-1"]}]`, `[{"name":"new","aliases":["web-1"]}]`, "", ErrAmbiguousHost, []string{"host:web-1", "web-1"}, 0},
+		{"canonical in bare search wins over shared alias", `[{"name":"old","aliases":["web-1"]},{"name":"new","aliases":["web-1"]}]`, `[{"name":"web-1"}]`, name, nil, []string{"host:web-1", "web-1"}, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var filters []string
+			c := testClient(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/api/v1/hosts" || r.URL.Query().Get("count") != "5" {
+					t.Errorf("request = %s", r.URL)
+				}
+				filter := r.URL.Query().Get("filter")
+				filters = append(filters, filter)
+				total := 0
+				rows := tc.byHost
+				if filter == name {
+					rows = tc.byText
+					total = tc.totalInBareSearch
+				}
+				if _, err := fmt.Fprintf(w, `{"host_list":%s,"total_matching":%d}`, rows, total); err != nil {
+					t.Error(err)
+				}
+			})
+			h, err := c.LookupHost(t.Context(), name)
+			if !errors.Is(err, tc.err) || h.Name != tc.want {
+				t.Fatalf("host = %+v, %v; want %q, %v", h, err, tc.want, tc.err)
+			}
+			if !reflect.DeepEqual(filters, tc.wantFilters) {
+				t.Errorf("filters = %q, want %q", filters, tc.wantFilters)
+			}
+			if h.Name == "canonical" && (h.Up == nil || *h.Up || !h.Muted || h.Metrics.Load == nil || *h.Metrics.Load != 0 || h.LastReported != 1750000000) {
+				t.Errorf("alias lost inventory fields: %+v", h)
+			}
+		})
 	}
 }

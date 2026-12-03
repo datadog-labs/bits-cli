@@ -268,6 +268,19 @@ func (*Fake) LookupMonitor(ctx context.Context, id string) (assistant.Monitor, e
 	}, nil
 }
 
+// LookupHost knows the host tagged in the demo transcript.
+func (*Fake) LookupHost(ctx context.Context, name string) (assistant.Host, error) {
+	if err := ctx.Err(); err != nil {
+		return assistant.Host{}, err
+	}
+	if name != "i-0a4f" {
+		return assistant.Host{}, fmt.Errorf("look up host %q: %w", name, assistant.ErrNotFound)
+	}
+	h := assistant.Host{Name: name, Up: new(true), LastReported: time.Now().Add(-time.Minute).Unix()}
+	h.Metrics.Load = new(0.75)
+	return h, nil
+}
+
 // LookupIncident knows the demo service's incident, the one search
 // suggests.
 func (*Fake) LookupIncident(ctx context.Context, id string) (assistant.Incident, error) {

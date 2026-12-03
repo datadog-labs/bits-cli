@@ -170,7 +170,7 @@ func (m *Model) showEntity(ref cards.Ref) tea.Cmd {
 	c.close()
 	c.page = &entityPage{ref: ref}
 	c.controls.Selected = cards.Control{Role: cards.Buttons}
-	if !ref.HasCard() || m.engine == nil || m.searchesBlocked() {
+	if ref == (cards.Ref{}) || m.engine == nil || m.searchesBlocked() {
 		c.page.err = errors.New("entity details are unavailable")
 		return nil
 	}

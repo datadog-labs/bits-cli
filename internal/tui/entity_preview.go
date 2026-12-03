@@ -52,7 +52,7 @@ func (m *Model) syncEntityPreview() tea.Cmd {
 	// sync runs on resize too, so widening the terminal looks it up then.
 	var ref cards.Ref
 	a, ok := m.editor.SelectedAttachment()
-	if r, card := entityWithCard(a); ok && card && m.editor.ShowsMenuSide() {
+	if r, card := cards.SearchRef(a.Type, a.ID); ok && card && m.editor.ShowsMenuSide() {
 		ref = r
 	}
 	if ref == p.ref {
@@ -68,12 +68,6 @@ func (m *Model) syncEntityPreview() tea.Cmd {
 	}
 	gen := p.task.gen
 	return tea.Tick(entityPreviewRest, func(time.Time) tea.Msg { return entityPreviewRestMsg{gen: gen} })
-}
-
-// entityWithCard is the entity a attaches, if it has a card.
-func entityWithCard(a editor.Attachment) (cards.Ref, bool) {
-	ref, ok := cards.SearchRef(a.Type, a.ID)
-	return ref, ok && ref.HasCard()
 }
 
 // lookUpEntityPreview looks up the entity the highlight rested on.
@@ -142,7 +136,7 @@ func entityPreviewShows(items []editor.Candidate) bool {
 		if c.Attachment == nil {
 			return false
 		}
-		_, ok := entityWithCard(*c.Attachment)
+		_, ok := cards.SearchRef(c.Attachment.Type, c.Attachment.ID)
 		return ok
 	})
 }

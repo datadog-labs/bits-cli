@@ -332,6 +332,62 @@ func (r teamResource) team(included []teamLinkResource) Team {
 	return out
 }
 
+// Host contains the inventory fields displayed for a single host.
+type Host struct {
+	Name         string `json:"name"`
+	Up           *bool  `json:"up"`
+	Muted        bool   `json:"is_muted"`
+	LastReported int64  `json:"last_reported_time"` // Unix seconds
+	Metrics      struct {
+		Load *float64 `json:"load"`
+	} `json:"metrics"`
+}
+
+// ErrAmbiguousHost means inventory could not establish a unique host for the name.
+var ErrAmbiguousHost = errors.New("could not resolve a unique host")
+
+// LookupHost looks for an exact name or alias among the first five results
+// of each filter. A host record includes metadata that can run to tens of KB,
+// so the lookup bounds both response size and requests.
+func (c *Client) LookupHost(ctx context.Context, name string) (Host, error) {
+	const limit = 5
+	aliases := make(map[string]Host)
+	var incomplete bool
+	for _, filter := range []string{"host:" + name, name} {
+		var document struct {
+			TotalMatching int `json:"total_matching"`
+			Hosts         []struct {
+				Host
+				Aliases []string `json:"aliases"`
+			} `json:"host_list"`
+		}
+		query := url.Values{"filter": {filter}, "count": {strconv.Itoa(limit)}}
+		if err := c.getJSON(ctx, "/api/v1/hosts", query, &document); err != nil {
+			return Host{}, fmt.Errorf("look up host %q: %w", name, err)
+		}
+		// Another candidate can own the same alias. Only a canonical name
+		// is conclusive when the bounded lookup leaves candidates unread.
+		if total := document.TotalMatching; total > len(document.Hosts) || total == 0 && len(document.Hosts) == limit {
+			incomplete = true
+		}
+		for _, h := range document.Hosts {
+			if h.Name == name {
+				return h.Host, nil
+			}
+			if h.Name != "" && slices.Contains(h.Aliases, name) {
+				aliases[h.Name] = h.Host
+			}
+		}
+	}
+	if incomplete || len(aliases) > 1 {
+		return Host{}, fmt.Errorf("look up host %q: %w", name, ErrAmbiguousHost)
+	}
+	for _, h := range aliases {
+		return h, nil
+	}
+	return Host{}, fmt.Errorf("look up host %q: %w", name, ErrNotFound)
+}
+
 // Monitor is a Datadog monitor.
 type Monitor struct {
 	ID   int64  `json:"id"`
