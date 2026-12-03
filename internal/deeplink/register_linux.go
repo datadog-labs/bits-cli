@@ -128,9 +128,9 @@ func runTool(ctx context.Context, name string, args ...string) ([]byte, error) {
 // Terminal=true lets glib, KDE and xdg-open pick the terminal, where a wrapper
 // command would add a second layer of quoting.
 //
-// NOTE: upstream xdg-open's generic fallback, used without a desktop
-// environment, ignores Terminal=true, so links it opens run without a terminal
-// and fail. Debian and Ubuntu patch it to open a terminal (Debian #964877).
+// NOTE: older upstream xdg-open (without Debian's #964877 change), used with
+// no desktop environment, ignores Terminal=true, so links open without a
+// terminal and fail.
 func desktopEntry(executable string) (string, error) {
 	exe, err := execArg(executable)
 	if err != nil {
