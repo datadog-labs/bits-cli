@@ -72,28 +72,27 @@ type Config struct {
 // on the tea thread; engine and entity-search work return typed messages.
 type Model struct {
 	// Collaborators the model drives.
-	engine                 *agent.Engine
-	events                 <-chan agent.Event // the engine subscription, pumped for the model's lifetime
-	unsubscribe            func()
-	tools                  *agent.ToolSet
-	openURL                func(context.Context, string) error
-	editor                 *editor.Editor
-	quitConfirm            quitConfirm
-	picker                 *conversationview.Model
-	status                 statusview.Model
-	workspace              *workspace.Workspace
-	workspaceDisplayPath   string
-	fileSearchSession      *workspace.FileSearchSession
-	fileSearchQuery        string
-	fileSearchGeneration   uint64
-	fileSearchWaiting      bool
-	entitySearcher         EntitySearcher
-	searchSessionID        string
-	entitySearchQuery      string
-	entitySearchActive     bool
-	entitySearchTask       task
-	entitySearchCache      map[string]entitySearchCacheEntry
-	entitySearchCacheOrder []string
+	engine               *agent.Engine
+	events               <-chan agent.Event // the engine subscription, pumped for the model's lifetime
+	unsubscribe          func()
+	tools                *agent.ToolSet
+	openURL              func(context.Context, string) error
+	editor               *editor.Editor
+	quitConfirm          quitConfirm
+	picker               *conversationview.Model
+	status               statusview.Model
+	workspace            *workspace.Workspace
+	workspaceDisplayPath string
+	fileSearchSession    *workspace.FileSearchSession
+	fileSearchQuery      string
+	fileSearchGeneration uint64
+	fileSearchWaiting    bool
+	entitySearcher       EntitySearcher
+	searchSessionID      string
+	entitySearchQuery    string
+	entitySearchActive   bool
+	entitySearchTask     task
+	entitySearchCache    expiringCache[string, assistant.SearchEntitiesResponse]
 
 	skillMenu     skillMenu
 	skillsLibrary skillsLibrary
@@ -338,7 +337,7 @@ func newShell() *Model {
 		status:            statusview.New(1, 1, theme),
 		styles:            theme,
 		searchSessionID:   newSearchSessionID(),
-		entitySearchCache: make(map[string]entitySearchCacheEntry),
+		entitySearchCache: newExpiringCache[string, assistant.SearchEntitiesResponse](entitySearchCacheTTL, entitySearchCacheMax),
 		approvals:         make(map[string]*approvalAsk),
 		resume:            resume{now: time.Now},
 		chatMouseMode:     chatMouseMode(),

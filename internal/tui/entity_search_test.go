@@ -155,7 +155,7 @@ func TestEntitySearchBlockedByLogoutState(t *testing.T) {
 				t.Fatal("logout allowed queued search to start")
 			}
 			m.applyEntitySearchResult(entitySearchResultMsg{generation: message.generation, query: message.query})
-			if len(m.entitySearchCache) != 0 {
+			if m.entitySearchCache.len() != 0 {
 				t.Fatal("logout accepted search results")
 			}
 			if cmd := m.syncEntitySearch(); cmd != nil || m.entitySearchActive {
@@ -198,7 +198,7 @@ func TestLogoutCancelsEntitySearch(t *testing.T) {
 				t.Fatal("logout did not cancel search")
 			}
 			m.applyEntitySearchResult((<-result).(entitySearchResultMsg))
-			if m.entitySearchActive || m.editor.MenuOpen() || len(m.entitySearchCache) != 0 {
+			if m.entitySearchActive || m.editor.MenuOpen() || m.entitySearchCache.len() != 0 {
 				t.Fatal("search state survived logout transition")
 			}
 			if cmd := m.beginEntitySearch(message); cmd != nil {
@@ -310,7 +310,7 @@ func TestEntitySearchUsesFreshBoundedCache(t *testing.T) {
 	response := assistant.SearchEntitiesResponse{Entities: []assistant.SearchEntity{{
 		CandidateID: "cached", EntityID: "checkout", EntityType: "service", Name: "checkout",
 	}}}
-	m.storeEntitySearch("check", response, time.Now())
+	m.entitySearchCache.put("check", response, time.Now())
 	m.editor.Update(tea.PasteMsg{Content: "@check"})
 	if command := m.syncEntitySearch(); command != nil {
 		t.Fatal("fresh cache entry unexpectedly armed a request")
@@ -319,10 +319,10 @@ func TestEntitySearchUsesFreshBoundedCache(t *testing.T) {
 		t.Fatalf("cached menu = %q", m.editor.MenuView())
 	}
 	for i := range entitySearchCacheMax + 5 {
-		m.storeEntitySearch(string(rune('a'+i)), response, time.Now())
+		m.entitySearchCache.put(string(rune('a'+i)), response, time.Now())
 	}
-	if len(m.entitySearchCache) > entitySearchCacheMax {
-		t.Fatalf("cache size = %d", len(m.entitySearchCache))
+	if m.entitySearchCache.len() > entitySearchCacheMax {
+		t.Fatalf("cache size = %d", m.entitySearchCache.len())
 	}
 }
 
