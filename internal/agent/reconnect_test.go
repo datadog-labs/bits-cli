@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net"
@@ -124,7 +125,7 @@ func TestReconnectStopsWhenStreamRejected(t *testing.T) {
 			if end.Kind != EventError || !end.BackendFailure || !errors.Is(end.Err, assistant.ErrStreamRejected) || !strings.Contains(end.Err.Error(), test.wantReason) {
 				t.Fatalf("terminal event = %+v, want ErrStreamRejected mentioning %q", end, test.wantReason)
 			}
-			if c := e.State().Connection; c != (Connection{}) || subscriptions.Load() != 1 {
+			if c := e.State().Connection(); c != (Connection{}) || subscriptions.Load() != 1 {
 				t.Fatalf("connection = %+v after %d subscriptions, want none after one", c, subscriptions.Load())
 			}
 		})
@@ -327,10 +328,10 @@ func TestMultiAgentReconnectAppliesOnlyToFallbackTurns(t *testing.T) {
 				if want := []string{test.wantReply}; fmt.Sprint(answers) != fmt.Sprint(want) {
 					t.Fatalf("answers = %q, want %q", answers, want)
 				}
-				if c := e.State().Connection; c.Lost.IsZero() || c.Restored.IsZero() {
+				if c := e.State().Connection(); c.Lost.IsZero() || c.Restored.IsZero() {
 					t.Fatalf("connection = %+v, want Lost and Restored recorded", c)
 				}
-			} else if c := e.State().Connection; c != (Connection{}) {
+			} else if c := e.State().Connection(); c != (Connection{}) {
 				t.Fatalf("connection = %+v, want zero on non-reconnecting duplex stream", c)
 			}
 		})
@@ -360,6 +361,47 @@ func TestReplayKeepsTaskPlaces(t *testing.T) {
 	}
 	if want := []string{"prompt", "First part. Second part.", "Task update.", "next"}; fmt.Sprint(got) != fmt.Sprint(want) {
 		t.Fatalf("blocks = %q, want %q", got, want)
+	}
+}
+
+// A later replay in the same turn remaps every earlier outage's anchor too,
+// and an unrecovered later outage leaves earlier recoveries intact.
+func TestReplayKeepsEarlierOutageAnchors(t *testing.T) {
+	text := func(id, s string) assistant.Message { return assistant.AssistantMessage(id, assistant.TextContent(s)) }
+	e := New(nil, Config{})
+	t.Cleanup(e.Close)
+	t1 := time.Date(2025, 1, 2, 3, 4, 5, 0, time.UTC)
+	t2 := t1.Add(time.Minute)
+	t3 := t2.Add(time.Minute)
+	e.do(func() {
+		e.transcript.AppendUser("prompt", nil)
+		e.transcript.AppendMessage(text("live-1", "First part."))
+		e.outages = append(e.outages, Connection{Lost: t1, After: lastBlockID(e.transcript)})
+		(&turn{e: e}).replay([]assistant.Message{text("replay1-1", "First part.")})
+
+		e.transcript.AppendMessage(text("live-2", "Second part."))
+		e.outages = append(e.outages, Connection{Lost: t2, After: lastBlockID(e.transcript)})
+		(&turn{e: e}).replay([]assistant.Message{
+			text("replay2-1", "First part."),
+			text("replay2-2", "Second part."),
+			text("replay2-3", "Third part."),
+		})
+
+		// An unrecovered third outage ends with the turn without dropping the two recoveries.
+		e.outages = append(e.outages, Connection{Lost: t3, After: lastBlockID(e.transcript)})
+		(&turn{e: e, parent: context.Background()}).conclude(errors.New("drop"))
+	})
+	state := e.State()
+	if len(state.Outages) != 2 {
+		t.Fatalf("outages = %+v, want 2 recovered outages", state.Outages)
+	}
+	wantFirst := BlockID{Scope: ScopeMessage, Key: "replay2-1", Kind: assistant.KindText}
+	wantSecond := BlockID{Scope: ScopeMessage, Key: "replay2-2", Kind: assistant.KindText}
+	if state.Outages[0].After != wantFirst || state.Outages[0].Restored.IsZero() {
+		t.Errorf("first outage = %+v, want restored after %s", state.Outages[0], wantFirst)
+	}
+	if state.Outages[1].After != wantSecond || state.Outages[1].Restored.IsZero() {
+		t.Errorf("second outage = %+v, want restored after %s", state.Outages[1], wantSecond)
 	}
 }
 

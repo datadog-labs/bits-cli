@@ -29,6 +29,9 @@ type ChatOptions struct {
 	DisableLocalAccess bool
 	NoUpdateCheck      bool
 	InitialPrompt      string
+	// reconnect follows a turn whose response stream broke, as the TUI
+	// does; a headless run fails instead.
+	reconnect bool
 }
 
 // Execute builds a fresh command tree for args and runs it with ctx, writing

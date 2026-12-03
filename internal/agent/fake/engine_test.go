@@ -144,7 +144,7 @@ func TestReconnectShowsADroppedTurnOnce(t *testing.T) {
 				if got := texts(blocks); !slices.Equal(got, test.want) {
 					t.Fatalf("answer = %q, want %q", got, test.want)
 				}
-				c := engine.State().Connection
+				c := engine.State().Connection()
 				if c.Lost.IsZero() || c.Restored.Sub(c.Lost) < test.lostAtLeast {
 					t.Fatalf("connection = %+v, want an outage of at least %s", c, test.lostAtLeast)
 				}
@@ -225,7 +225,7 @@ func TestReconnectStopsWhenRefused(t *testing.T) {
 		if last.Kind != agent.EventError || !errors.Is(last.Err, assistant.ErrForbidden) {
 			t.Fatalf("last event = %+v, want a forbidden error", last)
 		}
-		if c := engine.State().Connection; c != (agent.Connection{}) || backend.n.Load() != 1 {
+		if c := engine.State().Connection(); c != (agent.Connection{}) || backend.n.Load() != 1 {
 			t.Fatalf("connection = %+v after %d subscriptions, want none after one", c, backend.n.Load())
 		}
 	})
@@ -278,7 +278,7 @@ func TestReconnectKeepsQueuedPromptsWaiting(t *testing.T) {
 		for ev := range follow(t, engine, func() (agent.RunID, error) {
 			return engine.StartTurn(context.Background(), agent.TurnInput{Message: `load("connection.star", "long_outage"); long_outage()`, Tools: set})
 		}) {
-			if !queued && ev.State.Connection.Reconnecting() {
+			if !queued && ev.State.Connection().Reconnecting() {
 				queued = true
 				if _, err := engine.Queue(agent.TurnInput{Message: `say("Next.")`, Tools: set}); err != nil {
 					t.Fatal(err)

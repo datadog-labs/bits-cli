@@ -77,3 +77,4 @@ Every record carries:
 - `Consume` before `Start` or after `run.finished` is rejected, as is a second `Start`.
 - The first writer failure is latched: every later write, including the terminal record, fails, so a recovering writer can never emit a well-formed but incomplete stream.
 - `headless.Run` cancels the turn on the consumer error and reports it as a `failed` outcome; `bits run` maps it to exit `1`.
+- `bits run` does not reconnect. If the response stream drops after the service accepted the prompt, the run fails with exit `1`, and `run.finished.error.message` names the conversation, whose turn may still be running there. Opening `bits --conversation <id>` loads the conversation's saved history rather than following a running turn, so reopen it after the turn finishes to see the rest; keep `--disable-local-access` if the run set it, and `--auth api-key --site <site>` if the run used API-key authentication.
