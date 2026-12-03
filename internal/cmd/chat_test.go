@@ -268,7 +268,7 @@ func TestNewDeepLinksOnlyForStableBuilds(t *testing.T) {
 		want     bool
 	}{
 		{"release", false, "v1.2.3", true},
-		{"release with BITS_NO_DEEP_LINKS", true, "v1.2.3", false},
+		{"release with BITS_NO_DEEP_LINK_REGISTRATION", true, "v1.2.3", false},
 		{"prerelease", false, "v1.2.3-rc.1", false},
 		{"pseudo-version", false, "v0.0.0-20261201000000-0123456789ab", false},
 		{"development", false, "dev-0123456", false},
@@ -321,7 +321,7 @@ func TestDeepLinksReportAfterBackendRound(t *testing.T) {
 		{
 			"failed",
 			func(context.Context) error { return errors.New("xdg-mime: exit status 1") },
-			"Could not register datadog-bits-cli:// links: xdg-mime: exit status 1\nUnset BITS_NO_DEEP_LINKS to stop registering them.\n",
+			"Could not register datadog-bits-cli:// links: xdg-mime: exit status 1\nSet BITS_NO_DEEP_LINK_REGISTRATION=1 to stop registering them.\n",
 		},
 		{
 			"still running",

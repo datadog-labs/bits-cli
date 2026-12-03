@@ -26,10 +26,10 @@ type ChatOptions struct {
 	Site            string
 	PermissionsMode agent.PermissionsMode
 	// DisableLocalAccess opens no workspace, so the session reaches only Datadog.
-	DisableLocalAccess bool
-	NoUpdateCheck      bool
-	NoDeepLinks        bool
-	InitialPrompt      string
+	DisableLocalAccess     bool
+	NoUpdateCheck          bool
+	NoDeepLinkRegistration bool
+	InitialPrompt          string
 }
 
 // Execute builds a fresh command tree for args and runs it with ctx, writing
@@ -121,8 +121,8 @@ func withEnvironment(opts ChatOptions) ChatOptions {
 	}
 	opts.NoUpdateCheck = os.Getenv("BITS_NO_UPDATE_CHECK") == "1"
 	// Deep links are opt-in until the feature is complete: set
-	// BITS_NO_DEEP_LINKS=0 to register.
-	opts.NoDeepLinks = os.Getenv("BITS_NO_DEEP_LINKS") != "0"
+	// BITS_NO_DEEP_LINK_REGISTRATION=0 to register.
+	opts.NoDeepLinkRegistration = os.Getenv("BITS_NO_DEEP_LINK_REGISTRATION") != "0"
 	return opts
 }
 

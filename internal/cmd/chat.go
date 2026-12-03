@@ -34,7 +34,7 @@ func runChat(parent context.Context, opts ChatOptions, stdout, stderr io.Writer)
 	}
 	// Commands may outlive the turn that started them, never the chat.
 	defer func() { err = errors.Join(err, local.Close()) }()
-	links := newDeepLinks(ctx, opts.NoDeepLinks, version.Build(), deeplink.Register)
+	links := newDeepLinks(ctx, opts.NoDeepLinkRegistration, version.Build(), deeplink.Register)
 	root, err := startupModel(ctx, opts, local, checker.Offer(ctx, !opts.NoUpdateCheck), links)
 	if err != nil {
 		return err
@@ -160,7 +160,7 @@ func (d *deepLinks) report(w io.Writer) error {
 		if err == nil {
 			return nil
 		}
-		_, writeErr := fmt.Fprintf(w, "Could not register datadog-bits-cli:// links: %v\nUnset BITS_NO_DEEP_LINKS to stop registering them.\n", err)
+		_, writeErr := fmt.Fprintf(w, "Could not register datadog-bits-cli:// links: %v\nSet BITS_NO_DEEP_LINK_REGISTRATION=1 to stop registering them.\n", err)
 		return writeErr
 	default:
 		return nil
