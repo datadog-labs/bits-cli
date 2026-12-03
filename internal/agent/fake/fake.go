@@ -310,7 +310,7 @@ func (*Fake) SearchEntities(ctx context.Context, in assistant.SearchEntitiesInpu
 		if !slices.Contains(groups, string(entity.EntityType)) {
 			continue
 		}
-		haystack := strings.ToLower(entity.DisplayLabel() + " " + entity.DisplayDetail())
+		haystack := strings.ToLower(entity.DisplayLabel() + " " + string(entity.EntityType) + " " + entity.DisplayDetail())
 		if query != "" && !strings.Contains(haystack, query) {
 			continue
 		}

@@ -315,7 +315,7 @@ func TestEntitySearchUsesFreshBoundedCache(t *testing.T) {
 	if command := m.syncEntitySearch(); command != nil {
 		t.Fatal("fresh cache entry unexpectedly armed a request")
 	}
-	if !strings.Contains(m.editor.MenuView(), "◇ [Service] checkout") {
+	if !strings.Contains(ansi.Strip(m.editor.MenuView()), "checkout") {
 		t.Fatalf("cached menu = %q", m.editor.MenuView())
 	}
 	for i := range entitySearchCacheMax + 5 {
@@ -470,11 +470,8 @@ func TestEntityCandidateInsertsPlainLabel(t *testing.T) {
 	if len(candidates) != 1 {
 		t.Fatalf("candidates = %#v", candidates)
 	}
-	if got, want := candidates[0].Label, "◇ [Dashboard] Test Dashboard"; got != want {
-		t.Fatalf("label = %q, want %q", got, want)
-	}
-	if got, want := candidates[0].Detail, ""; got != want {
-		t.Fatalf("detail = %q, want %q", got, want)
+	if c := candidates[0]; c.Label != "Test Dashboard" || c.Detail != "Test User" || c.Type != "dashboard" {
+		t.Fatalf("row = %q %q %q, want the name, its author, and its type", c.Label, c.Detail, c.Type)
 	}
 	if got, want := candidates[0].Insert, "@Test Dashboard"; got != want {
 		t.Fatalf("insert = %q, want %q", got, want)
@@ -487,7 +484,7 @@ func TestUnknownEntityTypeIsNamedForDisplay(t *testing.T) {
 		Name: `A "quoted" widget`,
 	}}}
 	candidate := entityCandidates(response)[0]
-	if got, want := candidate.Label, `◇ [Custom Widget] A "quoted" widget`; got != want {
+	if got, want := candidate.Label+"|"+candidate.Type, `A "quoted" widget|custom widget`; got != want {
 		t.Fatalf("label = %q, want %q", got, want)
 	}
 	if got, want := candidate.Insert, `@A "quoted" widget`; got != want {
@@ -498,14 +495,17 @@ func TestUnknownEntityTypeIsNamedForDisplay(t *testing.T) {
 func TestEntityCandidateSanitizesTerminalControls(t *testing.T) {
 	unsafeLabel := "dashboard\x1b]52;c;Y2xpcGJvYXJk\a\nforged row"
 	unsafeType := assistant.EntityType("dashboard\x1b[31m")
-	candidate := entityCandidates(assistant.SearchEntitiesResponse{Entities: []assistant.SearchEntity{{
-		CandidateID: "candidate-1", EntityID: "dashboard-1",
-		EntityType: unsafeType, Title: unsafeLabel,
-	}}})[0]
-
-	for field, value := range map[string]string{"label": candidate.Label, "insert": candidate.Insert} {
-		if strings.ContainsAny(value, "\x1b\a\n\r") {
-			t.Fatalf("%s retained terminal controls: %q", field, value)
+	candidates := entityCandidates(assistant.SearchEntitiesResponse{Entities: []assistant.SearchEntity{
+		{CandidateID: "candidate-1", EntityID: "dashboard-1", EntityType: unsafeType, Title: unsafeLabel},
+		// A service reads by its tag, whose value is its id.
+		{CandidateID: "candidate-2", EntityID: "x\x1b]52;c;Y2xpcA==\a", EntityType: "service"},
+	}})
+	candidate := candidates[0]
+	for _, c := range candidates {
+		for field, value := range map[string]string{"label": c.Label, "detail": c.Detail, "type": c.Type, "insert": c.Insert} {
+			if strings.ContainsAny(value, "\x1b\a\n\r") {
+				t.Fatalf("%s of %s retained terminal controls: %q", field, c.ID, value)
+			}
 		}
 	}
 	if candidate.Attachment == nil || candidate.Attachment.ID != "dashboard-1" || candidate.Attachment.Type != string(unsafeType) {
@@ -538,7 +538,7 @@ func TestClickingAComposerChipRemovesIt(t *testing.T) {
 
 	x, y := -1, -1
 	for row, line := range strings.Split(ansi.Strip(m.chatView()), "\n") {
-		if i := strings.Index(line, "Service: checkout-api ×"); i >= 0 {
+		if i := strings.Index(line, "checkout-api service ×"); i >= 0 {
 			x, y = ansi.StringWidth(line[:i]), row
 		}
 	}

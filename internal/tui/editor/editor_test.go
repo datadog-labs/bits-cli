@@ -586,14 +586,14 @@ func TestAutocompleteDetailsUseAlignedColumns(t *testing.T) {
 	e.ta.SetCursorColumn(1)
 	setTestFileResults(e, "", "README.md")
 	e.SetEntityResults("", RemoteReady, []Candidate{{
-		Kind: CandidateEntity, ID: "c1", Label: "◇ [Service] checkout-api",
+		Kind: CandidateEntity, ID: "c1", Label: "checkout-api", Type: "service",
 		Insert: `@"service:checkout-api"`,
 	}})
 	mentions := ansi.Strip(e.MenuView())
 	if !strings.Contains(mentions, "+ README.md") || strings.Contains(mentions, "local") {
 		t.Fatalf("file menu row contains unexpected presentation: %q", mentions)
 	}
-	if !strings.Contains(mentions, "◇ [Service] checkout-api") || strings.Contains(mentions, "APM") {
+	if !strings.Contains(mentions, "checkout-api") || strings.Contains(mentions, "APM") {
 		t.Fatalf("Datadog menu row contains unexpected metadata: %q", mentions)
 	}
 	for lineNo, line := range strings.Split(e.MenuView(), "\n") {
@@ -687,7 +687,7 @@ func TestMixedCandidatesAttachCanonicalEntityAndCanRemoveIt(t *testing.T) {
 	setTestFileResults(e, "engine", "internal/agent/engine.go")
 	attachment := Attachment{Type: "service", ID: "checkout-api", Label: "checkout-api", CandidateID: "candidate-1", SearchFlowID: "flow-1"}
 	e.SetEntityResults("engine", RemoteReady, []Candidate{{
-		Kind: CandidateEntity, ID: "candidate-1", Label: "◇ [Service] checkout-api",
+		Kind: CandidateEntity, ID: "candidate-1", Label: "checkout-api", Type: "service",
 		Insert: `@"service:checkout-api"`, Attachment: &attachment,
 	}})
 	if len(e.menu.items) != 2 || e.menu.items[0].Kind != CandidateFile || e.menu.items[1].Kind != CandidateEntity {
@@ -705,7 +705,7 @@ func TestMixedCandidatesAttachCanonicalEntityAndCanRemoveIt(t *testing.T) {
 	if !strings.Contains(e.Value(), `@"service:checkout-api"`) {
 		t.Fatalf("visible prompt = %q", e.Value())
 	}
-	if !strings.Contains(ansi.Strip(e.View()), "Service: checkout-api ×") {
+	if !strings.Contains(ansi.Strip(e.View()), "checkout-api service ×") {
 		t.Fatalf("editor did not show the attachment chip: %q", ansi.Strip(e.View()))
 	}
 	e.Update(tea.KeyPressMsg{Code: 'x', Mod: tea.ModCtrl})
@@ -724,7 +724,7 @@ func TestMenuAndAttachmentsAreUnicodeSafeAtNarrowWidths(t *testing.T) {
 	e.ta.SetCursorColumn(len([]rune("@déplo")))
 	attachment := Attachment{Type: "workflow", ID: "w1", Label: "Déploiement 東京"}
 	e.SetEntityResults("déplo", RemoteReady, []Candidate{{
-		Kind: CandidateEntity, ID: "c1", Label: "◇ [Workflow] Déploiement 東京 très long",
+		Kind: CandidateEntity, ID: "c1", Label: "Déploiement 東京 très long", Detail: "workflow",
 		Insert: `@"workflow:Déploiement 東京"`, Attachment: &attachment,
 	}})
 	for _, line := range strings.Split(e.MenuView(), "\n") {
@@ -760,7 +760,7 @@ func TestAtSignInsideSelectedEntityDoesNotRestartCompletion(t *testing.T) {
 	e.ta.SetCursorColumn(len([]rune("@api")))
 	attachment := Attachment{Type: "dashboard", ID: "dashboard-1", Label: "API @ prod"}
 	e.SetEntityResults("api", RemoteReady, []Candidate{{
-		Kind: CandidateEntity, ID: "candidate-1", Label: "◇ [Dashboard] API @ prod",
+		Kind: CandidateEntity, ID: "candidate-1", Label: "API @ prod", Detail: "dashboard",
 		Insert: `@dashboard:"API @ prod"`, Attachment: &attachment,
 	}})
 	e.accept()

@@ -659,7 +659,7 @@ func TestUserPromptShowsItsContextAsChipsAbovePromptText(t *testing.T) {
 	}
 	lines := strings.Split(ansi.Strip(rendered), "\n")
 	chips := slices.IndexFunc(lines, func(line string) bool {
-		return strings.Contains(line, "Service: checkout api") && strings.Contains(line, "Image")
+		return strings.Contains(line, "checkout api service") && strings.Contains(line, "image")
 	})
 	prompt := slices.IndexFunc(lines, func(line string) bool { return strings.Contains(line, "› why is it spiking?") })
 	if chips < 0 || prompt != chips+2 || strings.TrimSpace(lines[chips+1]) != "" {

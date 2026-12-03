@@ -628,7 +628,7 @@ func (e *Editor) MenuView() string {
 func (e *Editor) menuWidth() int {
 	w := 0
 	for _, it := range e.menu.items {
-		w = max(w, ansi.StringWidth(it.Label)+ansi.StringWidth(it.Detail)+4)
+		w = max(w, ansi.StringWidth(it.Label)+ansi.StringWidth(it.Detail)+ansi.StringWidth(it.Type)+6)
 	}
 	w = max(w, ansi.StringWidth(e.menu.status))
 	w += e.styles.MenuFrame.GetHorizontalFrameSize() + 2*menuSidePadding
@@ -747,7 +747,7 @@ func (e *Editor) setMenu(items []Candidate, status string) {
 	}
 	choices := make([]components.Choice, len(items))
 	for i, item := range items {
-		choices[i] = components.Choice{Label: item.Label, Detail: item.Detail}
+		choices[i] = components.Choice{Label: item.Label, Detail: item.Detail, Kind: item.Type}
 	}
 	selector := components.NewSelector(choices, e.selectorStyles())
 	selector.SetFillWidth(true)

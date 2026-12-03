@@ -59,7 +59,7 @@ func TestDeletingMentionTextKeepsItsChip(t *testing.T) {
 	if e.Value() != "" || strings.Join(attachmentIDs(e), ",") != "checkout-api" {
 		t.Fatalf("value = %q, attachments = %v", e.Value(), attachmentIDs(e))
 	}
-	if !strings.Contains(ansi.Strip(e.View()), "Service: checkout-api ×") {
+	if !strings.Contains(ansi.Strip(e.View()), "checkout-api service ×") {
 		t.Fatalf("chip disappeared with its text: %q", ansi.Strip(e.View()))
 	}
 }
@@ -80,7 +80,7 @@ func TestClickingAChipRemovesIt(t *testing.T) {
 	attachServices(e, "checkout-api", "payments")
 	before := e.Value()
 
-	x, y := cellOf(t, e, "Service: payments")
+	x, y := cellOf(t, e, "payments service")
 	if !e.Click(x, y) {
 		t.Fatal("click on the chip was not handled")
 	}
@@ -148,7 +148,7 @@ func TestManyChipsCollapseIntoMoreThatTogglesOnClick(t *testing.T) {
 	}
 	view := ansi.Strip(e.View())
 	for _, label := range []string{"checkout-api", "payments-api", "inventory", "shipping"} {
-		if !strings.Contains(view, "Service: "+label+" ×") {
+		if !strings.Contains(view, label+" service ×") {
 			t.Fatalf("expanded row misses %s: %q", label, view)
 		}
 	}
@@ -180,7 +180,7 @@ func TestChipLabelsAreEscaped(t *testing.T) {
 	if strings.Contains(view, "\x1b]52") || strings.Contains(view, "\a") {
 		t.Fatalf("chip rendered a terminal control: %q", view)
 	}
-	if !strings.Contains(ansi.Strip(view), "Service: evil forged ×") {
+	if !strings.Contains(ansi.Strip(view), "evil forged service ×") {
 		t.Fatalf("chip = %q", ansi.Strip(view))
 	}
 }
@@ -207,6 +207,12 @@ func TestRecallingAPromptRestoresItsChips(t *testing.T) {
 		if e.Value() != step.text || strings.Join(attachmentIDs(e), ",") != step.ids {
 			t.Fatalf("after %s: value %q, chips %v; want %q, %q", step.key, e.Value(), attachmentIDs(e), step.text, step.ids)
 		}
+	}
+	// A recalled chip reads as a picked one.
+	e.SetWidth(80)
+	e.Update(historyKeyMsg("up"))
+	if view := ansi.Strip(e.View()); !strings.Contains(view, "b service ×") {
+		t.Fatalf("recalled chip = %q", view)
 	}
 }
 

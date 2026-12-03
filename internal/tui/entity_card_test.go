@@ -198,7 +198,7 @@ func TestEntityCardActions(t *testing.T) {
 		m.Update(tea.KeyPressMsg{Code: k})
 		m.View()
 	}
-	want := []editor.Attachment{{Type: "service", ID: "checkout-api", Label: "Checkout API"}}
+	want := []editor.Attachment{{Type: "service", ID: "checkout-api", Label: "checkout-api"}}
 	if got := m.editor.Attachments(); !reflect.DeepEqual(got, want) || m.entityCard.open() || m.editor.Value() != "" {
 		t.Errorf("attachments = %+v, card open %v, draft %q; want %+v in an empty composer", got, m.entityCard.open(), m.editor.Value(), want)
 	}
@@ -310,7 +310,7 @@ func TestEntityCardPrompts(t *testing.T) {
 		{
 			name:   "service",
 			prompt: "› What changed in checkout-api",
-			want:   assistant.ContextEntity{Type: "service", ID: "checkout-api", Label: "Checkout API"},
+			want:   assistant.ContextEntity{Type: "service", ID: "checkout-api", Label: "checkout-api"},
 		},
 		{
 			name:   "team by its id",

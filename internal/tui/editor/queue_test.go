@@ -49,11 +49,12 @@ func TestQueueNavigationRemovalAndBoundedPreview(t *testing.T) {
 	e.AddAttachment(Attachment{ID: "draft attachment", Type: "service"})
 	var prompts []HistoryEntry
 	for i := range 8 {
-		prompts = append(prompts, HistoryEntry{Text: fmt.Sprintf("prompt %d\n%s", i, strings.Repeat("界", 50)), Attachments: []Attachment{{ID: "one"}, {ID: "two"}}})
+		prompts = append(prompts, HistoryEntry{Text: fmt.Sprintf("prompt %d\n%s", i, strings.Repeat("界", 50)), Attachments: []Attachment{{Type: "service", ID: "one"}, {ID: "two"}}})
 	}
 	queue(e, false, prompts...)
 	view := ansi.Strip(e.QueueView(11))
-	if strings.Contains(view, "Queued") || !strings.Contains(view, "one") || !strings.Contains(view, "two") || !strings.Contains(view, "…") {
+	// A queued chip reads as a picked one.
+	if strings.Contains(view, "Queued") || !strings.Contains(view, "one service") || !strings.Contains(view, "two") || !strings.Contains(view, "…") {
 		t.Fatalf("preview = %q", view)
 	}
 	for _, row := range strings.Split(view, "\n") {

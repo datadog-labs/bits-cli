@@ -180,11 +180,11 @@ func entityCandidates(response assistant.SearchEntitiesResponse) []editor.Candid
 		if displayLabel == "" {
 			displayLabel = "unknown entity"
 		}
-		typeName := components.EntityTypeName(escape.SingleLine(string(entity.EntityType)))
 		id := entity.CandidateID
 		if id == "" {
 			id = string(entity.EntityType) + ":" + entity.EntityID
 		}
+		text := components.EntityChoice(string(entity.EntityType), entity.EntityID, label, entity.DisplayDetail())
 		attachment := editor.Attachment{
 			Type:               string(entity.EntityType),
 			ID:                 entity.EntityID,
@@ -201,7 +201,9 @@ func entityCandidates(response assistant.SearchEntitiesResponse) []editor.Candid
 		items = append(items, editor.Candidate{
 			Kind:       editor.CandidateEntity,
 			ID:         id,
-			Label:      "◇ [" + typeName + "] " + displayLabel,
+			Label:      text.Label,
+			Detail:     text.Detail,
+			Type:       text.Kind,
 			Insert:     "@" + displayLabel,
 			Attachment: &attachment,
 		})

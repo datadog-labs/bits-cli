@@ -10,7 +10,7 @@ func TestChipsThatDoNotFitAreCounted(t *testing.T) {
 	sty := styles.Default(true).Input.Chip
 	var chips []Chip
 	for _, label := range []string{"checkout-api", "payments-api", "inventory", "shipping", "billing", "search"} {
-		chips = append(chips, Chip{Type: "service", Label: label, Removable: true})
+		chips = append(chips, Chip{Text: EntityChoice("service", label, label, ""), Removable: true})
 	}
 	for _, tt := range []struct {
 		name     string
@@ -43,5 +43,22 @@ func TestChipsThatDoNotFitAreCounted(t *testing.T) {
 				t.Fatalf("clicking the count %q gives %d, %v", count.View, index, ok)
 			}
 		})
+	}
+}
+
+func TestEntityChoice(t *testing.T) {
+	for _, tc := range []struct {
+		entityType, id, label, detail string
+		want                          Choice
+	}{
+		{"service", "checkout-api", "checkout-api", "APM", Choice{Label: "checkout-api", Detail: "APM", Kind: "service"}},
+		{"error_tracking_issue", "e1", "", "", Choice{Label: "e1", Kind: "error tracking issue"}},
+		{"image_url", "data:image/png;base64,AAAA", "", "", Choice{Kind: "image"}},
+		// Server text never reaches the terminal as controls.
+		{"dashboard\x1b[31m", "d1", "evil\x1b]52;c;Y2xpcA==\a\nforged", "Ada\a", Choice{Label: "evil forged", Detail: "Ada", Kind: "dashboard"}},
+	} {
+		if got := EntityChoice(tc.entityType, tc.id, tc.label, tc.detail); got != tc.want {
+			t.Errorf("EntityChoice(%q, %q, %q, %q) = %+v, want %+v", tc.entityType, tc.id, tc.label, tc.detail, got, tc.want)
+		}
 	}
 }

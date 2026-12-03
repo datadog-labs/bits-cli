@@ -248,11 +248,13 @@ func (m *Model) pressEntityControl(ctl cards.Control) tea.Cmd {
 // cardAttachment is the entity a card's prompts are sent with, as @ search
 // would attach it.
 func cardAttachment(card cards.Card) editor.Attachment {
-	return editor.Attachment{
-		Type:  card.Ref.Kind.Key(),
-		ID:    cmp.Or(card.Ref.ID, card.Ref.Key),
-		Label: cmp.Or(card.Name, card.Ref.Key),
+	a := editor.Attachment{Type: card.Ref.Kind.Key(), ID: cmp.Or(card.Ref.ID, card.Ref.Key), Label: cmp.Or(card.Name, card.Ref.Key)}
+	// Search knows a service by its name, not its display name: the chip
+	// reads as the same service picked with @ does.
+	if card.Ref.Kind == cards.Service {
+		a.Label = card.Ref.Key
 	}
+	return a
 }
 
 func (c *entityCard) SetStyles(theme styles.Theme) {

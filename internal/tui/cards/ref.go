@@ -30,19 +30,22 @@ const (
 // a tag can name a service the catalog lacks, and a catalog owner can be text
 // that is no team. numeric kinds are keyed by a number. route is the page
 // of a kind whose page is the route and the key, such as /monitors/12345,
-// which ParseLink reads back.
+// which ParseLink reads back. byID kinds are named by their ID, not their
+// key, in search results and message context.
 var kinds = [...]struct {
 	key     string
 	page    func(key string) string
 	route   string
 	missing string
 	numeric bool
+	byID    bool
 }{
 	Service: {key: "service", missing: "not in the Software Catalog", page: func(name string) string {
 		return "/apm/entity/" + url.PathEscape("service:"+name)
 	}},
 	// A team page is /teams/{uuid}/{handle}: the tag has no uuid.
-	Team: {key: "team", missing: "no Datadog team has this handle"},
+	// Search names a team by its UUID and has no handle.
+	Team: {key: "team", missing: "no Datadog team has this handle", byID: true},
 	// The host list opens one host's details in its resource side panel, sp,
 	// which looks the host up by hostname when resourceId is "na".
 	Host: {key: "host", page: func(name string) string {
@@ -146,6 +149,25 @@ func serviceIdentity(identityTags string) (Ref, bool) {
 		return Ref{}, false
 	}
 	return parseKey(Service, service)
+}
+
+// SearchRef returns the entity a search result or a message's context entity
+// of entityType names by id, such as a team by its UUID, or false when the
+// type names no kind or id names no entity of it.
+func SearchRef(entityType, id string) (Ref, bool) {
+	for kind, k := range kinds {
+		if k.key != entityType {
+			continue
+		}
+		if !k.byID {
+			return parseKey(Kind(kind), id)
+		}
+		if id == "" {
+			return Ref{}, false
+		}
+		return Ref{Kind: Kind(kind), ID: id}, true
+	}
+	return Ref{}, false
 }
 
 // Tag returns the entity as the assistant writes it.
