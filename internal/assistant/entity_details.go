@@ -195,16 +195,46 @@ type MonitorCount struct {
 // order.
 func (c *Client) CountMonitors(ctx context.Context, tag string) ([]MonitorCount, error) {
 	// One result per page: only the counts across all matches are read.
-	query := url.Values{"query": {tag}, "per_page": {"1"}}
 	var document struct {
 		Counts struct {
 			Status []MonitorCount `json:"status"`
 		} `json:"counts"`
 	}
-	if err := c.getJSON(ctx, "/api/v1/monitor/search", query, &document); err != nil {
+	if err := c.searchMonitors(ctx, tag, "", 1, &document); err != nil {
 		return nil, fmt.Errorf("count monitors of %q: %w", tag, err)
 	}
 	return document.Counts.Status, nil
+}
+
+// MonitorMatches holds the first page of alerting monitors and the total across pages.
+type MonitorMatches struct {
+	Monitors []MonitorSummary
+	Total    int
+}
+
+// MonitorSummary identifies a search result without fetching its details.
+type MonitorSummary struct {
+	ID   int64  `json:"id"`
+	Name string `json:"name"`
+}
+
+// AlertingMonitors reads up to ten monitors with the tag that are currently in Alert.
+func (c *Client) AlertingMonitors(ctx context.Context, tag string) (MonitorMatches, error) {
+	var document struct {
+		Monitors []MonitorSummary `json:"monitors"`
+		Metadata struct {
+			Total int `json:"total_count"`
+		} `json:"metadata"`
+	}
+	if err := c.searchMonitors(ctx, tag, " status:alert", 10, &document); err != nil {
+		return MonitorMatches{}, fmt.Errorf("list alerting monitors of %q: %w", tag, err)
+	}
+	return MonitorMatches{Monitors: document.Monitors, Total: document.Metadata.Total}, nil
+}
+
+func (c *Client) searchMonitors(ctx context.Context, tag, filter string, limit int, dst any) error {
+	query := url.Values{"query": {tag + filter}, "per_page": {strconv.Itoa(limit)}}
+	return c.getJSON(ctx, "/api/v1/monitor/search", query, dst)
 }
 
 // Team is a Datadog team.

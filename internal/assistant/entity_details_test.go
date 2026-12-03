@@ -218,6 +218,22 @@ func TestCountMonitors(t *testing.T) {
 	}
 }
 
+func TestAlertingMonitors(t *testing.T) {
+	c := testClient(t, func(w http.ResponseWriter, r *http.Request) {
+		if q := r.URL.Query(); r.URL.Path != "/api/v1/monitor/search" || q.Get("query") != "team:checkout status:alert" || q.Get("per_page") != "10" {
+			t.Errorf("request = %s", r.URL)
+		}
+		if _, err := w.Write([]byte(`{"metadata":{"total_count":11},"monitors":[{"id":123,"name":"Checkout errors"}]}`)); err != nil {
+			t.Error(err)
+		}
+	})
+	got, err := c.AlertingMonitors(t.Context(), "team:checkout")
+	want := MonitorMatches{Total: 11, Monitors: []MonitorSummary{{ID: 123, Name: "Checkout errors"}}}
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("matches = %+v, %v; want %+v", got, err, want)
+	}
+}
+
 func TestLookupMonitor(t *testing.T) {
 	for _, tc := range []struct {
 		name, body string

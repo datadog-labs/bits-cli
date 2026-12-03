@@ -207,6 +207,25 @@ func (*Fake) CountMonitors(ctx context.Context, tag string) ([]assistant.Monitor
 	return []assistant.MonitorCount{{Status: "Alert", Count: 2}, {Status: "Warn", Count: 1}, {Status: "OK", Count: 11}}, nil
 }
 
+func (f *Fake) AlertingMonitors(ctx context.Context, tag string) (assistant.MonitorMatches, error) {
+	if err := ctx.Err(); err != nil {
+		return assistant.MonitorMatches{}, err
+	}
+	if tag != "service:checkout-api" && tag != "team:checkout" {
+		return assistant.MonitorMatches{}, nil
+	}
+	var matches assistant.MonitorMatches
+	for _, id := range []string{"12345", "12346"} {
+		m, err := f.LookupMonitor(ctx, id)
+		if err != nil {
+			return assistant.MonitorMatches{}, err
+		}
+		matches.Monitors = append(matches.Monitors, assistant.MonitorSummary{ID: m.ID, Name: m.Name})
+	}
+	matches.Total = len(matches.Monitors)
+	return matches, nil
+}
+
 // LookupTeam knows the team owning the demo service.
 func (*Fake) LookupTeam(ctx context.Context, handle string) (assistant.Team, error) {
 	if err := ctx.Err(); err != nil {
@@ -234,6 +253,9 @@ func (f *Fake) LookupTeamByID(ctx context.Context, id string) (assistant.Team, e
 func (*Fake) LookupMonitor(ctx context.Context, id string) (assistant.Monitor, error) {
 	if err := ctx.Err(); err != nil {
 		return assistant.Monitor{}, err
+	}
+	if id == "12346" {
+		return assistant.Monitor{ID: 12346, Name: "Checkout errors", Type: "query alert", State: "Alert", Tags: []string{"service:checkout-api", "team:checkout"}}, nil
 	}
 	if id != "12345" {
 		return assistant.Monitor{}, fmt.Errorf("look up monitor %s: %w", id, assistant.ErrNotFound)
