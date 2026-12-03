@@ -168,9 +168,9 @@ func TestWithEnvironmentNoDeepLinks(t *testing.T) {
 	}{
 		{"1", true, true},
 		{"0", true, false},
-		{"true", true, false},
-		{"", true, false},
-		{"", false, false},
+		{"true", true, true},
+		{"", true, true},
+		{"", false, true},
 	}
 	for _, tc := range cases {
 		t.Setenv("BITS_NO_DEEP_LINKS", tc.value)

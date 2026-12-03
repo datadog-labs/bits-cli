@@ -69,13 +69,17 @@ formula has the release.
 
 ## Links from Datadog
 
-On Linux, after your first message in an interactive chat, Bits writes
+Registering Bits as the handler for `datadog-bits-cli://` links is off by
+default for now. Set `BITS_NO_DEEP_LINKS=0` to opt in. Then, on Linux, after
+your first message in an interactive chat, Bits writes
 `${XDG_DATA_HOME:-~/.local/share}/applications/datadog-bits-cli-url-handler.desktop`
 and makes it the default handler for `datadog-bits-cli://` links with
 `xdg-mime`. It does this again only when the path of `bits` or the handler
 changes, or when the last attempt failed or found no `xdg-mime`; it reports a
 failure once. A `bits` path containing `%` cannot be registered. Prerelease and
-development builds do not register. Set `BITS_NO_DEEP_LINKS=1` to skip it.
+development builds do not register. Leaving the variable unset, or any value
+other than `0`, turns it off; the [uninstall](#uninstall) steps remove the
+handler.
 
 ## Verify the installer
 

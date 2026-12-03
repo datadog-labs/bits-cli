@@ -321,7 +321,7 @@ func TestDeepLinksReportAfterBackendRound(t *testing.T) {
 		{
 			"failed",
 			func(context.Context) error { return errors.New("xdg-mime: exit status 1") },
-			"Could not register datadog-bits-cli:// links: xdg-mime: exit status 1\nSet BITS_NO_DEEP_LINKS=1 to skip registering them.\n",
+			"Could not register datadog-bits-cli:// links: xdg-mime: exit status 1\nUnset BITS_NO_DEEP_LINKS to stop registering them.\n",
 		},
 		{
 			"still running",

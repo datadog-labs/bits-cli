@@ -120,7 +120,9 @@ func withEnvironment(opts ChatOptions) ChatOptions {
 		opts.InferenceMode = inferenceMode
 	}
 	opts.NoUpdateCheck = os.Getenv("BITS_NO_UPDATE_CHECK") == "1"
-	opts.NoDeepLinks = os.Getenv("BITS_NO_DEEP_LINKS") == "1"
+	// Deep links are opt-in until the feature is complete: set
+	// BITS_NO_DEEP_LINKS=0 to register.
+	opts.NoDeepLinks = os.Getenv("BITS_NO_DEEP_LINKS") != "0"
 	return opts
 }
 

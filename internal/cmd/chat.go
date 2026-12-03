@@ -160,7 +160,7 @@ func (d *deepLinks) report(w io.Writer) error {
 		if err == nil {
 			return nil
 		}
-		_, writeErr := fmt.Fprintf(w, "Could not register datadog-bits-cli:// links: %v\nSet BITS_NO_DEEP_LINKS=1 to skip registering them.\n", err)
+		_, writeErr := fmt.Fprintf(w, "Could not register datadog-bits-cli:// links: %v\nUnset BITS_NO_DEEP_LINKS to stop registering them.\n", err)
 		return writeErr
 	default:
 		return nil
