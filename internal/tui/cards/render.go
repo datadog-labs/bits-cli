@@ -38,7 +38,12 @@ func Title(c Card, width int, sty styles.Card) string {
 		t := tones[st.Tone]
 		status = t.style(sty).Render(t.dot + escape.SingleLine(st.Text))
 	}
-	identity := sty.Key.Render(c.Ref.Kind.Key()+":") + sty.Value.Render(escape.SingleLine(c.Ref.Key))
+	var identity string
+	if c.Ref.Key == "" {
+		identity = sty.Key.Render(tagText(c.Ref))
+	} else {
+		identity = sty.Key.Render(c.Ref.Kind.Key()+":") + sty.Value.Render(escape.SingleLine(c.Ref.Key))
+	}
 	cut := textwrap.CutRight
 	if c.Name != "" {
 		name := sty.Plain.Bold(true).Render(escape.SingleLine(c.Name))
@@ -187,7 +192,14 @@ func (d drawer) pressable(ctl Control, text string, style lipgloss.Style) string
 	return style.Render(text)
 }
 
-func tagText(r Ref) string { return r.Kind.Key() + ":" + escape.SingleLine(r.Key) }
+// tagText is the entity's tag, or its kind alone when its key is unknown,
+// such as a team search named by its UUID.
+func tagText(r Ref) string {
+	if r.Key == "" {
+		return r.Kind.Key()
+	}
+	return r.Kind.Key() + ":" + escape.SingleLine(r.Key)
+}
 
 // span draws s: its text, then its entity's tag.
 func (d drawer) span(s Span) string {

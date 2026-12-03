@@ -9,8 +9,8 @@ import (
 	"github.com/datadog-labs/bits-cli/internal/assistant"
 )
 
-func lookupMonitor(ctx context.Context, engine *agent.Engine, id string) (Card, error) {
-	m, err := engine.LookupMonitor(ctx, id)
+func lookupMonitor(ctx context.Context, engine *agent.Engine, r Ref) (Card, error) {
+	m, err := engine.LookupMonitor(ctx, r.Key)
 	if err != nil {
 		return Card{}, err
 	}

@@ -95,7 +95,7 @@ func TestEntityCard(t *testing.T) {
 		}, shows: []string{"service:billing  not in the Software Catalog"}, hides: []string{"Checkout API"}, focus: focusPrompt},
 		{name: "an unknown team says so", then: func(t *testing.T, m *Model) {
 			m.Update(msgOf[entityCardMsg](t, clickTag(t, m, "team:nobody")))
-		}, shows: []string{"team:nobody  no Datadog team has this handle"}, hides: []string{"Add to message", "Open in browser"}, focus: focusPrompt},
+		}, shows: []string{"team:nobody  not a Datadog team"}, hides: []string{"Add to message", "Open in browser"}, focus: focusPrompt},
 		{name: "enter on a card with nothing to press keeps the draft", then: func(t *testing.T, m *Model) {
 			m.editor.SetValue("half a thought")
 			clickTag(t, m, "team:nobody") // still looking up: no buttons
@@ -113,7 +113,7 @@ func TestEntityCard(t *testing.T) {
 			if got := m.editor.Value(); got != "half a thought" {
 				t.Errorf("draft = %q", got)
 			}
-		}, shows: []string{"team:nobody  no Datadog team has this handle"}, focus: focusPrompt},
+		}, shows: []string{"team:nobody  not a Datadog team"}, focus: focusPrompt},
 		{name: "a stale lookup is dropped", then: func(t *testing.T, m *Model) {
 			stale := msgOf[entityCardMsg](t, clickTag(t, m, "service:billing"))
 			clickTag(t, m, "team:nobody")

@@ -45,7 +45,7 @@ var kinds = [...]struct {
 	}},
 	// A team page is /teams/{uuid}/{handle}: the tag has no uuid.
 	// Search names a team by its UUID and has no handle.
-	Team: {key: "team", missing: "no Datadog team has this handle", byID: true},
+	Team: {key: "team", missing: "not a Datadog team", byID: true},
 	// The host list opens one host's details in its resource side panel, sp,
 	// which looks the host up by hostname when resourceId is "na".
 	Host: {key: "host", page: func(name string) string {
@@ -176,7 +176,7 @@ func (r Ref) Tag() string { return r.Kind.Key() + ":" + r.Key }
 // lookup returns how to look up an entity of the kind for its card, or nil
 // when the kind has no card. A switch, not a kinds field: builders read
 // kinds, so the table cannot hold them.
-func (k Kind) lookup() func(context.Context, *agent.Engine, string) (Card, error) {
+func (k Kind) lookup() func(context.Context, *agent.Engine, Ref) (Card, error) {
 	switch k {
 	case Service:
 		return lookupService
@@ -201,7 +201,7 @@ func Lookup(ctx context.Context, engine *agent.Engine, r Ref) (Card, error) {
 	if lookup == nil {
 		return Card{}, fmt.Errorf("%s has no card", r.Tag())
 	}
-	return lookup(ctx, engine, r.Key)
+	return lookup(ctx, engine, r)
 }
 
 // Page returns the entity's root-relative web route, or "" when it has none

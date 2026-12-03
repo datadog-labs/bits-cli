@@ -31,14 +31,14 @@ type ServiceData struct {
 // lookupService reads the catalog entry, APM health, and monitors of a
 // service at once. Health and monitors that fail to load only lose their
 // part: the catalog decides whether the service is known.
-func lookupService(ctx context.Context, engine *agent.Engine, name string) (Card, error) {
+func lookupService(ctx context.Context, engine *agent.Engine, r Ref) (Card, error) {
 	var (
 		wg sync.WaitGroup
 		d  ServiceData
 	)
-	wg.Go(func() { d.Health, d.HealthErr = engine.LookupServiceHealth(ctx, name) })
-	wg.Go(func() { d.Monitors, d.MonitorsErr = engine.CountMonitors(ctx, "service:"+name) })
-	service, err := engine.LookupService(ctx, name)
+	wg.Go(func() { d.Health, d.HealthErr = engine.LookupServiceHealth(ctx, r.Key) })
+	wg.Go(func() { d.Monitors, d.MonitorsErr = engine.CountMonitors(ctx, "service:"+r.Key) })
+	service, err := engine.LookupService(ctx, r.Key)
 	wg.Wait()
 	if err != nil {
 		return Card{}, err
