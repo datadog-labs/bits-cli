@@ -153,12 +153,11 @@ func TestMarkdownRendererStreamingMatchesFullRender(t *testing.T) {
 }
 
 func FuzzMarkdownRendererStreaming(f *testing.F) {
+	// TestMarkdownRendererStreamingMatchesFullRender already covers fine-grained
+	// steps on the corpus; seed with the coarsest step so regular `go test` runs
+	// stay fast while `go test -fuzz` still mutates both doc and step.
 	for _, doc := range streamedMarkdownCorpus {
-		if len(doc) <= 250 {
-			f.Add(doc, uint8(1))
-		} else {
-			f.Add(doc, uint8(17))
-		}
+		f.Add(doc, uint8(63))
 	}
 	f.Add("intro\n\n[ref][1]\n\npara\n\n[1]: https://example.com\n", uint8(1))
 	f.Add("> > nested\n>\n> ```\n> code\n> ```\n\nafter\n\nend\n", uint8(1))

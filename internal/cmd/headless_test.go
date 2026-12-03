@@ -166,6 +166,16 @@ func TestRunOutcomeExitMapping(t *testing.T) {
 			want:    []string{`"outcome":"failed"`, `"response":"partial"`, `"error":{"message":"Token rate limit exceeded."}`},
 		},
 		{
+			name:   "a dropped stream fails, naming where the turn may still run",
+			prompt: `say("First part. "); drop(); say("Second part.")`,
+			wantErr: func(err error) bool {
+				var exitErr *ExitError
+				return err != nil && !errors.As(err, &exitErr) && errors.Is(err, assistant.ErrStreamBroken) &&
+					strings.Contains(err.Error(), "lost the connection to conversation ") && !strings.Contains(err.Error(), "conversation ;") && strings.Contains(err.Error(), "may still be running there")
+			},
+			want: []string{`"outcome":"failed"`, `"response":"First part. "`, `its turn may still be running there`},
+		},
+		{
 			name:    "cancellation is a runtime failure",
 			prompt:  `say("never")`,
 			ctx:     canceled,

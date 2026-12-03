@@ -209,6 +209,7 @@ func startupModelWithStore(ctx context.Context, opts ChatOptions, store auth.Cre
 		}
 		return engine, nil
 	}
+	opts.reconnect = true
 	engine, err := bound(newEngine(ctx, opts, local.workspace, store))
 	if err == nil {
 		return tui.New(engine, config), nil

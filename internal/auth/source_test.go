@@ -10,6 +10,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -104,9 +105,9 @@ func expiredSession() Session {
 	}
 }
 
-func refreshServer(t *testing.T, requests *atomic.Int32) *httptest.Server {
+func refreshHandler(t *testing.T, requests *atomic.Int32) http.Handler {
 	t.Helper()
-	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests.Add(1)
 		if err := r.ParseForm(); err != nil {
 			t.Errorf("ParseForm: %v", err)
@@ -116,7 +117,20 @@ func refreshServer(t *testing.T, requests *atomic.Int32) *httptest.Server {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = fmt.Fprint(w, `{"access_token":"new-access","refresh_token":"new-refresh","token_type":"Bearer","expires_in":3600}`)
-	}))
+	})
+}
+
+func refreshServer(t *testing.T, requests *atomic.Int32) *httptest.Server {
+	t.Helper()
+	return httptest.NewServer(refreshHandler(t, requests))
+}
+
+func inMemoryClient(h http.Handler) *http.Client {
+	return &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec.Result(), nil
+	})}
 }
 
 func testSource(t *testing.T, session Session, store CredentialStore, tokenURL string, client *http.Client) *Source {
@@ -269,28 +283,30 @@ func TestNewSourceRequiresDurableLoginID(t *testing.T) {
 		{name: "not saved", saveFailures: -1},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			legacy := expiredSession()
-			legacy.LoginID = ""
-			store := newMemoryStore(legacy)
-			store.saveFailures = tt.saveFailures
-			store.saveErr = errors.New("keyring unavailable")
-			store.saveCommitErr = tt.saveCommitErr
-			source, err := NewSource(context.Background(), store, nil)
-			if !tt.durable {
-				if !errors.Is(err, ErrSessionNotDurable) || source != nil {
-					t.Fatalf("NewSource error = %v, want ErrSessionNotDurable without a source", err)
+			synctest.Test(t, func(t *testing.T) {
+				legacy := expiredSession()
+				legacy.LoginID = ""
+				store := newMemoryStore(legacy)
+				store.saveFailures = tt.saveFailures
+				store.saveErr = errors.New("keyring unavailable")
+				store.saveCommitErr = tt.saveCommitErr
+				source, err := NewSource(context.Background(), store, nil)
+				if !tt.durable {
+					if !errors.Is(err, ErrSessionNotDurable) || source != nil {
+						t.Fatalf("NewSource error = %v, want ErrSessionNotDurable without a source", err)
+					}
+					if !sameSession(store.session, legacy) {
+						t.Fatalf("stored session = %#v, want the legacy login unchanged", store.session)
+					}
+					return
 				}
-				if !sameSession(store.session, legacy) {
-					t.Fatalf("stored session = %#v, want the legacy login unchanged", store.session)
+				if err != nil {
+					t.Fatal(err)
 				}
-				return
-			}
-			if err != nil {
-				t.Fatal(err)
-			}
-			if source.loginID == "" || store.session.LoginID != source.loginID || store.saves != 1 {
-				t.Fatalf("source login ID = %q, stored = %#v, saves = %d", source.loginID, store.session, store.saves)
-			}
+				if source.loginID == "" || store.session.LoginID != source.loginID || store.saves != 1 {
+					t.Fatalf("source login ID = %q, stored = %#v, saves = %d", source.loginID, store.session, store.saves)
+				}
+			})
 		})
 	}
 }
@@ -329,53 +345,55 @@ func TestSourceSerializesConcurrentCallsInOneProcess(t *testing.T) {
 }
 
 func TestSourceRetriesRotatedTokenPersistence(t *testing.T) {
-	var requests atomic.Int32
-	server := refreshServer(t, &requests)
-	defer server.Close()
+	synctest.Test(t, func(t *testing.T) {
+		var requests atomic.Int32
+		client := inMemoryClient(refreshHandler(t, &requests))
 
-	initial := expiredSession()
-	store := newMemoryStore(initial)
-	store.saveFailures = 2
-	store.saveErr = errors.New("keyring unavailable")
-	source := testSource(t, initial, store, server.URL, server.Client())
+		initial := expiredSession()
+		store := newMemoryStore(initial)
+		store.saveFailures = 2
+		store.saveErr = errors.New("keyring unavailable")
+		source := testSource(t, initial, store, "https://auth.test/token", client)
 
-	token, err := source.AccessToken(context.Background())
-	if err != nil || token != "new-access" {
-		t.Fatalf("AccessToken = %q, %v", token, err)
-	}
-	if requests.Load() != 1 || source.dirty || store.session.RefreshToken != "new-refresh" {
-		t.Fatalf("requests = %d, dirty = %v, stored = %#v", requests.Load(), source.dirty, store.session)
-	}
+		token, err := source.AccessToken(context.Background())
+		if err != nil || token != "new-access" {
+			t.Fatalf("AccessToken = %q, %v", token, err)
+		}
+		if requests.Load() != 1 || source.dirty || store.session.RefreshToken != "new-refresh" {
+			t.Fatalf("requests = %d, dirty = %v, stored = %#v", requests.Load(), source.dirty, store.session)
+		}
+	})
 }
 
 func TestSourceKeepsRotatedTokenAndRetriesWithoutSecondRefresh(t *testing.T) {
-	var requests atomic.Int32
-	server := refreshServer(t, &requests)
-	defer server.Close()
+	synctest.Test(t, func(t *testing.T) {
+		var requests atomic.Int32
+		client := inMemoryClient(refreshHandler(t, &requests))
 
-	initial := expiredSession()
-	store := newMemoryStore(initial)
-	store.saveFailures = -1
-	store.saveErr = errors.New("keyring unavailable")
-	source := testSource(t, initial, store, server.URL, server.Client())
+		initial := expiredSession()
+		store := newMemoryStore(initial)
+		store.saveFailures = -1
+		store.saveErr = errors.New("keyring unavailable")
+		source := testSource(t, initial, store, "https://auth.test/token", client)
 
-	if _, err := source.AccessToken(context.Background()); !errors.Is(err, ErrSessionNotDurable) {
-		t.Fatalf("first error = %v, want ErrSessionNotDurable", err)
-	}
-	if !source.dirty || source.session.RefreshToken != "new-refresh" || !sameSession(store.session, initial) {
-		t.Fatalf("dirty source = %#v, durable = %#v", source.session, store.session)
-	}
+		if _, err := source.AccessToken(context.Background()); !errors.Is(err, ErrSessionNotDurable) {
+			t.Fatalf("first error = %v, want ErrSessionNotDurable", err)
+		}
+		if !source.dirty || source.session.RefreshToken != "new-refresh" || !sameSession(store.session, initial) {
+			t.Fatalf("dirty source = %#v, durable = %#v", source.session, store.session)
+		}
 
-	store.mu.Lock()
-	store.saveFailures = 0
-	store.mu.Unlock()
-	token, err := source.AccessToken(context.Background())
-	if err != nil || token != "new-access" {
-		t.Fatalf("second AccessToken = %q, %v", token, err)
-	}
-	if requests.Load() != 1 || source.dirty || store.session.RefreshToken != "new-refresh" {
-		t.Fatalf("requests = %d, dirty = %v, stored = %#v", requests.Load(), source.dirty, store.session)
-	}
+		store.mu.Lock()
+		store.saveFailures = 0
+		store.mu.Unlock()
+		token, err := source.AccessToken(context.Background())
+		if err != nil || token != "new-access" {
+			t.Fatalf("second AccessToken = %q, %v", token, err)
+		}
+		if requests.Load() != 1 || source.dirty || store.session.RefreshToken != "new-refresh" {
+			t.Fatalf("requests = %d, dirty = %v, stored = %#v", requests.Load(), source.dirty, store.session)
+		}
+	})
 }
 
 func TestDirtySourceNeverOverwritesReplacementOrDeletion(t *testing.T) {
@@ -660,30 +678,43 @@ func TestSourceRequiresReauthWithoutRefreshToken(t *testing.T) {
 }
 
 func TestSourceCompletesInFlightRotationAfterCallerCancellation(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		time.Sleep(100 * time.Millisecond)
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = fmt.Fprint(w, `{"access_token":"late","refresh_token":"late-refresh","expires_in":3600}`)
-	}))
-	defer server.Close()
-	initial := expiredSession()
-	store := newMemoryStore(initial)
-	store.saveFailures = 1
-	store.saveErr = errors.New("transient keyring failure")
-	source := testSource(t, initial, store, server.URL, server.Client())
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
-	defer cancel()
-	started := time.Now()
-	token, err := source.AccessToken(ctx)
-	if err != nil || token != "late" {
-		t.Fatalf("AccessToken = %q, %v", token, err)
-	}
-	if elapsed := time.Since(started); elapsed < 100*time.Millisecond {
-		t.Fatalf("rotation returned before response after %s", elapsed)
-	}
-	if store.session.RefreshToken != "late-refresh" {
-		t.Fatalf("rotated session was not persisted: %#v", store.session)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		started := make(chan struct{})
+		release := make(chan struct{})
+		var responded atomic.Bool
+		client := inMemoryClient(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			close(started)
+			<-release
+			if err := r.Context().Err(); err != nil {
+				t.Errorf("refresh request canceled with caller: %v", err)
+			}
+			responded.Store(true)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = fmt.Fprint(w, `{"access_token":"late","refresh_token":"late-refresh","expires_in":3600}`)
+		}))
+		initial := expiredSession()
+		store := newMemoryStore(initial)
+		store.saveFailures = 1
+		store.saveErr = errors.New("transient keyring failure")
+		source := testSource(t, initial, store, "https://auth.test/token", client)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		go func() {
+			<-started
+			cancel()
+			close(release)
+		}()
+		token, err := source.AccessToken(ctx)
+		if err != nil || token != "late" {
+			t.Fatalf("AccessToken = %q, %v", token, err)
+		}
+		if !responded.Load() {
+			t.Fatal("rotation returned before server response")
+		}
+		if store.session.RefreshToken != "late-refresh" {
+			t.Fatalf("rotated session was not persisted: %#v", store.session)
+		}
+	})
 }
 
 func TestSourceRejectsReplacementLogin(t *testing.T) {

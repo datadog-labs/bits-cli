@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/datadog-labs/bits-cli/internal/agent"
+	"github.com/datadog-labs/bits-cli/internal/assistant"
 )
 
 // Start carries the run-opening facts a delivery may need.
@@ -75,12 +76,18 @@ func Run(ctx context.Context, engine *agent.Engine, input agent.TurnInput, deliv
 		}
 	}
 
-	blocks := engine.State().Blocks
+	state := engine.State()
+	if errors.Is(turnErr, assistant.ErrStreamBroken) {
+		// A run does not reconnect, but the service accepted the prompt:
+		// say where its turn may still be running.
+		turnErr = fmt.Errorf("lost the connection to conversation %s; its turn may still be running there: %w", state.ConversationID, turnErr)
+	}
+	blocks := state.Blocks
 	outcome, err := classify(completed, denied(blocks, run), turnErr, consumeErr)
 	finishErr := delivery.Finish(Finish{
 		EndedAt:        time.Now(),
 		Outcome:        outcome,
-		ConversationID: engine.State().ConversationID,
+		ConversationID: state.ConversationID,
 		Blocks:         blocks,
 		Err:            err,
 	})

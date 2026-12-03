@@ -243,6 +243,7 @@ func clipboardContains(t *testing.T, m *Model, want string) bool {
 // the live conversation that produced them.
 func TestExportNewAndResumedConversationMatch(t *testing.T) {
 	backend := fake.New()
+	backend.Delay = 0
 	live := New(agent.New(backend, agent.Config{}))
 	for _, prompt := range []string{`say("alpha")`, `say("bravo")`} {
 		setConversationInput(live, prompt)

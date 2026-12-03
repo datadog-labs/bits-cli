@@ -95,6 +95,7 @@ func TestDetachEndsTheEngineSubscription(t *testing.T) {
 }
 
 func TestStartupHandoffKeepsOneAltScreenSession(t *testing.T) {
+	t.Parallel()
 	output := &synchronizedBuffer{}
 	loginModel := loginui.New(context.Background(), func(context.Context, string, <-chan string, func(loginui.BrowserStatus)) error {
 		return nil
@@ -311,6 +312,7 @@ func TestStartupLoginInitializesConversationRestore(t *testing.T) {
 }
 
 func TestStartupPastedCallbackContinuesIntoChat(t *testing.T) {
+	t.Parallel()
 	output := &synchronizedBuffer{}
 	const callback = "pasted callback address"
 	loginModel := loginui.New(context.Background(), func(ctx context.Context, _ string, callbacks <-chan string, report func(loginui.BrowserStatus)) error {

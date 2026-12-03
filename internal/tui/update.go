@@ -62,14 +62,19 @@ type (
 // postNotice adds a session-only message at the current point in the agent
 // transcript. It never enters the engine's transcript or backend.
 func (m *Model) postNotice(n chat.Notice) tea.Cmd {
-	if n.Empty() {
-		return nil
-	}
-	m.nextNoticeID++
 	var after agent.BlockID
 	if blocks := m.state.Blocks; len(blocks) > 0 {
 		after = blocks[len(blocks)-1].ID
 	}
+	return m.postNoticeAfter(after, n)
+}
+
+// postNoticeAfter adds a session-only notice right after the block after.
+func (m *Model) postNoticeAfter(after agent.BlockID, n chat.Notice) tea.Cmd {
+	if n.Empty() {
+		return nil
+	}
+	m.nextNoticeID++
 	m.notices = append(m.notices, chat.NoticeItem{ID: m.nextNoticeID, After: after, Notice: n})
 	if m.list != nil {
 		m.syncTranscript()
@@ -366,7 +371,10 @@ func (m *Model) dispatch(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// events are ignored.
 			cmd = m.applyRunEvent(msg.ev)
 		}
-		return m, tea.Batch(cmd, waitEvent(m.events))
+		return m, tea.Batch(cmd, m.observeConnection(time.Now()), waitEvent(m.events))
+	case reconnectingTickMsg:
+		m.syncTranscript()
+		return m, nil
 
 	case logoutResultMsg:
 		return m.applyLogoutResult(msg)
@@ -1201,4 +1209,5 @@ func (m *Model) relayout() {
 // syncTranscript rebuilds presentation metadata after m.state changes.
 func (m *Model) syncTranscript() {
 	m.list.SetTranscript(m.state.Blocks, m.state.Tasks, m.transcriptNotices())
+	m.list.SetStatus(m.connectionStatus(time.Now()))
 }

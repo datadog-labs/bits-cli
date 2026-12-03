@@ -160,7 +160,7 @@ func (e *Engine) installConversation(conversation *Conversation) {
 	e.resetContext()
 	e.transcript = conversation.transcript
 	e.usage = nil
-	e.connection = Connection{}
+	e.outages = nil
 	e.continuation = conversation.continuation
 	e.queue = nil
 	e.setTasks(conversation.tasks)
