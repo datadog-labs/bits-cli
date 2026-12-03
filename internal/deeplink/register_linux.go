@@ -87,7 +87,8 @@ func applicationsDir() (string, error) {
 	return filepath.Join(home, ".local", "share", "applications"), nil
 }
 
-// runTool runs a tool and returns its output.
+// runTool runs a tool and returns its standard output, which stays free of
+// the warnings tools print on standard error.
 func runTool(ctx context.Context, name string, args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, toolTimeout)
 	defer cancel()
@@ -103,7 +104,10 @@ func runTool(ctx context.Context, name string, args ...string) ([]byte, error) {
 		return err
 	}
 	cmd.WaitDelay = toolWaitDelay
-	out, err := cmd.CombinedOutput()
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	err := cmd.Run()
 	if errors.Is(err, exec.ErrWaitDelay) {
 		// The tool exited successfully but left processes holding its output:
 		// only the exit status matters, and the processes end as they would
@@ -112,13 +116,18 @@ func runTool(ctx context.Context, name string, args ...string) ([]byte, error) {
 		if killErr := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL); killErr != nil && !errors.Is(killErr, syscall.ESRCH) {
 			return nil, fmt.Errorf("%s: %w", name, killErr)
 		}
-		return out, nil
+		return stdout.Bytes(), nil
 	}
 	if err == nil {
-		return out, nil
+		return stdout.Bytes(), nil
 	}
-	if trimmed := bytes.TrimSpace(out); len(trimmed) > 0 {
-		return nil, fmt.Errorf("%s: %w: %s", name, err, trimmed)
+	// Tools explain a failure on standard error, but some only print usage.
+	diagnostics := bytes.TrimSpace(stderr.Bytes())
+	if len(diagnostics) == 0 {
+		diagnostics = bytes.TrimSpace(stdout.Bytes())
+	}
+	if len(diagnostics) > 0 {
+		return nil, fmt.Errorf("%s: %w: %s", name, err, diagnostics)
 	}
 	return nil, fmt.Errorf("%s: %w", name, err)
 }

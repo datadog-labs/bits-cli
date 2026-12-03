@@ -72,10 +72,12 @@ func TestExecArg(t *testing.T) {
 	}
 }
 
-// fakeTool is a tool script that logs its arguments and exits with status,
-// except for xdg-mime query, which it answers with query and queryStatus.
+// fakeTool is a tool script that logs its arguments, prints stderr on
+// standard error, and exits with status, except for xdg-mime query, which it
+// answers with query and queryStatus.
 type fakeTool struct {
 	status      int
+	stderr      string
 	query       string
 	queryStatus int
 }
@@ -91,8 +93,8 @@ func installTools(t *testing.T, tools map[string]fakeTool) string {
 		t.Fatal(err)
 	}
 	for name, tool := range tools {
-		script := fmt.Sprintf("#!/bin/sh\nprintf '%%s\\n' %s \"$@\" >> %s\nif [ \"$1\" = query ]; then printf '%%s\\n' '%s'; exit %d; fi\nexit %d\n",
-			name, log, tool.query, tool.queryStatus, tool.status)
+		script := fmt.Sprintf("#!/bin/sh\nprintf '%%s\\n' %s \"$@\" >> %s\nprintf '%%s' '%s' >&2\nif [ \"$1\" = query ]; then printf '%%s\\n' '%s'; exit %d; fi\nexit %d\n",
+			name, log, tool.stderr, tool.query, tool.queryStatus, tool.status)
 		if err := os.WriteFile(filepath.Join(bin, name), []byte(script), 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -134,7 +136,13 @@ func TestInstallHandler(t *testing.T) {
 		{name: "default not applied", tools: map[string]fakeTool{"xdg-mime": {query: "other.desktop"}}, wantMime: false},
 		{name: "no default", tools: map[string]fakeTool{"xdg-mime": {}}, wantMime: false},
 		{name: "query fails", tools: map[string]fakeTool{"xdg-mime": {query: desktopFile, queryStatus: 4}}, wantMime: false},
-		{name: "xdg-mime fails", tools: map[string]fakeTool{"xdg-mime": {status: 1}, "update-desktop-database": {}}, wantErr: "xdg-mime"},
+		{name: "query warns", tools: map[string]fakeTool{"xdg-mime": {query: desktopFile, stderr: "warning: deprecated"}}, wantMime: true},
+		{name: "xdg-mime fails", tools: map[string]fakeTool{"xdg-mime": {status: 1, stderr: "no write access"}, "update-desktop-database": {}}, wantErr: "xdg-mime: exit status 1: no write access"},
+		{
+			name:    "update-desktop-database fails",
+			tools:   map[string]fakeTool{"xdg-mime": {query: desktopFile}, "update-desktop-database": {status: 1, stderr: "cannot write cache"}},
+			wantErr: "update-desktop-database: exit status 1: cannot write cache",
+		},
 		{name: "relative XDG_DATA_HOME", relativeXDG: true, wantMime: false},
 	}
 	for _, tc := range cases {
@@ -204,6 +212,38 @@ func TestEnsureReinstallsWhenDataDirectoryChanges(t *testing.T) {
 		if got := loadStamp(filepath.Join(dir, stampFile)).Target; got != target {
 			t.Fatalf("stamp target = %q, want %q", got, target)
 		}
+	}
+}
+
+// Warnings a tool prints on standard error do not hide that the default took
+// effect, so the next chat has nothing to do.
+func TestEnsureIgnoresToolWarnings(t *testing.T) {
+	log := installTools(t, map[string]fakeTool{
+		"xdg-mime":                {query: desktopFile, stderr: "warning: deprecated"},
+		"update-desktop-database": {},
+	})
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	dir := filepath.Join(t.TempDir(), "cfg")
+	h := handler{prepare: prepareHandler, install: installHandler}
+	if err := ensure(context.Background(), dir, "/usr/local/bin/bits", h); err != nil {
+		t.Fatal(err)
+	}
+	if s := loadStamp(filepath.Join(dir, stampFile)); !s.MimeDefault {
+		t.Fatalf("stamp = %+v, want the default recorded", s)
+	}
+	ran, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ensure(context.Background(), dir, "/usr/local/bin/bits", h); err != nil {
+		t.Fatal(err)
+	}
+	rerun, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(rerun, ran) {
+		t.Fatalf("the second chat installed again, running %q", rerun[len(ran):])
 	}
 }
 
@@ -317,8 +357,16 @@ func TestRunToolDoesNotWaitForChildren(t *testing.T) {
 				}
 			})
 			ctx, cancel := context.WithCancel(context.Background())
-			defer cancel()
 			result := make(chan error, 1)
+			returned := false
+			// On an early skip or failure, wait for runTool after cancelling,
+			// so the group kill lands before the test binary can exit.
+			defer func() {
+				cancel()
+				if !returned {
+					t.Logf("runTool after the early exit: %v", <-result)
+				}
+			}()
 			go func() {
 				_, err := runTool(ctx, "xdg-mime")
 				result <- err
@@ -341,6 +389,7 @@ func TestRunToolDoesNotWaitForChildren(t *testing.T) {
 			select {
 			case c = <-children:
 			case err := <-result:
+				returned = true
 				// The script waits for the ack below, so it never got that far.
 				t.Fatalf("runTool returned %v before the script started its child", errors.Join(err, pids.Close()))
 			}
@@ -353,6 +402,9 @@ func TestRunToolDoesNotWaitForChildren(t *testing.T) {
 			// The child is not ours to wait for, but its pidfd becomes
 			// readable once it exits, and it never names another process.
 			pidfd, err := unix.PidfdOpen(c.pid, 0)
+			if errors.Is(err, unix.ENOSYS) || errors.Is(err, unix.EPERM) || errors.Is(err, unix.EACCES) {
+				t.Skipf("pidfds unavailable: %v", err)
+			}
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -372,7 +424,9 @@ func TestRunToolDoesNotWaitForChildren(t *testing.T) {
 			if tc.cancel {
 				cancel()
 			}
-			if err := <-result; (err != nil) != tc.wantErr {
+			err = <-result
+			returned = true
+			if (err != nil) != tc.wantErr {
 				t.Fatalf("runTool error = %v, want error %v", err, tc.wantErr)
 			}
 			if elapsed := time.Since(begin); elapsed >= 10*time.Second {
