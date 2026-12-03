@@ -16,8 +16,8 @@ func TestParseTag(t *testing.T) {
 		{"service:checkout-api", Ref{Kind: Service, Key: "checkout-api"}, true, "/apm/entity/service:checkout-api", true},
 		{"service:a/b", Ref{Kind: Service, Key: "a/b"}, true, "/apm/entity/service:a%2Fb", true},
 		{"team:payments", Ref{Kind: Team, Key: "payments"}, true, "", true},
-		{"host:i-0a4f", Ref{Kind: Host, Key: "i-0a4f"}, true, "/infrastructure?host=i-0a4f", false},
-		{"host:a:b&c", Ref{Kind: Host, Key: "a:b&c"}, true, "/infrastructure?host=a%3Ab%26c", false},
+		{"host:i-0a4f", Ref{Kind: Host, Key: "i-0a4f"}, true, "/infrastructure/hosts?sp=" + url.QueryEscape(`[{"i":"resource-catalog-main-panel","p":{"resourceType":"host","resourceId":"na","hostname":"i-0a4f"}}]`), false},
+		{"host:a:b&c", Ref{Kind: Host, Key: "a:b&c"}, true, "/infrastructure/hosts?sp=" + url.QueryEscape(`[{"i":"resource-catalog-main-panel","p":{"resourceType":"host","resourceId":"na","hostname":"a:b\u0026c"}}]`), false},
 		{"monitor:12345", Ref{Kind: Monitor, Key: "12345"}, true, "/monitors/12345", true},
 		{"incident:42", Ref{Kind: Incident, Key: "42"}, true, "/incidents/42", true},
 		{"monitor:latency", Ref{}, false, "", false}, // a monitor is keyed by its number

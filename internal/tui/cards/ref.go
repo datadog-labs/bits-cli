@@ -2,6 +2,7 @@ package cards
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/url"
 	"strconv"
@@ -42,8 +43,15 @@ var kinds = [...]struct {
 	}},
 	// A team page is /teams/{uuid}/{handle}: the tag has no uuid.
 	Team: {key: "team", missing: "no Datadog team has this handle"},
+	// The host list opens one host's details in its resource side panel, sp,
+	// which looks the host up by hostname when resourceId is "na".
 	Host: {key: "host", page: func(name string) string {
-		return "/infrastructure?" + url.Values{"host": {name}}.Encode()
+		hostname, err := json.Marshal(name)
+		if err != nil {
+			return ""
+		}
+		sp := `[{"i":"resource-catalog-main-panel","p":{"resourceType":"host","resourceId":"na","hostname":` + string(hostname) + `}}]`
+		return "/infrastructure/hosts?" + url.Values{"sp": {sp}}.Encode()
 	}},
 	Monitor:  {key: "monitor", route: "/monitors/", missing: "no monitor has this id", numeric: true},
 	Incident: {key: "incident", route: "/incidents/", missing: "no incident has this id", numeric: true},
