@@ -24,17 +24,31 @@ const (
 	linkChars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~%+&=?/:"
 )
 
-// tellTerminal runs theCommand in a new window of each terminal. The script
+// tellTerminal runs theCommand in a window of each terminal. The script
 // holds only the chosen terminal's block: AppleScript loads the terminal's
 // dictionary to compile it, so a block for a terminal that is not installed
 // does not compile.
 //
-// NOTE: when Terminal is not running, do script opens its default window as
-// well as the one for the link.
+// NOTE: Terminal's default "On startup, open: New window" opens a window when
+// it launches, so a link that launches Terminal runs in that window rather
+// than opening a second one. A Terminal that restores windows at launch runs
+// the link in the frontmost one. The wait is bounded, and a Terminal set to
+// open nothing gets a new window.
 var tellTerminal = map[string]string{
-	appleTerminal: `	tell application id "com.apple.Terminal"
+	appleTerminal: `	set wasRunning to running of application id "com.apple.Terminal"
+	tell application id "com.apple.Terminal"
 		activate
-		do script theCommand
+		if not wasRunning then
+			repeat 30 times
+				if (count of windows) > 0 then exit repeat
+				delay 0.1
+			end repeat
+		end if
+		if not wasRunning and (count of windows) > 0 then
+			do script theCommand in window 1
+		else
+			do script theCommand
+		end if
 	end tell`,
 	iTerm2: `	tell application id "com.googlecode.iterm2"
 		activate

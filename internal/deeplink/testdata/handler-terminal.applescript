@@ -11,9 +11,20 @@ on open location theURL
 		display alert "Bits CLI" message "Bits CLI isn't installed anymore." as warning giving up after 10
 		return
 	end if
+	set wasRunning to running of application id "com.apple.Terminal"
 	tell application id "com.apple.Terminal"
 		activate
-		do script theCommand
+		if not wasRunning then
+			repeat 30 times
+				if (count of windows) > 0 then exit repeat
+				delay 0.1
+			end repeat
+		end if
+		if not wasRunning and (count of windows) > 0 then
+			do script theCommand in window 1
+		else
+			do script theCommand
+		end if
 	end tell
 end open location
 
