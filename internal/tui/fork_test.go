@@ -21,7 +21,7 @@ type tuiForkBackend struct {
 	err   error
 }
 
-func (b *tuiForkBackend) ForkConversation(context.Context, string) (*assistant.ConversationSummary, error) {
+func (b *tuiForkBackend) ForkConversation(context.Context, string, string) (*assistant.ConversationSummary, error) {
 	b.calls++
 	if b.err != nil {
 		return nil, b.err

@@ -45,7 +45,7 @@ func (m *Model) startFork(argument string) tea.Cmd {
 		}
 		result := forkResultMsg{generation: generation, ctx: ctx}
 		createCtx, createCancel := context.WithTimeout(ctx, 60*time.Second)
-		summary, err := engine.ForkConversation(createCtx, sourceID)
+		summary, err := engine.ForkConversation(createCtx, sourceID, "")
 		createCancel()
 		if summary != nil {
 			result.targetID = summary.ConversationID
