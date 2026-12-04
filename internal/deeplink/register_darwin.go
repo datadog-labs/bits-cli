@@ -35,32 +35,31 @@ app.isNil() ? "" : app.path.js;`
 
 func linkTerminal() string { return terminalFor(os.Getenv("TERM_PROGRAM")) }
 
-// prepareHandler returns the applet's source for executable and terminal, and
-// the bundle in ~/Applications it is built into.
-func prepareHandler(executable, terminal string) (string, []byte, error) {
+// prepareHandler returns the applet's source for executable and terminal, the
+// bundle in ~/Applications it is built into, and for iTerm2 the login shell
+// it runs bits through.
+func prepareHandler(executable, terminal string) (string, []byte, string, error) {
 	var shell string
 	if terminal == iTerm2 {
 		shell = loginShell()
 	}
 	script, err := handlerScript(executable, terminal, shell)
 	if err != nil {
-		return "", nil, err
+		return "", nil, "", err
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
-		return "", nil, err
+		return "", nil, "", err
 	}
-	return filepath.Join(home, "Applications", appName), []byte(script), nil
+	return filepath.Join(home, "Applications", appName), []byte(script), shell, nil
 }
 
 // loginShell is the shell iTerm2 links run bits through: the account's login
 // shell, else SHELL, else the default, taking the first that validShell
 // accepts. Any lookup that fails moves on to the next.
 //
-// NOTE: the stamp does not record the shell, so a changed or removed login
-// shell takes effect only when bits registers again: for a new bits path, a
-// new terminal or a missing handler. The lookup still runs on every check of
-// an iTerm2 registration, since prepare runs before the stamp is compared.
+// NOTE: the lookup runs on every check of an iTerm2 registration, since
+// prepare runs before the stamp is compared.
 //
 // NOTE: prepare has no context; runTool's timeout bounds the lookup.
 func loginShell() string {

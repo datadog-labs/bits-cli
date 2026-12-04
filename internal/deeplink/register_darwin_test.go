@@ -232,7 +232,7 @@ func TestInstallHandler(t *testing.T) {
 	link := Build(Link{Conversation: id})
 	// The second install replaces the first.
 	for _, exe := range []string{"/usr/local/bin/bits", "/opt/bits/bin/bits"} {
-		target, script, err := prepareHandler(exe, "")
+		target, script, _, err := prepareHandler(exe, "")
 		if err != nil {
 			t.Fatal(err)
 		}

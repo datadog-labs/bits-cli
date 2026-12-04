@@ -25,16 +25,16 @@ func linkTerminal() string { return "" }
 
 // prepareHandler returns the desktop entry for executable and the path it
 // goes to.
-func prepareHandler(executable, _ string) (string, []byte, error) {
+func prepareHandler(executable, _ string) (string, []byte, string, error) {
 	entry, err := desktopEntry(executable)
 	if err != nil {
-		return "", nil, err
+		return "", nil, "", err
 	}
 	dir, err := applicationsDir()
 	if err != nil {
-		return "", nil, err
+		return "", nil, "", err
 	}
-	return filepath.Join(dir, desktopFile), []byte(entry), nil
+	return filepath.Join(dir, desktopFile), []byte(entry), "", nil
 }
 
 // installHandler writes the desktop entry to target and makes it the default

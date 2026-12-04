@@ -22,8 +22,8 @@ const (
 )
 
 // stamp records the last registration, so a chat redoes it only when the
-// binary, the terminal, the handler or where it goes changed, or when the
-// last one was incomplete.
+// binary, the terminal, the login shell, the handler or where it goes
+// changed, or when the last one was incomplete.
 //
 // NOTE: config directories that share one data directory, through
 // BITS_CONFIG_DIR, each register once, and the last one wins until another's
@@ -32,7 +32,10 @@ type stamp struct {
 	Executable string `json:"executable"`
 	// Terminal is the terminal the handler opens links in, where the OS lets
 	// Bits choose it.
-	Terminal       string `json:"terminal,omitempty"`
+	Terminal string `json:"terminal,omitempty"`
+	// Shell is the login shell the handler runs bits through, where it runs
+	// one.
+	Shell          string `json:"shell,omitempty"`
 	HandlerVersion int    `json:"handler_version"`
 	Scheme         string `json:"scheme"`
 	// Target is where the handler is installed, such as the desktop entry.
@@ -47,10 +50,11 @@ type stamp struct {
 
 // handler is how this OS registers links. prepare checks that executable can
 // be registered to open links in terminal without changing anything and
-// returns where its handler goes and what it holds; install puts it there and
-// reports whether it became the default.
+// returns where its handler goes, what it holds and the login shell it runs
+// bits through, if any; install puts it there and reports whether it became
+// the default.
 type handler struct {
-	prepare func(executable, terminal string) (target string, entry []byte, err error)
+	prepare func(executable, terminal string) (target string, entry []byte, shell string, err error)
 	install func(ctx context.Context, target string, entry []byte) (mimeDefault bool, err error)
 }
 
@@ -157,11 +161,11 @@ func ensure(ctx context.Context, dir, executable, terminal string, h handler) (e
 // interrupted install registers again.
 func replaceHandler(ctx context.Context, path string, prev stamp, executable, terminal string, h handler) error {
 	terminal = cmp.Or(terminal, prev.Terminal)
-	target, entry, err := h.prepare(executable, terminal)
+	target, entry, shell, err := h.prepare(executable, terminal)
 	if err != nil {
 		return err
 	}
-	want := stamp{Executable: executable, Terminal: terminal, HandlerVersion: handlerVersion, Scheme: scheme, Target: target, MimeDefault: true}
+	want := stamp{Executable: executable, Terminal: terminal, Shell: shell, HandlerVersion: handlerVersion, Scheme: scheme, Target: target, MimeDefault: true}
 	current := prev
 	current.Failure = ""
 	// A stamp vouches only for a handler that is still there: the user may

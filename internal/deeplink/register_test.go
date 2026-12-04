@@ -20,7 +20,7 @@ const testTarget = "/apps/bits.desktop"
 // fakeHandler installs nothing; install counts its calls into calls.
 func fakeHandler(calls *int, mimeDefault bool, installErr error) handler {
 	return handler{
-		prepare: func(string, string) (string, []byte, error) { return testTarget, nil, nil },
+		prepare: func(string, string) (string, []byte, string, error) { return testTarget, nil, "", nil },
 		install: func(context.Context, string, []byte) (bool, error) {
 			*calls++
 			return mimeDefault, installErr
@@ -49,6 +49,8 @@ func TestEnsure(t *testing.T) {
 		lockHeld   bool
 		targetGone bool   // the installed handler was deleted
 		prepared   string // the target prepare returns; empty means target
+		shell      string // the login shell prepare returns
+		rawPrev    string // a stamp file written as is
 		terminal   string
 		mime       bool
 		installErr error
@@ -87,6 +89,18 @@ func TestEnsure(t *testing.T) {
 		},
 		{name: "chat ended during install", prev: &old, cancel: true, installErr: context.Canceled, wantCalls: 1, want: unverifiedOld},
 		{name: "lock held by another chat", lockHeld: true, mime: true, wantCalls: 0},
+		{
+			name: "shell changed", prev: with(done, func(s *stamp) { s.Shell = "/bin/bash" }), shell: "/bin/zsh", mime: true, wantCalls: 1,
+			want: *with(done, func(s *stamp) { s.Shell = "/bin/zsh" }),
+		},
+		{
+			name: "same shell", prev: with(done, func(s *stamp) { s.Shell = "/bin/zsh" }), shell: "/bin/zsh", wantCalls: 0,
+			want: *with(done, func(s *stamp) { s.Shell = "/bin/zsh" }),
+		},
+		{
+			name: "stamp from before the shell", wantCalls: 0, want: done,
+			rawPrev: fmt.Sprintf(`{"executable":%q,"handler_version":%d,"scheme":%q,"target":%q,"mime_default":true}`, exe, handlerVersion, scheme, target),
+		},
 		{name: "stamp records terminal", terminal: "b", mime: true, wantCalls: 1, want: *with(done, func(s *stamp) { s.Terminal = "b" })},
 		{
 			name: "terminal changed", prev: with(done, func(s *stamp) { s.Terminal = "a" }), terminal: "b", mime: true, wantCalls: 1,
@@ -122,6 +136,11 @@ func TestEnsure(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			if tc.rawPrev != "" {
+				if err := writeFile(path, []byte(tc.rawPrev)); err != nil {
+					t.Fatal(err)
+				}
+			}
 			if tc.corrupt {
 				if err := writeFile(path, []byte("{")); err != nil {
 					t.Fatal(err)
@@ -149,11 +168,11 @@ func TestEnsure(t *testing.T) {
 			}
 			calls := 0
 			h := fakeHandler(&calls, tc.mime, tc.installErr)
-			h.prepare = func(executable, terminal string) (string, []byte, error) {
+			h.prepare = func(executable, terminal string) (string, []byte, string, error) {
 				if executable != exe || terminal != tc.want.Terminal {
 					t.Errorf("prepare(%q, %q), want prepare(%q, %q)", executable, terminal, exe, tc.want.Terminal)
 				}
-				return cmp.Or(tc.prepared, target), nil, nil
+				return cmp.Or(tc.prepared, target), nil, tc.shell, nil
 			}
 			err := ensure(ctx, dir, exe, tc.terminal, h)
 			if !errors.Is(err, tc.wantErr) || (err == nil) != (tc.wantErr == nil) {
@@ -192,7 +211,7 @@ func TestEnsureAfterInterruptedInstall(t *testing.T) {
 				ctx, cancel := context.WithCancel(context.Background())
 				defer cancel()
 				interrupted := handler{
-					prepare: func(string, string) (string, []byte, error) { return testTarget, nil, nil },
+					prepare: func(string, string) (string, []byte, string, error) { return testTarget, nil, "", nil },
 					install: func(context.Context, string, []byte) (bool, error) {
 						if cancelled {
 							cancel()
@@ -247,7 +266,9 @@ func TestEnsureReportsRepeatedWriteFailureOnce(t *testing.T) {
 			entry := filepath.Join(apps, "bits.desktop")
 			tc.setup(t, apps)
 			h := handler{
-				prepare: func(string, string) (string, []byte, error) { return entry, []byte("[Desktop Entry]\n"), nil },
+				prepare: func(string, string) (string, []byte, string, error) {
+					return entry, []byte("[Desktop Entry]\n"), "", nil
+				},
 				install: func(_ context.Context, target string, data []byte) (bool, error) {
 					return true, writeFile(target, data)
 				},

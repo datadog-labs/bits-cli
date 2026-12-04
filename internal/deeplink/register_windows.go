@@ -13,6 +13,6 @@ const handlerVersion = 0
 
 func linkTerminal() string { return "" }
 
-func prepareHandler(string, string) (string, []byte, error) { return "", nil, nil }
+func prepareHandler(string, string) (string, []byte, string, error) { return "", nil, "", nil }
 
 func installHandler(context.Context, string, []byte) (bool, error) { return true, nil }

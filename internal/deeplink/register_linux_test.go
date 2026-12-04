@@ -150,7 +150,7 @@ func TestInstallHandler(t *testing.T) {
 				apps = filepath.Join(home, ".local", "share", "applications")
 			}
 
-			target, entry, err := prepareHandler(exe, "")
+			target, entry, _, err := prepareHandler(exe, "")
 			if err != nil {
 				t.Fatal(err)
 			}
