@@ -192,7 +192,7 @@ func (m *Model) endOperation() tea.Cmd {
 	m.syncStatus()
 	var notice tea.Cmd
 	if done.kind == opRestore {
-		notice = m.queueInitialPrompt()
+		notice = tea.Batch(m.postStartupNotice(), m.queueInitialPrompt())
 	}
 	switch {
 	case done.then == thenLogout:

@@ -5,6 +5,8 @@ package deeplink
 import (
 	"errors"
 	"net/url"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -22,21 +24,27 @@ const (
 // field.
 type Link struct {
 	Conversation string
+	// Cwd is an absolute, clean local folder to run the session in; empty
+	// means the link names none.
+	Cwd string
 }
 
 var (
 	errInvalidLink         = errors.New("invalid link")
 	errConversationCount   = errors.New("link needs exactly one conversation parameter")
 	errInvalidConversation = errors.New("invalid conversation id")
+	errInvalidCwd          = errors.New("invalid cwd")
 )
 
-// Parse validates raw as datadog-bits-cli://open?conversation=<id> and returns
-// its link. Unknown query parameters are ignored. It returns one of three
-// errors: "invalid link" when raw is not a datadog-bits-cli://open link,
-// "link needs exactly one conversation parameter" when the conversation
-// parameter is missing or repeated, and "invalid conversation id" when its
-// value is not a conversation ID. Errors never echo raw: the link comes from
-// outside and may be crafted to mislead.
+// Parse validates raw as
+// datadog-bits-cli://open?conversation=<id>[&cwd=<path>] and returns its link.
+// Unknown query parameters are ignored. It returns one of four errors:
+// "invalid link" when raw is not a datadog-bits-cli://open link, "link needs
+// exactly one conversation parameter" when the conversation parameter is
+// missing or repeated, "invalid conversation id" when its value is not a
+// conversation ID, and "invalid cwd" when cwd is repeated or not a path
+// validCwd accepts. Errors never echo raw: the link comes from outside and may
+// be crafted to mislead.
 func Parse(raw string) (Link, error) {
 	// This check runs on the raw string, before decoding. Parameters added
 	// later must also validate their decoded values.
@@ -70,15 +78,67 @@ func Parse(raw string) (Link, error) {
 	if !agent.ValidConversationID(ids[0]) {
 		return Link{}, errInvalidConversation
 	}
-	return Link{Conversation: ids[0]}, nil
+	link := Link{Conversation: ids[0]}
+	cwds := query["cwd"]
+	if len(cwds) > 1 {
+		return Link{}, errInvalidCwd
+	}
+	if len(cwds) == 1 {
+		if !validCwd(cwds[0]) {
+			return Link{}, errInvalidCwd
+		}
+		link.Cwd = filepath.Clean(cwds[0])
+	}
+	return link, nil
 }
+
+// maxCwdBytes is PATH_MAX on Linux; no usable folder needs more.
+const maxCwdBytes = 4096
+
+// validCwd accepts only an absolute local path that needs no interpretation,
+// so the folder the link names is the folder Bits shows.
+func validCwd(p string) bool {
+	if len(p) > maxCwdBytes || !utf8.ValidString(p) {
+		return false
+	}
+	for _, r := range p {
+		// Format and separator runes are invisible once the notice escapes
+		// them, so it would show a different path from the one opened.
+		if unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp) {
+			return false
+		}
+	}
+	// Checked by hand so UNC and device paths are rejected on every GOOS;
+	// filepath.IsAbs accepts them on Windows.
+	if len(p) >= 2 && isSeparator(rune(p[0])) && isSeparator(rune(p[1])) {
+		return false
+	}
+	if !filepath.IsAbs(p) || (runtime.GOOS == "windows" && len(filepath.VolumeName(p)) != 2) {
+		return false
+	}
+	for _, segment := range strings.FieldsFunc(p, isSeparator) {
+		if segment == ".." {
+			return false
+		}
+	}
+	clean := filepath.Clean(p)
+	return p == clean || p == clean+string(filepath.Separator)
+}
+
+// isSeparator matches both separators on every GOOS so a link is judged the
+// same wherever it is opened.
+func isSeparator(r rune) bool { return r == '/' || r == '\\' }
 
 // Build returns the canonical link for l.
 func Build(l Link) string {
+	query := url.Values{"conversation": {l.Conversation}}
+	if l.Cwd != "" {
+		query.Set("cwd", l.Cwd)
+	}
 	u := url.URL{
 		Scheme:   scheme,
 		Host:     host,
-		RawQuery: url.Values{"conversation": {l.Conversation}}.Encode(),
+		RawQuery: query.Encode(),
 	}
 	return u.String()
 }

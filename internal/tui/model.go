@@ -67,6 +67,8 @@ type Config struct {
 	Upgrade        *update.Offer // nil when this installation cannot update itself
 	// InitialPrompt is sent verbatim as the first message once chat is ready.
 	InitialPrompt string
+	// StartupNotice is posted once chat is ready, after any restored history.
+	StartupNotice chat.Notice
 }
 
 // Model is the root Bubble Tea model. All state lives here and is mutated only
@@ -237,6 +239,9 @@ type Model struct {
 	// clears the engine queue, so the prompt joins it only once the restore
 	// ends, and an interrupted restore leaves it there, paused.
 	initialPrompt string
+	// startupNotice waits for a restore to end, because one posted before the
+	// history loads is anchored above it, off screen.
+	startupNotice chat.Notice
 }
 
 // New builds the root model for the given engine. When the engine is bound to a
@@ -319,6 +324,7 @@ func (m *Model) configure(configs []Config) {
 		m.version = configs[0].Version
 		m.upgrade = newUpgradePrompt(configs[0].Upgrade)
 		m.initialPrompt = configs[0].InitialPrompt
+		m.startupNotice = configs[0].StartupNotice
 	}
 	if m.entitySearcher == nil && m.engine != nil {
 		m.entitySearcher = m.engine
@@ -449,7 +455,7 @@ func (m *Model) initChat() tea.Cmd {
 	commands = append(commands, waitEvent(m.events), m.fetchCurrentUser())
 	if m.engine.State().ConversationID == "" {
 		// Fetch the startup offer only when there is no history to restore.
-		return tea.Batch(append(commands, m.syncResume(), m.syncClientSkills(), m.sendInitialPrompt())...)
+		return tea.Batch(append(commands, m.syncResume(), m.syncClientSkills(), m.postStartupNotice(), m.sendInitialPrompt())...)
 	}
 	m.chatPhase = chat.PhaseLoading
 	ctx, cancel := context.WithTimeout(context.Background(), historyLoadTimeout)
