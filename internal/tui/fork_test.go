@@ -11,22 +11,140 @@ import (
 	"github.com/datadog-labs/bits-cli/internal/agent"
 	"github.com/datadog-labs/bits-cli/internal/assistant"
 	"github.com/datadog-labs/bits-cli/internal/tui/chat"
+	"github.com/datadog-labs/bits-cli/internal/tui/components"
 )
 
 const forkSourceID = "12345678-1234-1234-1234-123456781234"
 
+// tuiForkBackend serves the source's history from source and every other
+// history from the resume backend's queue.
 type tuiForkBackend struct {
 	*resumeBackend
-	calls int
-	err   error
+	source    []assistant.Message
+	calls     int
+	messageID string
+	err       error
 }
 
-func (b *tuiForkBackend) ForkConversation(context.Context, string) (*assistant.ConversationSummary, error) {
+func (b *tuiForkBackend) ConversationHistory(ctx context.Context, in assistant.ConversationHistoryInput) (*assistant.ConversationHistoryResponse, error) {
+	if in.ConversationID == forkSourceID {
+		return history(b.source...), nil
+	}
+	return b.resumeBackend.ConversationHistory(ctx, in)
+}
+
+func (b *tuiForkBackend) ForkConversation(_ context.Context, _, messageID string) (*assistant.ConversationSummary, error) {
 	b.calls++
+	b.messageID = messageID
 	if b.err != nil {
 		return nil, b.err
 	}
 	return &assistant.ConversationSummary{ID: resumeConversationID, ConversationID: resumeConversationID}, nil
+}
+
+// forkResult runs a /fork with no prompt to pick through to its result.
+func forkResult(t *testing.T, m *Model, cmd tea.Cmd) forkResultMsg {
+	t.Helper()
+	cmd = m.applyForkPoints(cmd().(forkPointsMsg))
+	if cmd == nil || m.commandPrompt != nil {
+		t.Fatal("fork asked for a prompt")
+	}
+	return cmd().(forkResultMsg)
+}
+
+func TestForkPicksPrompt(t *testing.T) {
+	prompt := func(id, text string) assistant.Message {
+		return assistant.Message{Role: "user", MessageID: id, Content: assistant.TextContent(text)}
+	}
+	answer := func(id string, forkable bool) assistant.Message {
+		message := assistant.AssistantMessage(id, assistant.TextContent("answer"))
+		message.Forkable = forkable
+		return message
+	}
+	three := []assistant.Message{prompt("p1", "first"), answer("a1", true), prompt("p2", "stopped"), answer("a2", false), prompt("p3", "third"), answer("a3", true)}
+	for _, tc := range []struct {
+		name   string
+		source []assistant.Message
+		keys   []rune // nil forks without asking
+		stale  bool
+		other  bool // /turbo's prompt opens while the source loads
+		forked bool
+		want   string
+	}{
+		{name: "one prompt", source: three[:2], forked: true},
+		{name: "no earlier fork point", source: three[2:], forked: true},
+		{name: "latest", source: three, keys: []rune{tea.KeyEnter}, forked: true},
+		{name: "earlier skips unforkable turn", source: three, keys: []rune{tea.KeyDown, tea.KeyEnter}, forked: true, want: "a1"},
+		{name: "dismissed", source: three, keys: []rune{tea.KeyDown, tea.KeyEscape}},
+		{name: "conversation changed", source: three, keys: []rune{tea.KeyDown, tea.KeyEnter}, stale: true},
+		{name: "another prompt open", source: three, other: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := &tuiForkBackend{resumeBackend: newResumeBackend(), source: tc.source}
+			b.histories <- resumeHistoryReply{response: history(answer("copy", false))}
+			e := agent.New(b, agent.Config{ConversationID: forkSourceID})
+			defer e.Close()
+			m := New(e)
+			m.setMode(ModeChat)
+			defer m.Detach()
+			_, cmd := m.dispatchCommand("fork", "")
+			if tc.other {
+				m.dispatchCommand("turbo", "")
+			}
+			cmd = m.applyForkPoints(cmd().(forkPointsMsg))
+			if tc.other {
+				if _, replaced := m.commandPrompt.form.(*forkPrompt); replaced || cmd != nil || m.op.busy() {
+					t.Fatalf("replaced=%v cmd=%v busy=%v", replaced, cmd != nil, m.op.busy())
+				}
+				return
+			}
+			if (tc.keys == nil) != (m.commandPrompt == nil) {
+				t.Fatalf("asked=%v, want asked=%v", m.commandPrompt != nil, tc.keys != nil)
+			}
+			if tc.keys != nil {
+				if m.op.busy() {
+					t.Fatal("prompt kept the operation")
+				}
+				if tc.stale {
+					m.conversationEpoch++
+				}
+				for _, key := range tc.keys {
+					cmd, _ = m.updateCommandPrompt(tea.KeyPressMsg(tea.Key{Code: key}))
+				}
+				if m.commandPrompt != nil {
+					t.Fatal("prompt stayed open")
+				}
+			}
+			if !tc.forked {
+				if cmd != nil || b.calls != 0 || m.op.busy() {
+					t.Fatalf("forked: calls=%d busy=%v", b.calls, m.op.busy())
+				}
+				return
+			}
+			m.applyForkResult(cmd().(forkResultMsg))
+			if b.calls != 1 || b.messageID != tc.want || m.state.ConversationID != resumeConversationID {
+				t.Fatalf("calls=%d messageID=%q conversation=%s notices=%+v", b.calls, b.messageID, m.state.ConversationID, m.notices)
+			}
+		})
+	}
+}
+
+func TestForkPromptKeepsSelectionVisible(t *testing.T) {
+	choices := []agent.ForkPoint{{Prompt: "latest"}, {Prompt: "middle", MessageID: "a2"}, {Prompt: "oldest\nprompt", MessageID: "a1"}}
+	p := newForkPrompt(choices)
+	e := agent.New(newResumeBackend(), agent.Config{})
+	defer e.Close()
+	m := New(e)
+	defer m.Detach()
+	p.SetStyles(m.styles)
+	p.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeyUp})) // wraps to the oldest
+	view, answerable := p.Layout(components.Slot{Width: 60, Height: 5})
+	if !answerable || !strings.Contains(view, "oldest prompt") || strings.Contains(view, "latest") {
+		t.Fatalf("answerable=%v view:\n%s", answerable, view)
+	}
+	if _, answerable = p.Layout(components.Slot{Width: 60, Height: 4}); answerable {
+		t.Fatal("answerable without a row")
+	}
 }
 
 func TestForkSwitchesInPlace(t *testing.T) {
@@ -48,8 +166,7 @@ func TestForkSwitchesInPlace(t *testing.T) {
 	}
 	m.editor.Focus()
 	m.editor.Update(tea.PasteMsg{Content: "next draft"})
-	msg := cmd().(forkResultMsg)
-	m.applyForkResult(msg)
+	m.applyForkResult(forkResult(t, m, cmd))
 	if m.state.ConversationID != resumeConversationID || m.list != list || m.op.busy() || m.editor.Value() != "next draft" {
 		t.Fatalf("fork state id=%s list=%v busy=%v draft=%q notices=%+v", m.state.ConversationID, m.list == list, m.op.busy(), m.editor.Value(), m.notices)
 	}
@@ -78,7 +195,7 @@ func TestForkLoadFailureKeepsSourceAndCreatedID(t *testing.T) {
 	commands := &fakeCommands{running: 1}
 	m.backgroundCommands.source = commands
 	_, cmd := m.dispatchCommand("fork", "")
-	m.applyForkResult(cmd().(forkResultMsg))
+	m.applyForkResult(forkResult(t, m, cmd))
 	if m.state.ConversationID != forkSourceID || m.op.busy() || b.calls != 1 || commands.stopped != 0 {
 		t.Fatal("failure changed state")
 	}
@@ -125,7 +242,7 @@ func TestForkCancellationAndFollowUps(t *testing.T) {
 			m := New(e)
 			defer m.Detach()
 			_, cmd := m.dispatchCommand("fork", "")
-			msg := cmd().(forkResultMsg)
+			msg := forkResult(t, m, cmd)
 			switch action {
 			case "cancel":
 				m.cancelOperation()
@@ -191,7 +308,7 @@ func TestForkDoesNotResumeCopiedTools(t *testing.T) {
 	m := New(e, Config{Tools: toolSet})
 	defer m.Detach()
 	_, cmd := m.dispatchCommand("fork", "")
-	follow := m.applyForkResult(cmd().(forkResultMsg))
+	follow := m.applyForkResult(forkResult(t, m, cmd))
 	if follow != nil || m.op.busy() || e.OperationActive() {
 		t.Fatal("fork started an operation")
 	}
@@ -203,40 +320,67 @@ func TestForkDoesNotResumeCopiedTools(t *testing.T) {
 	}
 }
 
+// blockedForkHistory blocks reading the history of one conversation until
+// the read is canceled.
 type blockedForkHistory struct {
 	*tuiForkBackend
+	blocked string
 	started chan struct{}
 }
 
-func (b *blockedForkHistory) ConversationHistory(ctx context.Context, _ assistant.ConversationHistoryInput) (*assistant.ConversationHistoryResponse, error) {
+func (b *blockedForkHistory) ConversationHistory(ctx context.Context, in assistant.ConversationHistoryInput) (*assistant.ConversationHistoryResponse, error) {
+	if in.ConversationID != b.blocked {
+		return b.tuiForkBackend.ConversationHistory(ctx, in)
+	}
 	close(b.started)
 	<-ctx.Done()
 	return nil, ctx.Err()
 }
 
 func TestForkCancelStopsHistoryRead(t *testing.T) {
-	b := &blockedForkHistory{tuiForkBackend: &tuiForkBackend{resumeBackend: newResumeBackend()}, started: make(chan struct{})}
-	e := agent.New(b, agent.Config{ConversationID: forkSourceID})
-	defer e.Close()
-	m := New(e)
-	defer m.Detach()
-	_, cmd := m.dispatchCommand("fork", "")
-	results := make(chan tea.Msg, 1)
-	go func() { results <- cmd() }()
-	select {
-	case <-b.started:
-	case <-time.After(5 * time.Second):
-		t.Fatal("history did not start")
-	}
-	m.cancelOperation()
-	select {
-	case result := <-results:
-		m.applyForkResult(result.(forkResultMsg))
-		if m.op.busy() || m.state.ConversationID != forkSourceID {
-			t.Fatal("cancellation did not preserve source")
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("history request was not canceled")
+	for _, blocked := range []string{forkSourceID, resumeConversationID} {
+		t.Run(blocked, func(t *testing.T) {
+			b := &blockedForkHistory{tuiForkBackend: &tuiForkBackend{resumeBackend: newResumeBackend()}, blocked: blocked, started: make(chan struct{})}
+			e := agent.New(b, agent.Config{ConversationID: forkSourceID})
+			defer e.Close()
+			m := New(e)
+			defer m.Detach()
+			_, cmd := m.dispatchCommand("fork", "")
+			if blocked == resumeConversationID {
+				cmd = m.applyForkPoints(cmd().(forkPointsMsg))
+			}
+			results := make(chan tea.Msg, 1)
+			go func() { results <- cmd() }()
+			select {
+			case <-b.started:
+			case <-time.After(5 * time.Second):
+				t.Fatal("history did not start")
+			}
+			m.cancelOperation()
+			select {
+			case result := <-results:
+				switch result := result.(type) {
+				case forkPointsMsg:
+					m.applyForkPoints(result)
+				case forkResultMsg:
+					m.applyForkResult(result)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("history request was not canceled")
+			}
+			if m.op.busy() || m.state.ConversationID != forkSourceID {
+				t.Fatal("cancellation did not preserve source")
+			}
+			// Canceling the source read creates nothing; canceling the copy's
+			// load still reports the created copy.
+			created := blocked == resumeConversationID
+			if (b.calls == 1) != created {
+				t.Fatalf("fork sent %d times", b.calls)
+			}
+			if created && !strings.Contains(m.notices[len(m.notices)-1].Notice.Text, resumeConversationID) {
+				t.Fatalf("lost created ID: %+v", m.notices)
+			}
+		})
 	}
 }
 
@@ -279,7 +423,7 @@ func TestForkTimeoutDoesNotAdviseRetry(t *testing.T) {
 	m := New(e)
 	defer m.Detach()
 	_, cmd := m.dispatchCommand("fork", "")
-	m.applyForkResult(cmd().(forkResultMsg))
+	m.applyForkResult(forkResult(t, m, cmd))
 	for _, n := range m.notices {
 		if strings.Contains(strings.ToLower(n.Notice.Text), "please try again") {
 			t.Fatal("fork timeout advises duplicate mutation")

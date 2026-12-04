@@ -36,12 +36,15 @@ type conversation struct {
 	// sharedUntil is when the share expires, in Unix milliseconds, or nil
 	// while the conversation is private.
 	sharedUntil *int64
-	messages    []assistant.Message
-	turns       int         // user turns started, which index the next turn
-	turn        *scriptTurn // the latest turn; nil before the first
-	tasks       []*fakeTask // background tasks its turns started
-	live        *liveRound  // the round running now; nil between rounds
-	subs        map[*subscriber]struct{}
+	// forkedFrom is the provenance of a fork, without the source's title,
+	// which history reads at the time; nil for an original.
+	forkedFrom *assistant.ForkedFrom
+	messages   []assistant.Message
+	turns      int         // user turns started, which index the next turn
+	turn       *scriptTurn // the latest turn; nil before the first
+	tasks      []*fakeTask // background tasks its turns started
+	live       *liveRound  // the round running now; nil between rounds
+	subs       map[*subscriber]struct{}
 	// outageUntil and refuse are the last drop()'s faults: subscribing fails
 	// as if offline until outageUntil, then with status refuse when set.
 	outageUntil time.Time
@@ -71,6 +74,11 @@ type scriptTurn struct {
 func (f *Fake) conversation(id string) *conversation {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	return f.conversationLocked(id)
+}
+
+// conversationLocked is conversation for a caller that holds f.mu.
+func (f *Fake) conversationLocked(id string) *conversation {
 	if c, ok := f.convs[id]; ok {
 		return c
 	}
@@ -222,8 +230,97 @@ func (f *Fake) ConversationHistory(ctx context.Context, in assistant.Conversatio
 	r.Data.Attributes.Title = c.title
 	r.Data.Attributes.OwnerUserUUID = c.owner
 	r.Data.Attributes.SharedExpires = c.sharedUntil
-	r.Data.Attributes.Messages = append(slices.Clone(c.messages), taskHistoryLocked(c, time.Now())...)
+	r.Data.Attributes.Messages = append(markForkable(c.messages), taskHistoryLocked(c, time.Now())...)
+	if c.forkedFrom != nil {
+		forkedFrom := *c.forkedFrom
+		if source, ok := f.convs[forkedFrom.ConversationID]; ok {
+			forkedFrom.SourceTitle = source.title
+		}
+		r.Data.Attributes.ForkedFrom = &forkedFrom
+	}
 	return &r, nil
+}
+
+// markForkable returns a copy of messages with the answers a fork can copy up
+// to marked, as the server marks those whose stored message holds no tool
+// call. A model response without a call ends the round, so a text followed
+// by a call before the next user-role message shares a stored message with it.
+func markForkable(messages []assistant.Message) []assistant.Message {
+	marked := slices.Clone(messages)
+	callAfter := false
+	for i := len(marked) - 1; i >= 0; i-- {
+		message := &marked[i]
+		switch {
+		case message.Role == "user":
+			callAfter = false
+		case message.Content.Kind() == assistant.KindToolCall:
+			callAfter = true
+		case message.Content.Kind() == assistant.KindText:
+			message.Forkable = !callAfter
+		}
+	}
+	return marked
+}
+
+// joinTexts copies messages with each answer text's fragments joined into one
+// message, as the server stores it, so a copied id names one message.
+func joinTexts(messages []assistant.Message) []assistant.Message {
+	var joined []assistant.Message
+	for _, message := range messages {
+		if last := len(joined) - 1; last >= 0 && message.Content.Kind() == assistant.KindText &&
+			joined[last].Content.Kind() == assistant.KindText && joined[last].MessageID == message.MessageID {
+			joined[last].Content = assistant.TextContent(joined[last].Content.Markdown.Content + message.Content.Markdown.Content)
+			continue
+		}
+		joined = append(joined, message)
+	}
+	return joined
+}
+
+// ForkConversation copies a conversation into a new one the user owns: up to
+// and including the answer messageID, or all of it when messageID is empty.
+// As on the server, the copy is titled "Forked: " and the source title, and
+// an answer that is not a fork point is refused.
+// NOTE: background tasks are not copied, so a fork shows a task's start but
+// none of its updates.
+func (f *Fake) ForkConversation(ctx context.Context, conversationID, messageID string) (*assistant.ConversationSummary, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	source, ok := f.convs[conversationID]
+	if !ok {
+		return nil, &assistant.APIError{StatusCode: http.StatusNotFound, Title: "Not Found"}
+	}
+	messages := source.messages
+	if messageID != "" {
+		marked := markForkable(messages)
+		end := slices.IndexFunc(marked, func(m assistant.Message) bool { return m.MessageID == messageID && m.Forkable })
+		if end < 0 {
+			return nil, &assistant.APIError{StatusCode: http.StatusBadRequest, Title: "Bad Request", Detail: "message is not a fork point"}
+		}
+		for end+1 < len(messages) && messages[end+1].MessageID == messageID {
+			end++
+		}
+		messages = messages[:end+1]
+	}
+	c := f.conversationLocked("")
+	c.title = "Forked: " + cmp.Or(source.title, "New Conversation")
+	c.messages = joinTexts(messages)
+	// Counting the copied prompts keeps the fork's next turn from generating
+	// a title, as the server titles only a conversation its turn creates.
+	for _, message := range c.messages {
+		if message.Role == "user" && message.Content.Kind() == assistant.KindText {
+			c.turns++
+		}
+	}
+	c.updated = time.Now().UnixMilli()
+	c.forkedFrom = &assistant.ForkedFrom{ConversationID: conversationID}
+	if len(c.messages) > 0 {
+		c.forkedFrom.ForkMessageID = c.messages[len(c.messages)-1].MessageID
+	}
+	return &assistant.ConversationSummary{ID: c.id, ConversationID: c.id, OwnerUserUUID: c.owner, UpdatedAt: c.updated, Title: c.title}, nil
 }
 
 // UserConversations lists the user's own conversations with at least one

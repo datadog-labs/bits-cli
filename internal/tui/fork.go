@@ -1,16 +1,35 @@
 package tui
 
 import (
+	"cmp"
 	"context"
 	"errors"
+	"slices"
+	"strings"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/datadog-labs/bits-cli/internal/agent"
 	"github.com/datadog-labs/bits-cli/internal/assistant"
 	"github.com/datadog-labs/bits-cli/internal/tui/chat"
+	"github.com/datadog-labs/bits-cli/internal/tui/components"
 	"github.com/datadog-labs/bits-cli/internal/tui/escape"
+	"github.com/datadog-labs/bits-cli/internal/tui/styles"
 )
+
+// forkTimeout bounds one fork operation: reading the source, then creating
+// and loading the copy, or after a pick only the latter two.
+const forkTimeout = 90 * time.Second
+
+type forkPointsMsg struct {
+	generation uint64
+	ctx        context.Context
+	sourceID   string
+	points     []agent.ForkPoint
+	err        error
+}
 
 type forkResultMsg struct {
 	generation   uint64
@@ -20,6 +39,8 @@ type forkResultMsg struct {
 	err          error
 }
 
+// startFork reads the saved conversation first: only history says which
+// answers the server can fork at.
 func (m *Model) startFork(argument string) tea.Cmd {
 	if argument != "" {
 		return m.postNotice(notice(chat.NoticeWarn, nil, "Usage: /fork (or /branch)"))
@@ -31,12 +52,179 @@ func (m *Model) startFork(argument string) tea.Cmd {
 	if !agent.ValidConversationID(sourceID) {
 		return m.postNotice(notice(chat.NoticeWarn, nil, "Start a conversation before using /fork."))
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), forkTimeout)
 	if !m.begin(opFork, cancel) {
 		return nil
 	}
 	m.chatPhase = chat.PhaseLoading
 	generation := m.op.gen
+	engine := m.engine
+	return func() tea.Msg {
+		result := forkPointsMsg{generation: generation, ctx: ctx, sourceID: sourceID}
+		readCtx, readCancel := context.WithTimeout(ctx, historyLoadTimeout)
+		defer readCancel()
+		conversation, err := engine.LoadConversation(readCtx, sourceID)
+		if err == nil {
+			result.points = conversation.ForkPoints()
+		}
+		result.err = err
+		return result
+	}
+}
+
+// applyForkPoints forks at once when there is only the latest prompt to fork
+// after, and otherwise asks which one.
+func (m *Model) applyForkPoints(msg forkPointsMsg) tea.Cmd {
+	if !m.op.matches(opFork, msg.generation) {
+		return nil
+	}
+	err := msg.err
+	if err == nil {
+		err = msg.ctx.Err()
+	}
+	if err == nil && m.op.interrupted() {
+		err = context.Canceled
+	}
+	if err != nil {
+		cmd := m.endOperation()
+		if !errors.Is(err, context.Canceled) {
+			m.postNotice(conversationErrorNotice("could not read the conversation to fork", err))
+		}
+		return cmd
+	}
+	choices := forkChoices(msg.points)
+	if len(choices) < 2 {
+		return m.forkAt(msg.ctx, msg.generation, msg.sourceID, "")
+	}
+	cmd := m.endOperation()
+	if m.commandPrompt != nil {
+		// Commands such as /turbo may open a prompt while the source loads.
+		m.postNotice(notice(chat.NoticeWarn, nil, "Close the open prompt, then run /fork again."))
+		return cmd
+	}
+	epoch := m.conversationEpoch
+	openCommandPrompt(m, newForkPrompt(choices), func(messageID string) tea.Cmd {
+		if epoch != m.conversationEpoch {
+			return nil
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), forkTimeout)
+		if !m.begin(opFork, cancel) {
+			return nil
+		}
+		m.chatPhase = chat.PhaseLoading
+		return m.forkAt(ctx, m.op.gen, msg.sourceID, messageID)
+	})
+	return cmd
+}
+
+// forkChoices lists the prompts a fork can follow, newest first. The latest
+// copies the whole conversation, so it needs no answer to fork at; an earlier
+// one is left out when its turn has none.
+func forkChoices(points []agent.ForkPoint) []agent.ForkPoint {
+	var choices []agent.ForkPoint
+	for i, point := range slices.Backward(points) {
+		if i == len(points)-1 {
+			point.MessageID = ""
+		} else if point.MessageID == "" {
+			continue
+		}
+		choices = append(choices, point)
+	}
+	return choices
+}
+
+// forkPromptMinWidth leaves a prompt's row a few words.
+const forkPromptMinWidth = 24
+
+type forkPromptState uint8
+
+const (
+	forkPromptOpen forkPromptState = iota
+	forkPromptPicked
+	forkPromptDismissed
+)
+
+// forkPrompt asks which prompt to fork after and answers with the message id
+// to fork at. Unlike a ChoicePrompt it shows one truncated row per prompt and
+// scrolls, so a long conversation fits any terminal.
+type forkPrompt struct {
+	choices  []agent.ForkPoint
+	selector *components.Selector
+	theme    styles.Theme
+	state    forkPromptState
+}
+
+func newForkPrompt(choices []agent.ForkPoint) *forkPrompt {
+	rows := make([]components.Choice, len(choices))
+	for i, choice := range choices {
+		rows[i].Label = cmp.Or(escape.SingleLine(choice.Prompt), "(no text)")
+	}
+	rows[0].Detail = "latest"
+	p := &forkPrompt{choices: choices, selector: components.NewSelector(rows, styles.Selector{})}
+	p.selector.SetAlignDetailRight(true)
+	return p
+}
+
+func (p *forkPrompt) SetStyles(theme styles.Theme) {
+	p.theme = theme
+	p.selector.SetStyles(theme.Selector)
+}
+
+// Placement puts the prompt in place of the composer.
+func (p *forkPrompt) Placement() components.Placement { return components.ReplacesInput }
+
+func (p *forkPrompt) Result() (messageID string, dismissed, done bool) {
+	switch p.state {
+	case forkPromptOpen:
+		return "", false, false
+	case forkPromptPicked:
+		return p.choices[p.selector.Index()].MessageID, false, true
+	case forkPromptDismissed:
+		return "", true, true
+	}
+	return "", false, false
+}
+
+func (p *forkPrompt) Update(msg tea.Msg) (tea.Cmd, bool) {
+	if p.state != forkPromptOpen {
+		return nil, true
+	}
+	key, ok := msg.(tea.KeyPressMsg)
+	if !ok {
+		return nil, false
+	}
+	switch key.String() {
+	case "esc":
+		p.state = forkPromptDismissed
+	case "enter":
+		p.state = forkPromptPicked
+	case "shift+tab":
+		p.selector.UpdateKey("up")
+	case "tab":
+		p.selector.UpdateKey("down")
+	default:
+		p.selector.UpdateKey(key.String())
+	}
+	return nil, true
+}
+
+// Layout shows as many prompts as fit around the selection. It is answerable
+// while at least one does.
+func (p *forkPrompt) Layout(slot components.Slot) (string, bool) {
+	width := max(1, slot.Width-4)
+	header := []string{
+		p.theme.Text.Primary.Bold(true).Render(ansi.Truncate("Fork after a prompt", width, "…")),
+		p.theme.Text.Tertiary.Render(strings.Repeat("─", width)),
+	}
+	footer := []string{"", p.theme.Text.Tertiary.Render(ansi.Truncate("↑↓ choose · enter fork · esc cancel", width, "…"))}
+	rows := slot.Height - len(header) - len(footer)
+	list, _ := p.selector.ViewWindow(width, max(1, rows))
+	view := strings.Join(append(append(header, list), footer...), "\n")
+	return lipgloss.NewStyle().Padding(0, 2).Render(view), rows >= 1 && slot.Width >= forkPromptMinWidth
+}
+
+// forkAt creates the copy within the running fork operation, then loads it.
+func (m *Model) forkAt(ctx context.Context, generation uint64, sourceID, messageID string) tea.Cmd {
 	engine := m.engine
 	closeSearch := m.stopCompletionSearches()
 	return func() tea.Msg {
@@ -45,7 +233,7 @@ func (m *Model) startFork(argument string) tea.Cmd {
 		}
 		result := forkResultMsg{generation: generation, ctx: ctx}
 		createCtx, createCancel := context.WithTimeout(ctx, 60*time.Second)
-		summary, err := engine.ForkConversation(createCtx, sourceID)
+		summary, err := engine.ForkConversation(createCtx, sourceID, messageID)
 		createCancel()
 		if summary != nil {
 			result.targetID = summary.ConversationID

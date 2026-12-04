@@ -415,6 +415,9 @@ func (m *Model) dispatch(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case shareResultMsg:
 		return m, m.applyShareResult(msg)
 
+	case forkPointsMsg:
+		return m, m.applyForkPoints(msg)
+
 	case forkResultMsg:
 		return m, m.applyForkResult(msg)
 

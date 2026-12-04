@@ -131,6 +131,21 @@ type updateConversationAttributes struct {
 	Title string `json:"title"`
 }
 
+// forkConversationRequest is the JSON:API body for forking a conversation at
+// an answer (POST /api/v2/assistant/conversation/{id}/fork).
+type forkConversationRequest struct {
+	Data forkConversationData `json:"data"`
+}
+
+type forkConversationData struct {
+	Type       string                     `json:"type"`
+	Attributes forkConversationAttributes `json:"attributes"`
+}
+
+type forkConversationAttributes struct {
+	MessageID string `json:"message_id"`
+}
+
 // updateSharingRequest is the (non-JSON:API) body for toggling conversation
 // sharing (PUT /api/v2/assistant/conversation/{id}/is_shared). TTLDays maps to
 // the server's ttl_days alias; omit it (nil) to use the server default.
@@ -351,6 +366,9 @@ type Message struct {
 	// the turn with an error, such as a rate or context limit. History does
 	// not carry it.
 	IsError bool `json:"is_error,omitempty"`
+	// Forkable marks an answer a fork can copy up to. Messages read back from
+	// storage carry it; live model output does not.
+	Forkable bool `json:"forkable,omitempty"`
 }
 
 // TurnError is the failure an IsError message reports: the server ended the

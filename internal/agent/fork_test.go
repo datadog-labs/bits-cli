@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 	"testing/synctest"
 
@@ -11,14 +12,16 @@ import (
 
 type forkBackend struct {
 	historyBackend
-	result *assistant.ConversationSummary
-	err    error
-	calls  int
-	cancel context.CancelFunc
+	result    *assistant.ConversationSummary
+	err       error
+	calls     int
+	messageID string
+	cancel    context.CancelFunc
 }
 
-func (b *forkBackend) ForkConversation(context.Context, string) (*assistant.ConversationSummary, error) {
+func (b *forkBackend) ForkConversation(_ context.Context, _, messageID string) (*assistant.ConversationSummary, error) {
 	b.calls++
+	b.messageID = messageID
 	if b.cancel != nil {
 		b.cancel()
 	}
@@ -32,8 +35,8 @@ func TestForkConversationPreservesSource(t *testing.T) {
 	defer e.Close()
 	ctx, cancel := context.WithCancel(context.Background())
 	b.cancel = cancel
-	result, err := e.ForkConversation(ctx, testConversationID)
-	if !errors.Is(err, context.Canceled) || result == nil || result.ConversationID != target {
+	result, err := e.ForkConversation(ctx, testConversationID, "answer")
+	if !errors.Is(err, context.Canceled) || result == nil || result.ConversationID != target || b.messageID != "answer" {
 		t.Fatalf("result=%+v err=%v", result, err)
 	}
 	if e.State().ConversationID != testConversationID {
@@ -45,7 +48,7 @@ func TestForkConversationValidation(t *testing.T) {
 	for _, id := range []string{"bad", testConversationID} {
 		b := &forkBackend{result: &assistant.ConversationSummary{ID: id, ConversationID: id}}
 		e := New(b, Config{ConversationID: testConversationID})
-		_, err := e.ForkConversation(context.Background(), testConversationID)
+		_, err := e.ForkConversation(context.Background(), testConversationID, "")
 		e.Close()
 		if err == nil {
 			t.Fatalf("accepted target %q", id)
@@ -54,8 +57,63 @@ func TestForkConversationValidation(t *testing.T) {
 	b := &forkBackend{}
 	e := New(b, Config{})
 	defer e.Close()
-	if _, err := e.ForkConversation(context.Background(), ""); err == nil || b.calls != 0 {
+	if _, err := e.ForkConversation(context.Background(), "", ""); err == nil || b.calls != 0 {
 		t.Fatalf("err=%v calls=%d", err, b.calls)
+	}
+}
+
+func TestForkPointsFromHistory(t *testing.T) {
+	prompt := func(id, text string) assistant.Message {
+		return assistant.Message{Role: "user", MessageID: id, Content: assistant.TextContent(text)}
+	}
+	answer := func(id string, forkable bool) assistant.Message {
+		message := assistant.AssistantMessage(id, assistant.TextContent("answer"))
+		message.Forkable = forkable
+		return message
+	}
+	task := updateMsg("task", "final", "done")
+	task.Forkable = true
+	for _, tc := range []struct {
+		name     string
+		messages []assistant.Message
+		want     []ForkPoint
+	}{
+		{name: "empty"},
+		{
+			name:     "last forkable answer of each turn",
+			messages: []assistant.Message{prompt("p1", " first "), answer("a1", true), serverCallMsg("call", "search", "{}"), answer("a2", true), prompt("p2", "second"), answer("a3", true)},
+			want:     []ForkPoint{{Prompt: "first", MessageID: "a2"}, {Prompt: "second", MessageID: "a3"}},
+		},
+		{
+			name:     "prompt stopped before an answer",
+			messages: []assistant.Message{prompt("p1", "stopped"), prompt("p2", "retry"), answer("a1", true)},
+			want:     []ForkPoint{{Prompt: "stopped"}, {Prompt: "retry", MessageID: "a1"}},
+		},
+		{
+			name:     "turn without a fork point",
+			messages: []assistant.Message{prompt("p1", "stopped"), answer("a1", false), serverCallMsg("call", "search", "{}"), prompt("p2", "next"), answer("a2", true)},
+			want:     []ForkPoint{{Prompt: "stopped"}, {Prompt: "next", MessageID: "a2"}},
+		},
+		{
+			name:     "tool results and tasks answer no prompt",
+			messages: []assistant.Message{prompt("p1", "first"), answer("a1", true), {Role: "user", MessageID: "r", Content: assistant.ToolResultContent("call", "search", assistant.ToolStatusSuccess, "{}")}, task},
+			want:     []ForkPoint{{Prompt: "first", MessageID: "a1"}},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			response := &assistant.ConversationHistoryResponse{}
+			response.Data.Type = "conversation-history-response"
+			response.Data.Attributes.Messages = tc.messages
+			e := New(&historyBackend{resp: response}, Config{})
+			defer e.Close()
+			conversation, err := e.LoadConversation(context.Background(), testConversationID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := conversation.ForkPoints(); !slices.Equal(got, tc.want) {
+				t.Fatalf("got %+v, want %+v", got, tc.want)
+			}
+		})
 	}
 }
 

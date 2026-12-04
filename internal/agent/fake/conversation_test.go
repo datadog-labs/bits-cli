@@ -220,3 +220,80 @@ func TestStopsCountsStopRequests(t *testing.T) {
 		})
 	}
 }
+
+func TestForkConversation(t *testing.T) {
+	ctx := context.Background()
+	f := &Fake{}
+	source, err := f.PushConversation(ctx, "Source", `say("one two")`, `say("checking"); say("more"); call("read_file", {"path": "go.mod"})`, `say("three")`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	engine := agent.New(f, agent.Config{})
+	defer engine.Close()
+	loaded, err := engine.LoadConversation(ctx, source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	points := loaded.ForkPoints()
+	if len(points) != 3 || points[0].MessageID == "" || points[1].MessageID != "" || points[2].MessageID == "" {
+		t.Fatalf("points = %+v, want the stopped turn without a fork point", points)
+	}
+	history, err := f.ConversationHistory(ctx, assistant.ConversationHistoryInput{ConversationID: source})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var checking string
+	for _, message := range history.Data.Attributes.Messages {
+		if message.Content.Markdown != nil && message.Content.Markdown.Content == "checking" {
+			checking = message.MessageID
+		}
+	}
+	for _, tc := range []struct {
+		name      string
+		messageID string
+		want      []string
+	}{
+		{name: "whole", want: []string{"one two", "checking", "more", "three"}},
+		{name: "first answer", messageID: points[0].MessageID, want: []string{"one two"}},
+		{name: "answer before a tool call", messageID: checking},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			summary, err := engine.ForkConversation(ctx, source, tc.messageID)
+			if tc.want == nil {
+				var apiErr *assistant.APIError
+				if !errors.As(err, &apiErr) || apiErr.StatusCode != 400 {
+					t.Fatalf("err = %v, want 400", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			fork, err := engine.LoadConversation(ctx, summary.ConversationID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := engine.InstallConversation(ctx, fork); err != nil {
+				t.Fatal(err)
+			}
+			state := engine.State()
+			if got := texts(state.Blocks); !slices.Equal(got, tc.want) {
+				t.Fatalf("texts = %q, want %q", got, tc.want)
+			}
+			if state.Fork.SourceID != source || state.Fork.SourceTitle != "Source" || state.Fork.After != state.Blocks[len(state.Blocks)-1].ID {
+				t.Fatalf("fork = %+v, want a fork of %s after its last block", state.Fork, source)
+			}
+			// The fork's first turn keeps its title, as on the server.
+			if _, err := f.Send(ctx, `say("next")`, assistant.SendOptions{ConversationID: summary.ConversationID}, func(assistant.AssistantResponse) error { return nil }); err != nil {
+				t.Fatal(err)
+			}
+			history, err := f.ConversationHistory(ctx, assistant.ConversationHistoryInput{ConversationID: summary.ConversationID})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if title := history.Data.Attributes.Title; title != "Forked: Source" {
+				t.Fatalf("title after a turn = %q", title)
+			}
+		})
+	}
+}

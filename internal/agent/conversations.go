@@ -41,6 +41,7 @@ type Conversation struct {
 	sharedUntil  *time.Time
 	readOnly     bool
 	fork         ForkBoundary
+	forkPoints   []ForkPoint
 	transcript   *Transcript
 	tasks        []*task
 	continuation []assistant.Content
@@ -260,12 +261,42 @@ func validateHistoryMessage(message assistant.Message) error {
 
 // ConversationForkBackend is the optional capability to copy saved conversations.
 type ConversationForkBackend interface {
-	ForkConversation(context.Context, string) (*assistant.ConversationSummary, error)
+	ForkConversation(ctx context.Context, conversationID, messageID string) (*assistant.ConversationSummary, error)
 }
 
-// ForkConversation creates a saved copy without changing the current conversation.
-// A successful creation is returned even if cancellation prevents loading it.
-func (e *Engine) ForkConversation(ctx context.Context, sourceID string) (*assistant.ConversationSummary, error) {
+// ForkPoint is a prompt a saved conversation can be forked after.
+type ForkPoint struct {
+	Prompt string
+	// MessageID is the last answer to Prompt that history marks forkable, or
+	// "" when the turn has none, such as one stopped during a tool call.
+	MessageID string
+}
+
+// ForkPoints lists the conversation's prompts, oldest first.
+func (c *Conversation) ForkPoints() []ForkPoint { return c.forkPoints }
+
+// forkPointsOf finds the prompts in history: each user text message is one,
+// since the server joins a message's text. Background task messages answer
+// no prompt.
+func forkPointsOf(messages []assistant.Message) []ForkPoint {
+	var points []ForkPoint
+	for _, message := range messages {
+		switch {
+		case taskIDOf(message) != "":
+		case message.Role == "user" && message.Content.Kind() == assistant.KindText:
+			points = append(points, ForkPoint{Prompt: strings.TrimSpace(message.Content.Markdown.Content)})
+		case message.Forkable && len(points) > 0:
+			points[len(points)-1].MessageID = message.MessageID
+		}
+	}
+	return points
+}
+
+// ForkConversation creates a saved copy without changing the current
+// conversation: up to the answer messageID, or all of it when messageID is
+// empty. A successful creation is returned even if cancellation prevents
+// loading it.
+func (e *Engine) ForkConversation(ctx context.Context, sourceID, messageID string) (*assistant.ConversationSummary, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -279,7 +310,7 @@ func (e *Engine) ForkConversation(ctx context.Context, sourceID string) (*assist
 	if _, ok := e.backend.(HistoryBackend); !ok {
 		return nil, ErrHistoryUnsupported
 	}
-	summary, err := backend.ForkConversation(ctx, sourceID)
+	summary, err := backend.ForkConversation(ctx, sourceID, messageID)
 	if err != nil {
 		return nil, err
 	}
@@ -377,7 +408,7 @@ func conversationFromHistory(source *assistant.ForkedFrom, messages []assistant.
 		}
 	}
 	transcript, tasks := historyTasks(messages[split:])
-	conversation := &Conversation{transcript: transcript, tasks: tasks, continuation: continuationFromHistory(messages[split:])}
+	conversation := &Conversation{forkPoints: forkPointsOf(messages), transcript: transcript, tasks: tasks, continuation: continuationFromHistory(messages[split:])}
 	if split == 0 {
 		return conversation
 	}

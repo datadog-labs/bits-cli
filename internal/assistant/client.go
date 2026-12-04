@@ -918,12 +918,21 @@ func (c *Client) Stop(ctx context.Context, conversationID string) error {
 	return resp.Body.Close()
 }
 
-// ForkConversation creates a private copy without retrying the non-idempotent POST.
-func (c *Client) ForkConversation(ctx context.Context, conversationID string) (*ConversationSummary, error) {
+// ForkConversation creates a private copy without retrying the non-idempotent
+// POST. It copies the conversation up to and including the answer messageID,
+// which history must mark forkable, or all of it when messageID is empty.
+func (c *Client) ForkConversation(ctx context.Context, conversationID, messageID string) (*ConversationSummary, error) {
 	// Share the connection pool while allowing the server's 45-second fork RPC to finish.
 	client := *c.httpClient()
 	client.Timeout = 60 * time.Second
-	resp, err := c.doWithClient(ctx, &client, http.MethodPost, "/api/v2/assistant/conversation/"+conversationID+"/fork", nil, false)
+	var body any
+	if messageID != "" {
+		body = forkConversationRequest{Data: forkConversationData{
+			Type:       "fork-conversation-request",
+			Attributes: forkConversationAttributes{MessageID: messageID},
+		}}
+	}
+	resp, err := c.doWithClient(ctx, &client, http.MethodPost, "/api/v2/assistant/conversation/"+conversationID+"/fork", body, false)
 	if err != nil {
 		return nil, err
 	}
