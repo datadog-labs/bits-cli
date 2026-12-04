@@ -53,7 +53,7 @@ type commandDefinition struct {
 }
 
 var commandDefinitions = []commandDefinition{
-	{id: commandFork, name: "fork", aliases: []string{"branch"}, activeOperationPolicy: commandRejectedDuringOperation, description: "fork this conversation and continue in the copy"},
+	{id: commandFork, name: "fork", aliases: []string{"branch"}, activeOperationPolicy: commandRejectedDuringOperation, description: "fork this conversation after a prompt and continue in the copy"},
 	{id: commandRename, name: "rename", activeOperationPolicy: commandRejectedDuringOperation, description: "rename this conversation"},
 	{id: commandShare, name: "share", activeOperationPolicy: commandRejectedDuringOperation, description: "share this conversation with your organization"},
 	{

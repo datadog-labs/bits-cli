@@ -51,8 +51,8 @@ the alerting monitor count to see up to ten matching monitors. Use ↑/↓ to se
 one and Enter to open it.
 
 - `/resume` selects a saved conversation.
-- `/fork` (or `/branch`) copies the saved conversation and continues in the copy.
-  It leaves the original conversation and your working directory unchanged.
+- `/fork` (or `/branch`) copies the conversation through a prompt you pick and
+  continues in the copy. The original and your working directory are unchanged.
 - `/rename [title]` renames the current conversation. Without a title, Bits
   asks for one.
 - `/web` opens the current conversation in Datadog.
