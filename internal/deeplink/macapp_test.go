@@ -188,9 +188,14 @@ func splitITermCommand(command string) []string {
 // link.
 func TestITermCommand(t *testing.T) {
 	link := Build(Link{Conversation: id}) + "&q=a+b%27%24%28id%29"
-	root := t.TempDir()
+	// Windows only checks the split, on a macOS-style path: its temporary
+	// directory holds backslashes, which shellQuote rejects.
+	root := "/Users/me"
+	if runtime.GOOS != "windows" {
+		root = t.TempDir()
+	}
 	for _, dir := range []string{"plain", "My Tools", "it's", `"q"`, "$(touch x)", "`id`", "a;b", "é", "~", "$HOME", "a$", "¬ «x»"} {
-		exe := filepath.Join(root, dir, "bits")
+		exe := root + "/" + dir + "/bits"
 		prefix, err := itermCommand(exe)
 		if err != nil {
 			t.Fatalf("itermCommand(%q): %v", exe, err)
