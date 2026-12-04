@@ -186,6 +186,35 @@ func TestLinksResolve(t *testing.T) {
 	}
 }
 
+func TestLinksRoute(t *testing.T) {
+	links := Links{Origin: "https://acme.ap1.datadoghq.com"}
+	for _, tc := range []struct {
+		links Links
+		link  string
+		want  string // the route's path, "" for none
+	}{
+		{links, "https://acme.ap1.datadoghq.com/monitors/1?from_ts=2", "/monitors/1"},
+		{links, "https://ACME.ap1.datadoghq.com/monitors/1", "/monitors/1"},
+		{Links{}, "/monitors/1", "/monitors/1"},
+		// Another org or site has its own ids.
+		{links, "https://app.datadoghq.com/monitors/1", ""},
+		{links, "http://acme.ap1.datadoghq.com/monitors/1", ""},
+		{Links{}, "https://app.datadoghq.com/monitors/1", ""},
+		{links, "//evil.example/monitors/1", ""},
+		{links, "file:///Users/me/repo/main.go", ""},
+		{links, "src/main.go", ""},
+		{links, "/a%zz", ""},
+	} {
+		var got string
+		if u, ok := tc.links.Route(tc.link); ok {
+			got = u.Path
+		}
+		if got != tc.want {
+			t.Errorf("%+v.Route(%q) = %q, want %q", tc.links, tc.link, got, tc.want)
+		}
+	}
+}
+
 func TestLinksResolveWindowsWorkspace(t *testing.T) {
 	links := Links{Origin: "https://app.datadoghq.com", Workspace: `C:\My Repo`}
 	// Only Windows reads C:\My Repo as an absolute path; elsewhere it is a

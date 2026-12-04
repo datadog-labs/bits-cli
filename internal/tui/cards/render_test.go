@@ -20,7 +20,7 @@ var checkout = Card{
 	Ref:     Ref{Kind: Service, Key: "checkout-api"},
 	Status:  &Status{Text: "critical", Tone: Alert},
 	Signals: []Span{{Text: "2 alerting service health monitors", Tone: Alert}, {Text: "3 new issues", Tone: Warn}},
-	Metrics: []Metric{{"42.5", "req/s"}, {"1.8%", "errors"}, {"812ms", "p95"}},
+	Metrics: []Metric{{Value: "42.5", Unit: "req/s"}, {Value: "1.8%", Unit: "errors"}, {Value: "812ms", Unit: "p95"}},
 	Context: []Span{{Ref: Ref{Kind: Team, Key: "checkout"}}, {Text: "web", Tone: Muted}, {Text: "tier 1", Tone: Muted}},
 	About:   "Checkout, carts, and payments.",
 	Links:   []assistant.Link{{Name: "Runbook", URL: "https://wiki.example/run"}, {Name: "Repo", URL: "git@example:shop"}},
@@ -69,8 +69,8 @@ func TestRenderFitsByRole(t *testing.T) {
 		if slices.Contains(lines, "") != tc.air {
 			t.Errorf("height %d: blank rows %v, want %v:\n%s", tc.height, !tc.air, tc.air, ansi.Strip(out))
 		}
-		for role := range roles {
-			present := slices.ContainsFunc(lines, func(l string) bool { return strings.HasPrefix(l, roleText[role]) })
+		for role, prefix := range roleText {
+			present := slices.ContainsFunc(lines, func(l string) bool { return strings.HasPrefix(l, prefix) })
 			if present == slices.Contains(tc.gone, role) {
 				t.Errorf("height %d: role %d present %v:\n%s", tc.height, role, present, ansi.Strip(out))
 			}
@@ -110,6 +110,71 @@ func TestRenderNarrow(t *testing.T) {
 	}
 }
 
+func TestRenderHostMetrics(t *testing.T) {
+	c := Card{
+		Ref:          Ref{Kind: Host, Key: "web-1"},
+		metricWindow: "15 min",
+		Metrics: []Metric{
+			{reading: &metricReading{cpuUsage, 0}},
+			{reading: &metricReading{ioWait, 24}},
+			{reading: &metricReading{loadAverage, 0.75}},
+		},
+		Context: []Span{{Text: "last reported 40s ago", Tone: Muted}},
+	}
+	for _, tc := range []struct {
+		name          string
+		width, height int
+		meters        bool
+		ioWait, load  bool
+	}{
+		{"room for meters", 60, 10, true, true, true},
+		{"short card keeps the numbers", 60, 3, false, true, true},
+		{"narrow card keeps the numbers", 36, 10, false, true, true},
+		{"short and narrow card keeps the first metrics and report age", 36, 3, false, true, false},
+		{"smallest body keeps a metric and the browser action", 20, 3, false, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out, _ := Render(c, Options{Width: tc.width, Height: tc.height, Buttons: []string{"Open in browser"}}, sty)
+			plain := ansi.Strip(out)
+			for _, want := range []string{"15 min", "CPU 0%", "last reported", "Open in browser"} {
+				if !strings.Contains(plain, want) {
+					t.Errorf("no %q in:\n%s", want, plain)
+				}
+			}
+			if strings.Contains(plain, "I/O wait 24%") != tc.ioWait {
+				t.Errorf("I/O wait visibility, want %t:\n%s", tc.ioWait, plain)
+			}
+			if strings.Contains(plain, "Load 0.75") != tc.load {
+				t.Errorf("load visibility, want %t:\n%s", tc.load, plain)
+			}
+			if tc.meters {
+				if !strings.Contains(plain, "CPU 0% [..........]") || !strings.Contains(plain, "I/O wait 24% [##........]") {
+					t.Errorf("incorrect meters:\n%s", plain)
+				}
+			} else if strings.ContainsRune(plain, '[') {
+				t.Errorf("meters used space reserved for the other details:\n%s", plain)
+			}
+			rows := strings.Split(plain, "\n")
+			if len(rows) > tc.height {
+				t.Errorf("card too tall:\n%s", plain)
+			}
+			for _, row := range rows {
+				if ansi.StringWidth(row) > tc.width {
+					t.Errorf("row too wide: %q", row)
+				}
+			}
+		})
+	}
+	t.Run("a missing first reading cannot leave the window alone", func(t *testing.T) {
+		c.Metrics = c.Metrics[1:] // the host did not report CPU
+		out, _ := Render(c, Options{Width: 19, Height: 3, Buttons: []string{"Open in browser"}}, sty)
+		plain := ansi.Strip(out)
+		if !strings.Contains(plain, "I/O wait 24%") || strings.Contains(plain, "15 min") {
+			t.Errorf("the first reading must take priority over the window label:\n%s", plain)
+		}
+	})
+}
+
 // Each placed control covers its own label where it is drawn, in reading
 // order, and only https links press.
 func TestRenderPlacesControls(t *testing.T) {
@@ -142,12 +207,34 @@ func TestRenderPlacesControls(t *testing.T) {
 	}
 }
 
+// A short card keeps the count and selected monitor clickable even when
+// the list starts below higher-priority signals and only one row fits.
+func TestRenderExpandedMonitorWindow(t *testing.T) {
+	c := checkout
+	c.Signals = append(slices.Clone(c.Signals), Span{Text: "5 monitors alerting", Tone: Alert, AlertingMonitors: true})
+	last := Control{Monitors, 2}
+	list := &MonitorList{MonitorMatches: assistant.MonitorMatches{
+		Total: 5, Monitors: []assistant.MonitorSummary{{ID: 1, Name: "Latency"}, {ID: 2, Name: "CPU"}, {ID: 3, Name: "Disk"}},
+	}}
+	for _, focused := range []bool{false, true} {
+		out, placed := Render(c, Options{Width: 60, Height: 3, Buttons: buttons, Monitors: list, Selected: last, Focused: focused}, sty)
+		rows := strings.Split(ansi.Strip(out), "\n")
+		if len(rows) != 3 || !strings.Contains(rows[0], "Alerting monitors ▾") || !strings.Contains(rows[0], "showing 3 of 5") ||
+			!strings.Contains(rows[1], "Disk ›") || !strings.Contains(rows[2], "Open in browser") {
+			t.Fatalf("focused %v: wrong window:\n%s", focused, ansi.Strip(out))
+		}
+		if len(placed) < 2 || placed[0].Key != (Control{Signals, 2}) || placed[1].Key != last || placed[1].At.Min.Y != 1 {
+			t.Errorf("wrong monitor hit areas: %+v", placed)
+		}
+	}
+}
+
 // Selecting a control restyles its row and no other.
 func TestRenderSelected(t *testing.T) {
 	o := Options{Width: 60, Height: 40, Buttons: buttons}
 	plain, _ := Render(checkout, o, sty)
 	for _, ctl := range []Control{{Context, 0}, {Links, 0}, {Prompts, 1}, {Buttons, 1}} {
-		o.Selected = &ctl
+		o.Selected, o.Focused = ctl, true
 		selected, _ := Render(checkout, o, sty)
 		if ansi.Strip(selected) != ansi.Strip(plain) {
 			t.Errorf("%v: selection changed the text:\n%s", ctl, ansi.Strip(selected))
@@ -173,7 +260,7 @@ func TestRenderEscapesServerText(t *testing.T) {
 		Name:    evil,
 		Status:  &Status{Text: evil, Tone: Warn},
 		Signals: []Span{{Text: evil}},
-		Metrics: []Metric{{evil, evil}},
+		Metrics: []Metric{{Value: evil, Unit: evil}},
 		Context: []Span{{Text: evil}, {Text: evil, Ref: Ref{Kind: Team, Key: evil}}},
 		About:   evil,
 		Links:   []assistant.Link{{Name: evil, URL: "https://x"}},
@@ -209,6 +296,8 @@ func TestTitle(t *testing.T) {
 		{team, 12, "Payments"},
 		{team, 6, "Payme…"},
 		{Pending(Ref{Kind: Team, Key: "payments"}), 60, "team:payments  looking up…"},
+		// Search names a team by its UUID: until looked up, it reads by kind.
+		{Pending(Ref{Kind: Team, ID: "u1"}), 60, "team  looking up…"},
 	} {
 		if got := ansi.Strip(Title(tc.card, tc.width, sty)); got != tc.want || ansi.StringWidth(got) > tc.width {
 			t.Errorf("Title(%q, %d) = %q, want %q", tc.card.Name, tc.width, got, tc.want)

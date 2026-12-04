@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
@@ -48,17 +49,30 @@ func (b *acceptingBackend) Send(_ context.Context, _ any, opts assistant.SendOpt
 	return "conversation-1", nil
 }
 
+func syncAndRunEntitySearchDebounce(t *testing.T, m *Model) entitySearchDebounceMsg {
+	t.Helper()
+	var msg tea.Msg
+	synctest.Test(t, func(t *testing.T) {
+		debounce := m.syncEntitySearch()
+		if debounce == nil {
+			t.Fatal("query did not arm debounce")
+		}
+		msg = debounce()
+	})
+	debounceMsg, ok := msg.(entitySearchDebounceMsg)
+	if !ok {
+		t.Fatalf("debounce message = %#v", msg)
+	}
+	return debounceMsg
+}
+
 func TestEntitySearchDebouncesThenCancelsSupersededRequest(t *testing.T) {
 	searcher := &blockingEntitySearcher{started: make(chan assistant.SearchEntitiesInput, 1), canceled: make(chan struct{})}
 	m := New(agent.New(&acceptingBackend{requests: make(chan assistant.SendOptions, 1)}, agent.Config{}), Config{EntitySearcher: searcher})
 	m.editor.Focus()
 	m.editor.Update(tea.PasteMsg{Content: "@checkout api"})
-	debounce := m.syncEntitySearch()
-	if debounce == nil {
-		t.Fatal("query did not arm debounce")
-	}
-	message, ok := debounce().(entitySearchDebounceMsg)
-	if !ok || message.query != "checkout api" {
+	message := syncAndRunEntitySearchDebounce(t, m)
+	if message.query != "checkout api" {
 		t.Fatalf("debounce message = %#v", message)
 	}
 	request := m.beginEntitySearch(message)
@@ -91,8 +105,7 @@ func TestEntitySearchTypePrefixNarrowsRequest(t *testing.T) {
 	m := New(agent.New(&acceptingBackend{requests: make(chan assistant.SendOptions, 1)}, agent.Config{}), Config{EntitySearcher: searcher})
 	m.editor.Focus()
 	m.editor.Update(tea.PasteMsg{Content: `@service:"Assistant API"`})
-	debounce := m.syncEntitySearch()
-	message := debounce().(entitySearchDebounceMsg)
+	message := syncAndRunEntitySearchDebounce(t, m)
 	_ = m.beginEntitySearch(message)()
 
 	if len(searcher.inputs) != 1 {
@@ -112,8 +125,7 @@ func TestQuotedEditorQueryReachesSearchIntact(t *testing.T) {
 	m := New(agent.New(&acceptingBackend{requests: make(chan assistant.SendOptions, 1)}, agent.Config{}), Config{EntitySearcher: searcher})
 	m.editor.Focus()
 	m.editor.Update(tea.PasteMsg{Content: `@service:"API \"東京\" @prod"`})
-	debounce := m.syncEntitySearch()
-	_ = m.beginEntitySearch(debounce().(entitySearchDebounceMsg))()
+	_ = m.beginEntitySearch(syncAndRunEntitySearchDebounce(t, m))()
 	if len(searcher.inputs) != 1 {
 		t.Fatalf("search requests = %d, want 1", len(searcher.inputs))
 	}
@@ -143,7 +155,7 @@ func TestEntitySearchBlockedByLogoutState(t *testing.T) {
 				t.Fatal("logout allowed queued search to start")
 			}
 			m.applyEntitySearchResult(entitySearchResultMsg{generation: message.generation, query: message.query})
-			if len(m.entitySearchCache) != 0 {
+			if m.entitySearchCache.len() != 0 {
 				t.Fatal("logout accepted search results")
 			}
 			if cmd := m.syncEntitySearch(); cmd != nil || m.entitySearchActive {
@@ -186,7 +198,7 @@ func TestLogoutCancelsEntitySearch(t *testing.T) {
 				t.Fatal("logout did not cancel search")
 			}
 			m.applyEntitySearchResult((<-result).(entitySearchResultMsg))
-			if m.entitySearchActive || m.editor.MenuOpen() || len(m.entitySearchCache) != 0 {
+			if m.entitySearchActive || m.editor.MenuOpen() || m.entitySearchCache.len() != 0 {
 				t.Fatal("search state survived logout transition")
 			}
 			if cmd := m.beginEntitySearch(message); cmd != nil {
@@ -221,11 +233,7 @@ func TestLogoutInvalidatesQueuedSearchAndFailureAllowsRetry(t *testing.T) {
 	if m.beginEntitySearch(message) != nil {
 		t.Fatal("failed logout revived a stale debounce")
 	}
-	debounce := m.syncEntitySearch()
-	if debounce == nil {
-		t.Fatal("search did not resume after failed logout")
-	}
-	m.applyEntitySearchResult(m.beginEntitySearch(debounce().(entitySearchDebounceMsg))().(entitySearchResultMsg))
+	m.applyEntitySearchResult(m.beginEntitySearch(syncAndRunEntitySearchDebounce(t, m))().(entitySearchResultMsg))
 	if len(searcher.inputs) != 1 {
 		t.Fatal("retried search did not reach backend")
 	}
@@ -302,19 +310,19 @@ func TestEntitySearchUsesFreshBoundedCache(t *testing.T) {
 	response := assistant.SearchEntitiesResponse{Entities: []assistant.SearchEntity{{
 		CandidateID: "cached", EntityID: "checkout", EntityType: "service", Name: "checkout",
 	}}}
-	m.storeEntitySearch("check", response, time.Now())
+	m.entitySearchCache.put("check", response, time.Now())
 	m.editor.Update(tea.PasteMsg{Content: "@check"})
 	if command := m.syncEntitySearch(); command != nil {
 		t.Fatal("fresh cache entry unexpectedly armed a request")
 	}
-	if !strings.Contains(m.editor.MenuView(), "◇ [Service] checkout") {
+	if !strings.Contains(ansi.Strip(m.editor.MenuView()), "checkout") {
 		t.Fatalf("cached menu = %q", m.editor.MenuView())
 	}
 	for i := range entitySearchCacheMax + 5 {
-		m.storeEntitySearch(string(rune('a'+i)), response, time.Now())
+		m.entitySearchCache.put(string(rune('a'+i)), response, time.Now())
 	}
-	if len(m.entitySearchCache) > entitySearchCacheMax {
-		t.Fatalf("cache size = %d", len(m.entitySearchCache))
+	if m.entitySearchCache.len() > entitySearchCacheMax {
+		t.Fatalf("cache size = %d", m.entitySearchCache.len())
 	}
 }
 
@@ -324,8 +332,7 @@ func TestSearchFailureLeavesSubmissionUsable(t *testing.T) {
 	m := New(agent.New(backend, agent.Config{}), Config{EntitySearcher: searcher})
 	m.editor.Focus()
 	m.editor.Update(tea.PasteMsg{Content: "@missing entity"})
-	debounce := m.syncEntitySearch()
-	debounceMessage := debounce().(entitySearchDebounceMsg)
+	debounceMessage := syncAndRunEntitySearchDebounce(t, m)
 	result := m.beginEntitySearch(debounceMessage)().(entitySearchResultMsg)
 	m.applyEntitySearchResult(result)
 	if !strings.Contains(m.editor.MenuView(), "Entity search unavailable") {
@@ -463,11 +470,8 @@ func TestEntityCandidateInsertsPlainLabel(t *testing.T) {
 	if len(candidates) != 1 {
 		t.Fatalf("candidates = %#v", candidates)
 	}
-	if got, want := candidates[0].Label, "◇ [Dashboard] Test Dashboard"; got != want {
-		t.Fatalf("label = %q, want %q", got, want)
-	}
-	if got, want := candidates[0].Detail, ""; got != want {
-		t.Fatalf("detail = %q, want %q", got, want)
+	if c := candidates[0]; c.Label != "Test Dashboard" || c.Detail != "Test User" || c.Type != "dashboard" {
+		t.Fatalf("row = %q %q %q, want the name, its author, and its type", c.Label, c.Detail, c.Type)
 	}
 	if got, want := candidates[0].Insert, "@Test Dashboard"; got != want {
 		t.Fatalf("insert = %q, want %q", got, want)
@@ -480,7 +484,7 @@ func TestUnknownEntityTypeIsNamedForDisplay(t *testing.T) {
 		Name: `A "quoted" widget`,
 	}}}
 	candidate := entityCandidates(response)[0]
-	if got, want := candidate.Label, `◇ [Custom Widget] A "quoted" widget`; got != want {
+	if got, want := candidate.Label+"|"+candidate.Type, `A "quoted" widget|custom widget`; got != want {
 		t.Fatalf("label = %q, want %q", got, want)
 	}
 	if got, want := candidate.Insert, `@A "quoted" widget`; got != want {
@@ -491,14 +495,17 @@ func TestUnknownEntityTypeIsNamedForDisplay(t *testing.T) {
 func TestEntityCandidateSanitizesTerminalControls(t *testing.T) {
 	unsafeLabel := "dashboard\x1b]52;c;Y2xpcGJvYXJk\a\nforged row"
 	unsafeType := assistant.EntityType("dashboard\x1b[31m")
-	candidate := entityCandidates(assistant.SearchEntitiesResponse{Entities: []assistant.SearchEntity{{
-		CandidateID: "candidate-1", EntityID: "dashboard-1",
-		EntityType: unsafeType, Title: unsafeLabel,
-	}}})[0]
-
-	for field, value := range map[string]string{"label": candidate.Label, "insert": candidate.Insert} {
-		if strings.ContainsAny(value, "\x1b\a\n\r") {
-			t.Fatalf("%s retained terminal controls: %q", field, value)
+	candidates := entityCandidates(assistant.SearchEntitiesResponse{Entities: []assistant.SearchEntity{
+		{CandidateID: "candidate-1", EntityID: "dashboard-1", EntityType: unsafeType, Title: unsafeLabel},
+		// A service reads by its tag, whose value is its id.
+		{CandidateID: "candidate-2", EntityID: "x\x1b]52;c;Y2xpcA==\a", EntityType: "service"},
+	}})
+	candidate := candidates[0]
+	for _, c := range candidates {
+		for field, value := range map[string]string{"label": c.Label, "detail": c.Detail, "type": c.Type, "insert": c.Insert} {
+			if strings.ContainsAny(value, "\x1b\a\n\r") {
+				t.Fatalf("%s of %s retained terminal controls: %q", field, c.ID, value)
+			}
 		}
 	}
 	if candidate.Attachment == nil || candidate.Attachment.ID != "dashboard-1" || candidate.Attachment.Type != string(unsafeType) {
@@ -531,7 +538,7 @@ func TestClickingAComposerChipRemovesIt(t *testing.T) {
 
 	x, y := -1, -1
 	for row, line := range strings.Split(ansi.Strip(m.chatView()), "\n") {
-		if i := strings.Index(line, "Service: checkout-api ×"); i >= 0 {
+		if i := strings.Index(line, "checkout-api service ×"); i >= 0 {
 			x, y = ansi.StringWidth(line[:i]), row
 		}
 	}

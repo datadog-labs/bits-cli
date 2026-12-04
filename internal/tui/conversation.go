@@ -33,6 +33,7 @@ func (m *Model) requestNewConversation() tea.Cmd {
 func (m *Model) enterConversation() int {
 	m.conversationEpoch++
 	m.closeEntityCard()
+	m.conn = connectionView{}
 	return m.backgroundCommands.stopAll()
 }
 

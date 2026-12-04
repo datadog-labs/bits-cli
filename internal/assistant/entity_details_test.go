@@ -3,6 +3,7 @@ package assistant
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"reflect"
@@ -113,6 +114,48 @@ func TestLookupTeam(t *testing.T) {
 	}
 }
 
+func TestLookupTeamByID(t *testing.T) {
+	for _, tc := range []struct {
+		name, body string
+		status     int
+		want       Team
+		err        error
+	}{
+		{
+			name: "found", status: http.StatusOK, body: `{
+			"data": {"id": "t2", "attributes": {"name": "Payments", "handle": "payments", "user_count": 12}},
+			"included": [
+				{"type": "team_links", "attributes": {"team_id": "t2", "label": "Slack", "url": "https://slack", "position": 1}},
+				{"type": "team_links", "attributes": {"team_id": "t2", "label": "Runbook", "url": "https://runbook", "position": 0}}
+			]}`,
+			want: Team{
+				ID: "t2", Name: "Payments", Handle: "payments", UserCount: 12,
+				Links: []Link{{Name: "Runbook", URL: "https://runbook"}, {Name: "Slack", URL: "https://slack"}},
+			},
+		},
+		{name: "unknown", status: http.StatusNotFound, body: `{"errors": ["Not Found: team not found"]}`, err: ErrNotFound},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := testClient(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet || r.URL.Path != "/api/v2/team/t2" || r.URL.RawQuery != "include=team_links" {
+					t.Errorf("request = %s %s", r.Method, r.URL)
+				}
+				w.WriteHeader(tc.status)
+				if _, err := w.Write([]byte(tc.body)); err != nil {
+					t.Error(err)
+				}
+			})
+			got, err := c.LookupTeamByID(context.Background(), "t2")
+			if !errors.Is(err, tc.err) {
+				t.Fatalf("err = %v, want %v", err, tc.err)
+			}
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("team = %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestLookupServiceHealth(t *testing.T) {
 	for _, tc := range []struct {
 		name, body string
@@ -173,5 +216,218 @@ func TestCountMonitors(t *testing.T) {
 	got, err := c.CountMonitors(context.Background(), "service:checkout-api")
 	if want := []MonitorCount{{Status: "Alert", Count: 2}, {Status: "OK", Count: 31}}; err != nil || !reflect.DeepEqual(got, want) {
 		t.Fatalf("counts = %+v, %v; want %+v", got, err, want)
+	}
+}
+
+func TestAlertingMonitors(t *testing.T) {
+	c := testClient(t, func(w http.ResponseWriter, r *http.Request) {
+		if q := r.URL.Query(); r.URL.Path != "/api/v1/monitor/search" || q.Get("query") != "team:checkout status:alert" || q.Get("per_page") != "10" {
+			t.Errorf("request = %s", r.URL)
+		}
+		if _, err := w.Write([]byte(`{"metadata":{"total_count":11},"monitors":[{"id":123,"name":"Checkout errors"}]}`)); err != nil {
+			t.Error(err)
+		}
+	})
+	got, err := c.AlertingMonitors(t.Context(), "team:checkout")
+	want := MonitorMatches{Total: 11, Monitors: []MonitorSummary{{ID: 123, Name: "Checkout errors"}}}
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("matches = %+v, %v; want %+v", got, err, want)
+	}
+}
+
+func TestLookupMonitor(t *testing.T) {
+	for _, tc := range []struct {
+		name, body string
+		status     int
+		want       Monitor
+		err        error
+	}{
+		{
+			name: "alerting", status: http.StatusOK, body: `{"id": 15421340, "name": "Latency is high", "type": "query alert",
+			"overall_state": "Alert", "overall_state_modified": "2026-12-02T10:59:20+00:00", "priority": 2,
+			"query": "avg(last_5m):avg:trace.http.request.duration{service:web-store} > 1", "tags": ["service:web-store", "env:prod"]}`,
+			want: Monitor{
+				ID: 15421340, Name: "Latency is high", Type: "query alert", State: "Alert",
+				Since: time.Date(2026, 12, 2, 10, 59, 20, 0, time.UTC), Priority: 2,
+				Query: "avg(last_5m):avg:trace.http.request.duration{service:web-store} > 1", Tags: []string{"service:web-store", "env:prod"},
+			},
+		},
+		{
+			name: "unset priority and state change", status: http.StatusOK,
+			body: `{"id": 7, "name": "Disk", "overall_state": "OK", "overall_state_modified": null, "priority": null}`,
+			want: Monitor{ID: 7, Name: "Disk", State: "OK"},
+		},
+		{name: "unknown", status: http.StatusNotFound, body: `{"errors": ["Monitor not found"]}`, err: ErrNotFound},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := testClient(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet || r.URL.Path != "/api/v1/monitor/15421340" || r.URL.RawQuery != "" {
+					t.Errorf("request = %s %s", r.Method, r.URL)
+				}
+				w.WriteHeader(tc.status)
+				if _, err := w.Write([]byte(tc.body)); err != nil {
+					t.Error(err)
+				}
+			})
+			got, err := c.LookupMonitor(context.Background(), "15421340")
+			if !errors.Is(err, tc.err) {
+				t.Fatalf("err = %v, want %v", err, tc.err)
+			}
+			if !got.Since.Equal(tc.want.Since) {
+				t.Fatalf("since = %v, want %v", got.Since, tc.want.Since)
+			}
+			got.Since, tc.want.Since = time.Time{}, time.Time{}
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("monitor = %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestLookupIncident(t *testing.T) {
+	for _, tc := range []struct {
+		name, body string
+		status     int
+		want       Incident
+		err        error
+	}{
+		{
+			name: "active", status: http.StatusOK, body: `{"data": {"id": "59647da2", "attributes": {"public_id": 20995,
+			"title": "Checkout errors", "severity": "SEV-2", "state": "active", "created": "2026-12-02T08:20:08.233681Z",
+			"customer_impacted": true, "fields": {
+				"severity": {"type": "dropdown", "value": "SEV-2"},
+				"state_category": {"type": "dropdown", "value": "live"},
+				"services": {"type": "autocomplete", "value": ["checkout-api", "web-store"]},
+				"teams": {"type": "autocomplete", "value": ["checkout"]}}}},
+			"included": [
+				{"type": "incident_integrations", "attributes": {"integration_type": 1, "metadata": {"channels": [
+					{"channel_id": "C0CN", "channel_name": "#incident-20995", "redirect_url": "https://slack.com/app_redirect?channel=C0CN"}]}}},
+				{"type": "incident_integrations", "attributes": {"integration_type": 2, "metadata": {"meetings": [
+					{"join_url": "https://zoom.example/j/1"}]}}},
+				{"type": "users", "attributes": {"metadata": {"channels": [{"channel_name": "#not-an-integration"}]}}}
+			]}`,
+			want: Incident{
+				PublicID: 20995, Title: "Checkout errors", Severity: "SEV-2", State: "active", Category: "live",
+				Created: time.Date(2026, 12, 2, 8, 20, 8, 233681000, time.UTC), CustomerImpacted: true,
+				Services: []string{"checkout-api", "web-store"}, Teams: []string{"checkout"},
+				Channels: []Link{{Name: "#incident-20995", URL: "https://slack.com/app_redirect?channel=C0CN"}},
+			},
+		},
+		{
+			name: "no services or teams", status: http.StatusOK, body: `{"data": {"attributes": {"public_id": 20995,
+			"title": "Checkout errors", "state": "resolved", "fields": {"services": {"value": null}}}}}`,
+			want: Incident{PublicID: 20995, Title: "Checkout errors", State: "resolved"},
+		},
+		{name: "unknown", status: http.StatusNotFound, body: `{"errors": ["incident not found"]}`, err: ErrNotFound},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := testClient(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet || r.URL.Path != "/api/v2/incidents/20995" || r.URL.RawQuery != "include=integrations" {
+					t.Errorf("request = %s %s", r.Method, r.URL)
+				}
+				w.WriteHeader(tc.status)
+				if _, err := w.Write([]byte(tc.body)); err != nil {
+					t.Error(err)
+				}
+			})
+			got, err := c.LookupIncident(context.Background(), "20995")
+			if !errors.Is(err, tc.err) {
+				t.Fatalf("err = %v, want %v", err, tc.err)
+			}
+			if !got.Created.Equal(tc.want.Created) {
+				t.Fatalf("created = %v, want %v", got.Created, tc.want.Created)
+			}
+			got.Created, tc.want.Created = time.Time{}, time.Time{}
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("incident = %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestIncidentMessages(t *testing.T) {
+	c := testClient(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/api/v2/incidents/20989/timeline" || r.URL.RawQuery != "page%5Blimit%5D=1000" {
+			t.Errorf("request = %s %s", r.Method, r.URL)
+		}
+		_, err := w.Write([]byte(`{"data": [
+			{"attributes": {"cell_type": "incident_status_change", "content": {"status": "active"}}},
+			{"attributes": {"cell_type": "markdown", "source": "slack", "created": "2026-12-01T23:50:25Z",
+				"content": {"author": {"name": "Peter"}, "content": "on it"}}},
+			{"attributes": {"cell_type": "markdown", "source": "slack", "created": "2026-12-01T23:50:27Z",
+				"display_time": "2026-12-01T23:50:24Z", "content": {"author": {"name": "Alice Hamlin"}, "content": "rolling **back**"}}},
+			{"attributes": {"cell_type": "meeting_summary", "content": {"summary": "- joined"}}},
+
+			{"attributes": {"cell_type": "markdown", "source": "web", "created": "2026-12-01T23:56:00Z",
+				"content": {"author": {"name": "Datadog"}, "content": "resolved"}}}
+		]}`))
+		if err != nil {
+			t.Error(err)
+		}
+	})
+	got, err := c.IncidentMessages(context.Background(), "20989")
+	want := []IncidentMessage{
+		// Posted in Slack before the cell was made, and before Peter's.
+		{Author: "Alice Hamlin", At: time.Date(2026, 12, 1, 23, 50, 24, 0, time.UTC), Text: "rolling **back**"},
+		{Author: "Peter", At: time.Date(2026, 12, 1, 23, 50, 25, 0, time.UTC), Text: "on it"},
+		{Author: "Datadog", At: time.Date(2026, 12, 1, 23, 56, 0, 0, time.UTC), Text: "resolved"},
+	}
+	if err != nil || len(got) != len(want) {
+		t.Fatalf("messages = %+v, %v; want %+v", got, err, want)
+	}
+	for i := range want {
+		if got[i].Author != want[i].Author || !got[i].At.Equal(want[i].At) || got[i].Text != want[i].Text {
+			t.Errorf("message %d = %+v, want %+v", i, got[i], want[i])
+		}
+	}
+}
+
+func TestLookupHost(t *testing.T) {
+	const name = "web-1"
+	for _, tc := range []struct {
+		name, byHost, byText, want string
+		err                        error
+		wantFilters                []string
+		totalInBareSearch          int
+	}{
+		{"prefer canonical over alias and substring", `[{"name":"web-10"},{"name":"old","aliases":["web-1"]},{"name":"web-1"}]`, "", name, nil, []string{"host:web-1"}, 0},
+		{"alias in bare search", `[]`, `[{"name":"web-10"},{"name":"canonical","aliases":["web-1"],"up":false,"is_muted":true,"metrics":{"cpu":0,"iowait":null,"load":0.75},"meta":{"platform":"linux","agent_version":"7.58.1"},"last_reported_time":1750000000}]`, "canonical", nil, []string{"host:web-1", "web-1"}, 0},
+		{"only partial matches", `[{"name":"web-10"}]`, `[{"name":"web-11","aliases":["web-12"]}]`, "", ErrNotFound, []string{"host:web-1", "web-1"}, 0},
+		{"more candidates than fit on the page", `[]`, `[{"name":"old","aliases":["web-1"]},{},{},{},{}]`, "", ErrAmbiguousHost, []string{"host:web-1", "web-1"}, 6},
+		{"same alias on distinct hosts", `[{"name":"old","aliases":["web-1"]}]`, `[{"name":"new","aliases":["web-1"]}]`, "", ErrAmbiguousHost, []string{"host:web-1", "web-1"}, 0},
+		{"canonical in bare search wins over shared alias", `[{"name":"old","aliases":["web-1"]},{"name":"new","aliases":["web-1"]}]`, `[{"name":"web-1"}]`, name, nil, []string{"host:web-1", "web-1"}, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var filters []string
+			c := testClient(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/api/v1/hosts" || r.URL.Query().Get("count") != "5" {
+					t.Errorf("request = %s", r.URL)
+				}
+				filter := r.URL.Query().Get("filter")
+				filters = append(filters, filter)
+				total := 0
+				rows := tc.byHost
+				if filter == name {
+					rows = tc.byText
+					total = tc.totalInBareSearch
+				}
+				if _, err := fmt.Fprintf(w, `{"host_list":%s,"total_matching":%d}`, rows, total); err != nil {
+					t.Error(err)
+				}
+			})
+			h, err := c.LookupHost(t.Context(), name)
+			if !errors.Is(err, tc.err) || h.Name != tc.want {
+				t.Fatalf("host = %+v, %v; want %q, %v", h, err, tc.want, tc.err)
+			}
+			if !reflect.DeepEqual(filters, tc.wantFilters) {
+				t.Errorf("filters = %q, want %q", filters, tc.wantFilters)
+			}
+			if h.Name == "canonical" && (h.Up == nil || *h.Up || !h.Muted || h.LastReported != 1750000000 ||
+				h.Metrics.CPU == nil || *h.Metrics.CPU != 0 || h.Metrics.IOWait != nil ||
+				h.Metrics.Load == nil || *h.Metrics.Load != 0.75 ||
+				h.Meta.Platform != "linux" || h.Meta.AgentVersion != "7.58.1") {
+				t.Errorf("alias lost inventory fields: %+v", h)
+			}
+		})
 	}
 }

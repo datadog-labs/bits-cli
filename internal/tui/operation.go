@@ -108,6 +108,7 @@ func (m *Model) stopBackgroundTasks() tea.Cmd {
 	m.skillsLibrary.task.stop()
 	m.statusTask.stop()
 	m.stopEntitySearch()
+	m.preview.stop()
 	m.closeEntityCard()
 	return m.stopFileSearch()
 }

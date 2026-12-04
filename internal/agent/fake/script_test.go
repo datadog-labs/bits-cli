@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/datadog-labs/bits-cli/internal/assistant"
@@ -497,20 +498,22 @@ func TestBreakpoints(t *testing.T) {
 	} {
 		t.Run(test.name+"/continue", func(t *testing.T) {
 			t.Parallel()
-			f := &Fake{ContinueDir: t.TempDir()}
-			run := startSend(context.Background(), f, test.script, test.opts)
-			run.waitFor(t, test.stopped)
-			continueBreakpoint(t, f, "x")
-			got, err := run.wait(t)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if !slices.Equal(got, test.continued) {
-				t.Fatalf("got  %q\nwant %q", got, test.continued)
-			}
-			if _, err := os.Stat(filepath.Join(f.ContinueDir, "x")); !errors.Is(err, os.ErrNotExist) {
-				t.Fatalf("continue file was not consumed: %v", err)
-			}
+			synctest.Test(t, func(t *testing.T) {
+				f := &Fake{ContinueDir: t.TempDir()}
+				run := startSend(context.Background(), f, test.script, test.opts)
+				run.waitFor(t, test.stopped)
+				continueBreakpoint(t, f, "x")
+				got, err := run.wait(t)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !slices.Equal(got, test.continued) {
+					t.Fatalf("got  %q\nwant %q", got, test.continued)
+				}
+				if _, err := os.Stat(filepath.Join(f.ContinueDir, "x")); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("continue file was not consumed: %v", err)
+				}
+			})
 		})
 		t.Run(test.name+"/cancel", func(t *testing.T) {
 			t.Parallel()

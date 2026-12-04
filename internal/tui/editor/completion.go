@@ -33,13 +33,15 @@ type Attachment struct {
 func (a Attachment) sameItem(b Attachment) bool { return a.Type == b.Type && a.ID == b.ID }
 
 // Candidate is one completion row. Kind and ID are stable source identities;
-// Label and Detail are presentation; Insert edits the prompt. Attachment is
-// non-nil only when selection should add structured turn context.
+// Label, Detail and Type are presentation; Insert edits the prompt.
+// Attachment is non-nil only when selection should add structured turn
+// context.
 type Candidate struct {
 	Kind       CandidateKind
 	ID         string
 	Label      string
 	Detail     string
+	Type       string // drawn at the row's right edge, such as "dashboard"
 	Insert     string
 	Attachment *Attachment
 }

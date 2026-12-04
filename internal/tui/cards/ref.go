@@ -2,8 +2,10 @@ package cards
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/url"
+	"strconv"
 	"strings"
 	"unicode"
 
@@ -17,6 +19,8 @@ const (
 	Service Kind = iota
 	Team
 	Host
+	Monitor
+	Incident
 )
 
 // kinds is indexed by Kind. The server's prompt asks the model to write
@@ -24,20 +28,36 @@ const (
 // key. page is the entity's web route built from the tag alone, nil when the
 // route needs a lookup. missing says what a lookup that found nothing means:
 // a tag can name a service the catalog lacks, and a catalog owner can be text
-// that is no team.
+// that is no team. numeric kinds are keyed by a number. route is the page
+// of a kind whose page is the route and the key, such as /monitors/12345,
+// which ParseLink reads back. byID kinds are named by their ID, not their
+// key, in search results and message context.
 var kinds = [...]struct {
 	key     string
 	page    func(key string) string
+	route   string
 	missing string
+	numeric bool
+	byID    bool
 }{
 	Service: {key: "service", missing: "not in the Software Catalog", page: func(name string) string {
 		return "/apm/entity/" + url.PathEscape("service:"+name)
 	}},
 	// A team page is /teams/{uuid}/{handle}: the tag has no uuid.
-	Team: {key: "team", missing: "no Datadog team has this handle"},
-	Host: {key: "host", page: func(name string) string {
-		return "/infrastructure?" + url.Values{"host": {name}}.Encode()
+	// Search names a team by its UUID and has no handle.
+	Team: {key: "team", missing: "not a Datadog team", byID: true},
+	// The host list opens one host's details in its resource side panel, sp,
+	// which looks the host up by hostname when resourceId is "na".
+	Host: {key: "host", missing: "host not found in inventory", page: func(name string) string {
+		hostname, err := json.Marshal(name)
+		if err != nil {
+			return ""
+		}
+		sp := `[{"i":"resource-catalog-main-panel","p":{"resourceType":"host","resourceId":"na","hostname":` + string(hostname) + `}}]`
+		return "/infrastructure/hosts?" + url.Values{"sp": {sp}}.Encode()
 	}},
+	Monitor:  {key: "monitor", route: "/monitors/", missing: "no monitor has this id", numeric: true},
+	Incident: {key: "incident", route: "/incidents/", missing: "no incident has this id", numeric: true},
 }
 
 // Key returns the tag key of the kind, such as "service".
@@ -57,13 +77,95 @@ type Ref struct {
 // prose in code, not tags.
 func ParseTag(tag string) (Ref, bool) {
 	key, value, ok := strings.Cut(tag, ":")
-	if !ok || value == "" || strings.ContainsFunc(value, unicode.IsSpace) {
+	if !ok {
 		return Ref{}, false
 	}
 	for kind, k := range kinds {
 		if k.key == key {
-			return Ref{Kind: Kind(kind), Key: value}, true
+			return parseKey(Kind(kind), value)
 		}
+	}
+	return Ref{}, false
+}
+
+// parseKey returns the entity of kind keyed by key, or false when key cannot
+// name one. A number is written one way, so one entity has one Ref.
+func parseKey(kind Kind, key string) (Ref, bool) {
+	if key == "" || strings.ContainsFunc(key, unicode.IsSpace) {
+		return Ref{}, false
+	}
+	if kinds[kind].numeric {
+		if n, err := strconv.ParseUint(key, 10, 63); err != nil || strconv.FormatUint(n, 10) != key || n == 0 {
+			return Ref{}, false
+		}
+	}
+	return Ref{Kind: kind, Key: key}, true
+}
+
+// ParseLink reads the entity the Datadog web page u shows: a monitor
+// (/monitors/{id}), an incident (/incidents/{id}), or a service
+// (/apm/entity/service:{name}, /apm/services/{name}, or the legacy
+// /apm/service/{name}). Pages within one, such as a monitor's editor, and
+// other routes are no entity. It reads the path alone: browser.Links.Route
+// says whether a link is a route of the org.
+func ParseLink(u *url.URL) (Ref, bool) {
+	var segments []string
+	for s := range strings.SplitSeq(strings.Trim(u.EscapedPath(), "/"), "/") {
+		segment, err := url.PathUnescape(s)
+		if err != nil || segment == "" {
+			return Ref{}, false
+		}
+		segments = append(segments, segment)
+	}
+	for kind, k := range kinds {
+		if k.route != "" && len(segments) == 2 && "/"+segments[0]+"/" == k.route {
+			return parseKey(Kind(kind), segments[1])
+		}
+	}
+	switch {
+	case len(segments) == 3 && segments[0] == "apm" && (segments[1] == "services" || segments[1] == "service"):
+		return parseKey(Service, segments[2])
+	case len(segments) == 3 && segments[0] == "apm" && segments[1] == "entity":
+		return serviceIdentity(segments[2])
+	}
+	return Ref{}, false
+}
+
+// serviceIdentity reads the service an APM entity page's identity tags name,
+// such as "service:checkout-api,env:prod". Tags of a peer, such as
+// peer.db.name, make the entity what the service calls, not the service.
+func serviceIdentity(identityTags string) (Ref, bool) {
+	var service string
+	for tag := range strings.SplitSeq(identityTags, ",") {
+		key, value, _ := strings.Cut(strings.TrimSpace(tag), ":")
+		switch {
+		case strings.HasPrefix(key, "peer."):
+			return Ref{}, false
+		case key == "service":
+			service = value
+		}
+	}
+	if service == "" {
+		return Ref{}, false
+	}
+	return parseKey(Service, service)
+}
+
+// SearchRef returns the entity a search result or a message's context entity
+// of entityType names by id, such as a team by its UUID, or false when the
+// type names no kind or id names no entity of it.
+func SearchRef(entityType, id string) (Ref, bool) {
+	for kind, k := range kinds {
+		if k.key != entityType {
+			continue
+		}
+		if !k.byID {
+			return parseKey(Kind(kind), id)
+		}
+		if id == "" {
+			return Ref{}, false
+		}
+		return Ref{Kind: Kind(kind), ID: id}, true
 	}
 	return Ref{}, false
 }
@@ -71,38 +173,31 @@ func ParseTag(tag string) (Ref, bool) {
 // Tag returns the entity as the assistant writes it.
 func (r Ref) Tag() string { return r.Kind.Key() + ":" + r.Key }
 
-// lookup returns how to look up an entity of the kind for its card, or nil
-// when the kind has no card. A switch, not a kinds field: builders read
-// kinds, so the table cannot hold them.
-func (k Kind) lookup() func(context.Context, *agent.Engine, string) (Card, error) {
-	switch k {
-	case Service:
-		return lookupService
-	case Team:
-		return lookupTeam
-	case Host:
-	}
-	return nil
-}
-
-// HasCard reports whether the entity has a card; one without opens its page.
-// No entity has none.
-func (r Ref) HasCard() bool { return r != Ref{} && r.Kind.lookup() != nil }
-
-// Lookup looks the entity up through engine and builds its card.
+// Lookup looks up the entity named by r and builds its card.
 func Lookup(ctx context.Context, engine *agent.Engine, r Ref) (Card, error) {
-	lookup := r.Kind.lookup()
-	if lookup == nil {
-		return Card{}, fmt.Errorf("%s has no card", r.Tag())
+	switch r.Kind {
+	case Service:
+		return lookupService(ctx, engine, r)
+	case Team:
+		return lookupTeam(ctx, engine, r)
+	case Monitor:
+		return lookupMonitor(ctx, engine, r)
+	case Incident:
+		return lookupIncident(ctx, engine, r)
+	case Host:
+		return lookupHost(ctx, engine, r)
 	}
-	return lookup(ctx, engine, r.Key)
+	return Card{}, fmt.Errorf("unknown entity kind %d", r.Kind)
 }
 
 // Page returns the entity's root-relative web route, or "" when it has none
 // without a lookup.
 func (r Ref) Page() string {
-	if page := kinds[r.Kind].page; page != nil {
-		return page(r.Key)
+	switch k := kinds[r.Kind]; {
+	case k.route != "":
+		return k.route + r.Key
+	case k.page != nil:
+		return k.page(r.Key)
 	}
 	return ""
 }

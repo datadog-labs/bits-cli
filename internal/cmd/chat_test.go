@@ -14,6 +14,7 @@ import (
 	"github.com/datadog-labs/bits-cli/internal/auth"
 	"github.com/datadog-labs/bits-cli/internal/site"
 	exectool "github.com/datadog-labs/bits-cli/internal/tools/exec"
+	"github.com/datadog-labs/bits-cli/internal/version"
 	"github.com/datadog-labs/bits-cli/internal/workspace"
 )
 
@@ -96,6 +97,7 @@ func TestStartupExplicitAPIKeyModeDoesNotFallThroughToFakeBackend(t *testing.T) 
 		stubCredentialStore{session: validOAuthSession()},
 		localResources{workspace: testWorkspace(t), commands: exectool.NewExecService("")},
 		nil,
+		forbidDeepLinks(t),
 	)
 	if err == nil || !strings.Contains(err.Error(), "DD_API_KEY and DD_APP_KEY must both be set") {
 		t.Fatalf("startup error = %v", err)
@@ -111,6 +113,7 @@ func TestStartupMissingOAuthSelectsInteractiveLogin(t *testing.T) {
 		stubCredentialStore{err: auth.ErrNoSession},
 		localResources{workspace: testWorkspace(t), commands: exectool.NewExecService("")},
 		nil,
+		forbidDeepLinks(t),
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -131,6 +134,7 @@ func TestStartupCredentialStoreFailureDoesNotSelectLogin(t *testing.T) {
 		stubCredentialStore{err: storeErr},
 		localResources{workspace: testWorkspace(t), commands: exectool.NewExecService("")},
 		nil,
+		forbidDeepLinks(t),
 	)
 	if !errors.Is(err, storeErr) {
 		t.Fatalf("startup error = %v, want keyring failure", err)
@@ -164,6 +168,7 @@ func TestStartupStagingConfigFailureDoesNotEnterLoginPicker(t *testing.T) {
 				store,
 				localResources{workspace: workspace, commands: exectool.NewExecService("")},
 				nil,
+				forbidDeepLinks(t),
 			)
 			if err == nil {
 				t.Fatal("startup succeeded with an unusable stored staging session")
@@ -201,6 +206,7 @@ func TestStartupStoredOAuthEntersChatWithConversation(t *testing.T) {
 		&recordingCredentialStore{session: validOAuthSession()},
 		localResources{workspace: testWorkspace(t), commands: exectool.NewExecService("")},
 		nil,
+		forbidDeepLinks(t),
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -243,4 +249,134 @@ func TestPrintResumeHintOnlyForValidConversationID(t *testing.T) {
 			t.Fatalf("%s: hint = %q, want no output", name, out.String())
 		}
 	}
+}
+
+// forbidDeepLinks fails the test if a chat registers deep links.
+func forbidDeepLinks(t *testing.T) *deepLinks {
+	t.Helper()
+	return newDeepLinks(context.Background(), false, "v1.0.0", func(context.Context) error {
+		t.Error("chat registered deep links")
+		return nil
+	})
+}
+
+func TestNewDeepLinksOnlyForStableBuilds(t *testing.T) {
+	cases := []struct {
+		name     string
+		disabled bool
+		build    string
+		want     bool
+	}{
+		{"release", false, "v1.2.3", true},
+		{"release with BITS_NO_DEEP_LINK_REGISTRATION", true, "v1.2.3", false},
+		{"prerelease", false, "v1.2.3-rc.1", false},
+		{"pseudo-version", false, "v0.0.0-20261201000000-0123456789ab", false},
+		{"development", false, "dev-0123456", false},
+		{"this test binary", false, version.Build(), false},
+	}
+	for _, tc := range cases {
+		links := newDeepLinks(context.Background(), tc.disabled, tc.build, func(context.Context) error { return nil })
+		if got := links != nil; got != tc.want {
+			t.Errorf("%s: enabled = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestSentToBackend(t *testing.T) {
+	cases := []struct {
+		name   string
+		events []agent.Event
+		want   bool
+	}{
+		{"closed without events", nil, false},
+		{"only local events", []agent.Event{{Kind: agent.EventState}, {Kind: agent.EventConversation}}, false},
+		{"backend round after local echo", []agent.Event{{Kind: agent.EventState}, {Kind: agent.EventState, Round: 1}}, true},
+		{"backend error", []agent.Event{{Kind: agent.EventError, Round: 1}}, true},
+	}
+	for _, tc := range cases {
+		events := make(chan agent.Event, len(tc.events))
+		for _, ev := range tc.events {
+			events <- ev
+		}
+		close(events)
+		if got := sentToBackend(events); got != tc.want {
+			t.Errorf("%s: sentToBackend = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+// report runs once the TUI exits and must print the outcome of a registration
+// that started, cancelling one still running and waiting for it.
+func TestDeepLinksReportAfterBackendRound(t *testing.T) {
+	clearStagingEnv(t)
+	t.Setenv("BITS_FAKE_BACKEND", "1")
+	t.Setenv("DD_API_KEY", "")
+	t.Setenv("DD_APP_KEY", "")
+	cases := []struct {
+		name     string
+		register func(context.Context) error
+		want     string
+	}{
+		{"registered", func(context.Context) error { return nil }, ""},
+		{
+			"failed",
+			func(context.Context) error { return errors.New("xdg-mime: exit status 1") },
+			"Could not register datadog-bits-cli:// links: xdg-mime: exit status 1\nSet BITS_NO_DEEP_LINK_REGISTRATION=1 to stop registering them.\n",
+		},
+		{
+			"still running",
+			func(ctx context.Context) error {
+				<-ctx.Done()
+				return nil // as ensure does when the chat ends
+			},
+			"",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			engine, err := newEngine(ctx, ChatOptions{AuthMode: auth.ModeAuto, PermissionsMode: agent.ModeManual}, nil, &observedStore{err: errors.New("must not load")})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(engine.Close)
+			started := make(chan struct{})
+			calls, returned := 0, false
+			links := newDeepLinks(ctx, false, "v1.0.0", func(ctx context.Context) error {
+				calls++
+				close(started)
+				defer func() { returned = true }()
+				return tc.register(ctx)
+			})
+			// Two watches stand for the engines a login retry builds:
+			// registration still runs once.
+			links.watch(engine)
+			links.watch(engine)
+			if _, err := engine.StartTurn(ctx, agent.TurnInput{Message: `say("hi")`}); err != nil {
+				t.Fatal(err)
+			}
+			<-started
+			var out bytes.Buffer
+			if err := links.report(&out); err != nil {
+				t.Fatal(err)
+			}
+			if !returned || calls != 1 {
+				t.Fatalf("report returned with register calls %d, returned %v; want 1 finished call", calls, returned)
+			}
+			if got := out.String(); got != tc.want {
+				t.Fatalf("report = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// A chat that never reached the backend reports at once, and no registration
+// starts afterwards.
+func TestDeepLinksReportWithoutRegistration(t *testing.T) {
+	links := forbidDeepLinks(t)
+	var out bytes.Buffer
+	if err := links.report(&out); err != nil || out.Len() != 0 {
+		t.Fatalf("report = %q, %v; want nothing", out.String(), err)
+	}
+	links.once.Do(func() { t.Fatal("registration could still start after report") })
 }

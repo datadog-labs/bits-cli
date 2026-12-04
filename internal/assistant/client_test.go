@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -13,6 +14,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 	"uuid"
 
@@ -753,6 +755,10 @@ func TestSend_SkipsKeepalive(t *testing.T) {
 	}
 }
 
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
 func TestSend_KeepalivesResetIdleTimeout(t *testing.T) {
 	// The stream's total duration far exceeds StreamIdleTimeout, but periodic
 	// keepalives bridge every gap, so the turn completes rather than tripping
@@ -760,49 +766,63 @@ func TestSend_KeepalivesResetIdleTimeout(t *testing.T) {
 	// turn open with 30s pings. Keepalives are the only thing that makes this
 	// safe, so a pass proves they reset the timer; they are still filtered from
 	// the callback, so only the two real content lines are delivered.
-	const (
-		idle  = 200 * time.Millisecond
-		gap   = 40 * time.Millisecond // 5x margin under idle
-		pings = 10
-	)
-	c := testClient(t, func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "text/event-stream")
-		w.WriteHeader(http.StatusOK)
-		flusher, _ := w.(http.Flusher)
-		write := func(s string) {
-			_, _ = w.Write([]byte(s))
-			if flusher != nil {
-				flusher.Flush()
-			}
+	synctest.Test(t, func(t *testing.T) {
+		const (
+			idle  = 200 * time.Millisecond
+			gap   = 40 * time.Millisecond // 5x margin under idle
+			pings = 10
+		)
+		httpClient := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			pr, pw := io.Pipe()
+			go func() {
+				defer func() {
+					if err := req.Context().Err(); err != nil {
+						t.Errorf("stream request canceled before EOF: %v", err)
+					}
+					_ = pw.Close()
+				}()
+				_, _ = io.WriteString(pw, textLine("conv-1", "part1"))
+				for range pings {
+					time.Sleep(gap)
+					_, _ = io.WriteString(pw, keepaliveLine("conv-1"))
+				}
+				time.Sleep(gap)
+				_, _ = io.WriteString(pw, textLine("conv-1", "part2"))
+			}()
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": {"text/event-stream"}},
+				Body:       pr,
+			}, nil
+		})}
+		c := &Client{
+			BaseURL:           "https://api.test",
+			APIKey:            "api",
+			AppKey:            "app",
+			HTTPClient:        httpClient,
+			StreamClient:      httpClient,
+			StreamIdleTimeout: idle,
 		}
-		write(textLine("conv-1", "part1"))
-		for range pings {
-			time.Sleep(gap)
-			write(keepaliveLine("conv-1"))
-		}
-		time.Sleep(gap)
-		write(textLine("conv-1", "part2"))
-	})
-	c.StreamIdleTimeout = idle
 
-	var got strings.Builder
-	var calls int
-	start := time.Now()
-	_, err := c.Send(context.Background(), "hi", SendOptions{ConversationID: testConversationID}, func(ar AssistantResponse) error {
-		calls++
-		got.WriteString(ar.Data.Attributes.StructuredMessage.Content.TextBody())
-		return nil
+		var got strings.Builder
+		var calls int
+		start := time.Now()
+		_, err := c.Send(context.Background(), "hi", SendOptions{ConversationID: testConversationID}, func(ar AssistantResponse) error {
+			calls++
+			got.WriteString(ar.Data.Attributes.StructuredMessage.Content.TextBody())
+			return nil
+		})
+		elapsed := time.Since(start)
+		if err != nil {
+			t.Fatalf("Send: %v (keepalives should have kept the stream alive)", err)
+		}
+		if got.String() != "part1part2" || calls != 2 {
+			t.Errorf("got %q in %d callbacks, want %q in 2 (keepalives filtered)", got.String(), calls, "part1part2")
+		}
+		if elapsed < idle {
+			t.Errorf("stream finished in %s, expected to outlast the %s idle timeout", elapsed, idle)
+		}
 	})
-	elapsed := time.Since(start)
-	if err != nil {
-		t.Fatalf("Send: %v (keepalives should have kept the stream alive)", err)
-	}
-	if got.String() != "part1part2" || calls != 2 {
-		t.Errorf("got %q in %d callbacks, want %q in 2 (keepalives filtered)", got.String(), calls, "part1part2")
-	}
-	if elapsed < idle {
-		t.Errorf("stream finished in %s, expected to outlast the %s idle timeout", elapsed, idle)
-	}
 }
 
 func TestSend_RejectsOversizedLine(t *testing.T) {

@@ -19,18 +19,28 @@ type TeamData struct {
 	MonitorsErr error
 }
 
-func lookupTeam(ctx context.Context, engine *agent.Engine, handle string) (Card, error) {
+// lookupTeam reads a team and counts the monitors tagged with its handle: at
+// once from a tag, after the team from a search result, which names it by
+// its UUID alone.
+func lookupTeam(ctx context.Context, engine *agent.Engine, r Ref) (Card, error) {
 	var (
-		wg sync.WaitGroup
-		d  TeamData
+		d   TeamData
+		err error
 	)
-	wg.Go(func() { d.Monitors, d.MonitorsErr = engine.CountMonitors(ctx, "team:"+handle) })
-	team, err := engine.LookupTeam(ctx, handle)
+	if r.Key == "" {
+		if d.Team, err = engine.LookupTeamByID(ctx, r.ID); err != nil {
+			return Card{}, err
+		}
+		d.Monitors, d.MonitorsErr = engine.CountMonitors(ctx, "team:"+d.Team.Handle)
+		return d.Card(), nil
+	}
+	var wg sync.WaitGroup
+	wg.Go(func() { d.Monitors, d.MonitorsErr = engine.CountMonitors(ctx, "team:"+r.Key) })
+	d.Team, err = engine.LookupTeam(ctx, r.Key)
 	wg.Wait()
 	if err != nil {
 		return Card{}, err
 	}
-	d.Team = team
 	return d.Card(), nil
 }
 

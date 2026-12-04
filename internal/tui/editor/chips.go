@@ -162,7 +162,7 @@ func (e *Editor) renderChips(animated bool) string {
 
 	chips := make([]components.Chip, len(e.attachments))
 	for i, a := range e.attachments {
-		chips[i] = components.EntityChip(a.Type, a.ID, a.Label, true)
+		chips[i] = attachmentChip(a, true)
 	}
 	width := 80
 	if e.width > 0 {
@@ -192,4 +192,9 @@ func (e *Editor) renderChips(animated bool) string {
 		lines[i] = indent + line
 	}
 	return strings.Join(lines, "\n")
+}
+
+// attachmentChip is the chip of a.
+func attachmentChip(a Attachment, removable bool) components.Chip {
+	return components.Chip{Text: components.EntityChoice(a.Type, a.ID, a.Label, ""), Removable: removable}
 }

@@ -7,6 +7,8 @@ type palette struct {
 	primary     string
 	interactive string
 	secondary   string
+	hostIOWait  string
+	hostLoad    string
 
 	onAccent  string
 	onWarning string
@@ -100,6 +102,8 @@ func darkPalette() palette {
 		primary:              "#5e6dd6",
 		interactive:          "#8B80F9",
 		secondary:            "#3f4ca5",
+		hostIOWait:           "#8B80F9",
+		hostLoad:             "#54C4B6",
 		onAccent:             "#FFFFFF",
 		onWarning:            "#1A1A1A",
 		textPrimary:          "#FFFFFF",
@@ -149,6 +153,8 @@ func lightPalette() palette {
 		primary:     "#5e6dd6",
 		interactive: "#5E6DD6",
 		secondary:   "#1d2140",
+		hostIOWait:  "#693EAF",
+		hostLoad:    "#007368",
 		onAccent:    "#FFFFFF",
 		onWarning:   "#1A1A1A",
 		// textPrimary is #1C2B34 at 98% over this palette's background.

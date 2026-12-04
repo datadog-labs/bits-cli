@@ -34,6 +34,16 @@ const stopTimeout = 90 * time.Second
 // mouseWheelDelta is how many transcript lines one wheel notch scrolls,
 const mouseWheelDelta = 1
 
+func wheelDirection(button tea.MouseButton) int {
+	if button == tea.MouseWheelUp {
+		return -1
+	}
+	if button == tea.MouseWheelDown {
+		return 1
+	}
+	return 0
+}
+
 // selectionAutoScrollInterval controls how often an active drag advances the
 // transcript while its pointer rests against a viewport edge.
 const selectionAutoScrollInterval = 25 * time.Millisecond
@@ -69,14 +79,19 @@ func (m *Model) postStartupNotice() tea.Cmd {
 // postNotice adds a session-only message at the current point in the agent
 // transcript. It never enters the engine's transcript or backend.
 func (m *Model) postNotice(n chat.Notice) tea.Cmd {
-	if n.Empty() {
-		return nil
-	}
-	m.nextNoticeID++
 	var after agent.BlockID
 	if blocks := m.state.Blocks; len(blocks) > 0 {
 		after = blocks[len(blocks)-1].ID
 	}
+	return m.postNoticeAfter(after, n)
+}
+
+// postNoticeAfter adds a session-only notice right after the block after.
+func (m *Model) postNoticeAfter(after agent.BlockID, n chat.Notice) tea.Cmd {
+	if n.Empty() {
+		return nil
+	}
+	m.nextNoticeID++
 	m.notices = append(m.notices, chat.NoticeItem{ID: m.nextNoticeID, After: after, Notice: n})
 	if m.list != nil {
 		m.syncTranscript()
@@ -259,9 +274,11 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, tea.Batch(cmd, m.syncTerminalStatus())
 	}
 
-	loadSkillMenu, loadOffer := m.syncClientSkills(), m.syncResume()
+	// The preview follows the menu however its items change: a key, or
+	// search results arriving.
+	loadSkillMenu, loadOffer, preview := m.syncClientSkills(), m.syncResume(), m.syncEntityPreview()
 	m.relayout()
-	return m, tea.Batch(cmd, loadSkillMenu, loadOffer, m.syncWidgets(), m.syncAnimations(), m.reconcileFocus(), m.reconcilePointerShape(), m.syncTerminalStatus())
+	return m, tea.Batch(cmd, loadSkillMenu, loadOffer, preview, m.syncWidgets(), m.syncAnimations(), m.reconcileFocus(), m.reconcilePointerShape(), m.syncTerminalStatus())
 }
 
 func isDismissKey(msg tea.Msg) bool {
@@ -335,12 +352,27 @@ func (m *Model) dispatch(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case entitySearchDebounceMsg:
 		return m, m.beginEntitySearch(msg)
 
+	case entityPreviewRestMsg:
+		return m, m.lookUpEntityPreview(msg)
+
+	case entityPreviewMsg:
+		m.preview.apply(msg)
+		return m, nil
+
 	case entitySearchResultMsg:
 		m.applyEntitySearchResult(msg)
 		return m, nil
 
 	case entityCardMsg:
 		m.entityCard.apply(msg)
+		return m, nil
+
+	case alertingMonitorsMsg:
+		m.entityCard.applyMonitors(msg)
+		return m, nil
+
+	case incidentMessagesMsg:
+		m.entityCard.applyMessages(msg)
 		return m, nil
 
 	case fileSearchSnapshotMsg:
@@ -373,7 +405,10 @@ func (m *Model) dispatch(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// events are ignored.
 			cmd = m.applyRunEvent(msg.ev)
 		}
-		return m, tea.Batch(cmd, waitEvent(m.events))
+		return m, tea.Batch(cmd, m.observeConnection(time.Now()), waitEvent(m.events))
+	case reconnectingTickMsg:
+		m.syncTranscript()
+		return m, nil
 
 	case logoutResultMsg:
 		return m.applyLogoutResult(msg)
@@ -565,19 +600,28 @@ type pendingLinkClick struct {
 	dragged bool
 }
 
-// clickableLink reports whether a transcript link reacts to clicks: a live
-// widget action, an entity with a card, or a Datadog page.
+// clickableLink reports whether a transcript link reacts to clicks: an entity
+// with a card, a live widget action, or a Datadog page.
 func (m *Model) clickableLink(hit chat.LinkHit) bool {
-	return hit.Action != chat.WidgetNone || hit.Ref.HasCard() || datadogLink(m.linkPage(hit), m.engine.WebOrigin())
+	if _, ok := m.linkEntity(hit); ok {
+		return true
+	}
+	return hit.Action != chat.WidgetNone || datadogLink(hit.URL, m.engine.WebOrigin())
 }
 
-// linkPage returns the page a click on hit opens: an entity tag's page,
-// which its hyperlink leaves out, or the link's own.
-func (m *Model) linkPage(hit chat.LinkHit) string {
+// linkEntity returns the entity with a card that hit opens: an entity tag's,
+// or the one a page of this org shows, such as /monitors/12345. The server's
+// prompt asks the model to link monitors and incidents, so a link opens a
+// card as a tag does; the card's "Open in browser" opens the link.
+func (m *Model) linkEntity(hit chat.LinkHit) (cards.Ref, bool) {
 	if hit.Ref != (cards.Ref{}) {
-		return m.links().Resolve(hit.Ref.Page())
+		return hit.Ref, true
 	}
-	return hit.URL
+	route, ok := m.links().Route(hit.URL)
+	if !ok {
+		return cards.Ref{}, false
+	}
+	return cards.ParseLink(route)
 }
 
 // datadogLink accepts destinations opened by Bits on a plain click: https pages
@@ -634,7 +678,8 @@ func (m *Model) finishLinkClick(msg tea.MouseReleaseMsg) tea.Cmd {
 	if !ok || hit != p.hit || !m.clickableLink(hit) {
 		return cmd
 	}
-	if hit.Ref.HasCard() {
+	if ref, ok := m.linkEntity(hit); ok {
+		hit.Ref = ref
 		return tea.Batch(cmd, m.openEntityCard(hit))
 	}
 	if hit.Action != chat.WidgetNone {
@@ -645,7 +690,7 @@ func (m *Model) finishLinkClick(msg tea.MouseReleaseMsg) tea.Cmd {
 		}
 		return tea.Batch(cmd, action)
 	}
-	return tea.Batch(cmd, m.openBrowser(m.linkPage(hit), "Opened link in your browser"))
+	return tea.Batch(cmd, m.openBrowser(hit.URL, "Opened link in your browser"))
 }
 
 func (m *Model) armSelectionScroll() tea.Cmd {
@@ -1208,4 +1253,5 @@ func (m *Model) relayout() {
 // syncTranscript rebuilds presentation metadata after m.state changes.
 func (m *Model) syncTranscript() {
 	m.list.SetTranscript(m.state.Blocks, m.state.Tasks, m.transcriptNotices())
+	m.list.SetStatus(m.connectionStatus(time.Now()))
 }

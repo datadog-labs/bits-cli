@@ -42,8 +42,8 @@ func TestServiceCard(t *testing.T) {
 			name:    "critical",
 			data:    ServiceData{Service: catalog, Health: critical, Monitors: monitors},
 			status:  &Status{"critical", Alert},
-			signals: []Span{{Text: "2 alerting · 7 warning service health monitors", Tone: Alert}, {Text: "3 monitors alerting", Tone: Alert}, {Text: "1 new issue", Tone: Warn}, {Text: "12% of requests erroring", Tone: Warn}, {Text: "3 brand new signal", Tone: Warn}, {Text: "2 query regressions", Tone: Warn}, {Text: "1 monitor warning", Tone: Warn}},
-			metrics: []Metric{{"1234", "req/s"}, {"<0.01%", "errors"}, {"812ms", "p95"}},
+			signals: []Span{{Text: "2 alerting · 7 warning service health monitors", Tone: Alert}, {Text: "3 monitors alerting", Tone: Alert, AlertingMonitors: true}, {Text: "1 new issue", Tone: Warn}, {Text: "12% of requests erroring", Tone: Warn}, {Text: "3 brand new signal", Tone: Warn}, {Text: "2 query regressions", Tone: Warn}, {Text: "1 monitor warning", Tone: Warn}},
+			metrics: []Metric{{Value: "1234", Unit: "req/s"}, {Value: "<0.01%", Unit: "errors"}, {Value: "812ms", Unit: "p95"}},
 			context: []Span{{Ref: Ref{Kind: Team, Key: "checkout"}}, {Text: "web", Tone: Muted}, {Text: "tier 1", Tone: Muted}, {Text: "go", Tone: Muted}, {Text: "#checkout", Tone: Muted}},
 			prompts: []string{"Why is checkout-api critical?", "What changed in checkout-api in the last hour?"},
 		},
@@ -69,7 +69,7 @@ func TestServiceCard(t *testing.T) {
 		{
 			name:    "no status, slow traffic",
 			data:    ServiceData{Service: assistant.Service{Name: "cart"}, Health: assistant.ServiceHealth{Traffic: &assistant.ServiceTraffic{RequestsPerSecond: 0.00001, LatencyP95: 250 * time.Microsecond}}},
-			metrics: []Metric{{"<0.01", "req/s"}, {"0%", "errors"}, {"250µs", "p95"}},
+			metrics: []Metric{{Value: "<0.01", Unit: "req/s"}, {Value: "0%", Unit: "errors"}, {Value: "250µs", Unit: "p95"}},
 			prompts: []string{"What changed in cart in the last hour?", "Who owns cart?"},
 		},
 		{

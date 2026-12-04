@@ -207,6 +207,25 @@ func (*Fake) CountMonitors(ctx context.Context, tag string) ([]assistant.Monitor
 	return []assistant.MonitorCount{{Status: "Alert", Count: 2}, {Status: "Warn", Count: 1}, {Status: "OK", Count: 11}}, nil
 }
 
+func (f *Fake) AlertingMonitors(ctx context.Context, tag string) (assistant.MonitorMatches, error) {
+	if err := ctx.Err(); err != nil {
+		return assistant.MonitorMatches{}, err
+	}
+	if tag != "service:checkout-api" && tag != "team:checkout" {
+		return assistant.MonitorMatches{}, nil
+	}
+	var matches assistant.MonitorMatches
+	for _, id := range []string{"12345", "12346"} {
+		m, err := f.LookupMonitor(ctx, id)
+		if err != nil {
+			return assistant.MonitorMatches{}, err
+		}
+		matches.Monitors = append(matches.Monitors, assistant.MonitorSummary{ID: m.ID, Name: m.Name})
+	}
+	matches.Total = len(matches.Monitors)
+	return matches, nil
+}
+
 // LookupTeam knows the team owning the demo service.
 func (*Fake) LookupTeam(ctx context.Context, handle string) (assistant.Team, error) {
 	if err := ctx.Err(); err != nil {
@@ -218,6 +237,84 @@ func (*Fake) LookupTeam(ctx context.Context, handle string) (assistant.Team, err
 	return assistant.Team{
 		ID: "team-1", Name: "Checkout", Handle: "checkout", Summary: "Checkout, carts, and payments.", UserCount: 12,
 		Links: []assistant.Link{{Name: "Slack", URL: "https://example.com/slack/checkout"}},
+	}, nil
+}
+
+// LookupTeamByID knows the team search suggests, by its id.
+func (f *Fake) LookupTeamByID(ctx context.Context, id string) (assistant.Team, error) {
+	if id != "team-1" {
+		return assistant.Team{}, fmt.Errorf("look up team %s: %w", id, assistant.ErrNotFound)
+	}
+	return f.LookupTeam(ctx, "checkout")
+}
+
+// LookupMonitor knows the demo service's alerting monitor, the one search
+// suggests.
+func (*Fake) LookupMonitor(ctx context.Context, id string) (assistant.Monitor, error) {
+	if err := ctx.Err(); err != nil {
+		return assistant.Monitor{}, err
+	}
+	if id == "12346" {
+		return assistant.Monitor{ID: 12346, Name: "Checkout errors", Type: "query alert", State: "Alert", Tags: []string{"service:checkout-api", "team:checkout"}}, nil
+	}
+	if id != "12345" {
+		return assistant.Monitor{}, fmt.Errorf("look up monitor %s: %w", id, assistant.ErrNotFound)
+	}
+	return assistant.Monitor{
+		ID: 12345, Name: "API latency is high", Type: "query alert", State: "Alert",
+		Since: time.Now().Add(-14 * time.Minute), Priority: 2,
+		Query: "avg(last_5m):p95:trace.http.request{service:checkout-api,env:prod} > 0.5",
+		Tags:  []string{"service:checkout-api", "team:checkout", "env:prod"},
+	}, nil
+}
+
+// LookupHost knows the host tagged in the demo transcript.
+func (*Fake) LookupHost(ctx context.Context, name string) (assistant.Host, error) {
+	if err := ctx.Err(); err != nil {
+		return assistant.Host{}, err
+	}
+	if name != "i-0a4f" {
+		return assistant.Host{}, fmt.Errorf("look up host %q: %w", name, assistant.ErrNotFound)
+	}
+	h := assistant.Host{Name: name, Up: new(true), LastReported: time.Now().Add(-time.Minute).Unix()}
+	h.Metrics.CPU = new(62.0)
+	h.Metrics.IOWait = new(24.0)
+	h.Metrics.Load = new(0.75)
+	h.Meta.Platform, h.Meta.AgentVersion = "linux", "7.58.1"
+	return h, nil
+}
+
+// LookupIncident knows the demo service's incident, the one search
+// suggests.
+func (*Fake) LookupIncident(ctx context.Context, id string) (assistant.Incident, error) {
+	if err := ctx.Err(); err != nil {
+		return assistant.Incident{}, err
+	}
+	if id != "42" {
+		return assistant.Incident{}, fmt.Errorf("look up incident %s: %w", id, assistant.ErrNotFound)
+	}
+	return assistant.Incident{
+		PublicID: 42, Title: "Checkout errors", Severity: "SEV-2", State: "active", Category: "live",
+		Created: time.Now().Add(-2 * time.Hour), CustomerImpacted: true,
+		Services: []string{"checkout-api"}, Teams: []string{"checkout"},
+		Channels: []assistant.Link{{Name: "#incident-42", URL: "https://example.com/slack/incident-42"}},
+	}, nil
+}
+
+// IncidentMessages tells how the demo incident went in its Slack channel.
+func (*Fake) IncidentMessages(ctx context.Context, id string) ([]assistant.IncidentMessage, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if id != "42" {
+		return nil, fmt.Errorf("read the timeline of incident %s: %w", id, assistant.ErrNotFound)
+	}
+	start := time.Now().Add(-2 * time.Hour)
+	return []assistant.IncidentMessage{
+		{Author: "Datadog", At: start, Text: "**[Triggered] API latency is high** on `service:checkout-api`"},
+		{Author: "Peter Caldwell", At: start.Add(time.Minute), Text: "I'll take IC. Alex has the page for checkout."},
+		{Author: "Alice Hamlin", At: start.Add(3 * time.Minute), Text: "checkout-api 5xx on /cart/checkout since the v2.14 deploy, see [the monitor](/monitors/12345)."},
+		{Author: "Peter Caldwell", At: start.Add(9 * time.Minute), Text: "Rolling back to v2.13, 3 pods at a time."},
 	}, nil
 }
 
@@ -259,7 +356,7 @@ func (*Fake) SearchEntities(ctx context.Context, in assistant.SearchEntitiesInpu
 		if !slices.Contains(groups, string(entity.EntityType)) {
 			continue
 		}
-		haystack := strings.ToLower(entity.DisplayLabel() + " " + entity.DisplayDetail())
+		haystack := strings.ToLower(entity.DisplayLabel() + " " + string(entity.EntityType) + " " + entity.DisplayDetail())
 		if query != "" && !strings.Contains(haystack, query) {
 			continue
 		}

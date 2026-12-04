@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -31,14 +30,14 @@ type ServiceData struct {
 // lookupService reads the catalog entry, APM health, and monitors of a
 // service at once. Health and monitors that fail to load only lose their
 // part: the catalog decides whether the service is known.
-func lookupService(ctx context.Context, engine *agent.Engine, name string) (Card, error) {
+func lookupService(ctx context.Context, engine *agent.Engine, r Ref) (Card, error) {
 	var (
 		wg sync.WaitGroup
 		d  ServiceData
 	)
-	wg.Go(func() { d.Health, d.HealthErr = engine.LookupServiceHealth(ctx, name) })
-	wg.Go(func() { d.Monitors, d.MonitorsErr = engine.CountMonitors(ctx, "service:"+name) })
-	service, err := engine.LookupService(ctx, name)
+	wg.Go(func() { d.Health, d.HealthErr = engine.LookupServiceHealth(ctx, r.Key) })
+	wg.Go(func() { d.Monitors, d.MonitorsErr = engine.CountMonitors(ctx, "service:"+r.Key) })
+	service, err := engine.LookupService(ctx, r.Key)
 	wg.Wait()
 	if err != nil {
 		return Card{}, err
@@ -89,7 +88,7 @@ func (d ServiceData) Card() Card {
 		if t := d.Health.Traffic; t != nil {
 			c.Metrics = []Metric{
 				{Value: requestRate(t.RequestsPerSecond), Unit: "req/s"},
-				{Value: errorPercent(t.ErrorPercent), Unit: "errors"},
+				{Value: formatPercent(t.ErrorPercent), Unit: "errors"},
 				{Value: latency(t.LatencyP95), Unit: "p95"},
 			}
 		}
@@ -239,7 +238,7 @@ func monitorSignals(counts []assistant.MonitorCount, err error) []Span {
 	for _, state := range monitorStates {
 		for _, c := range counts {
 			if c.Status == state.status && c.Count > 0 {
-				spans = append(spans, Span{Text: count(c.Count, state.nouns), Tone: state.tone})
+				spans = append(spans, Span{Text: count(c.Count, state.nouns), Tone: state.tone, AlertingMonitors: state.status == "Alert"})
 			}
 		}
 	}
@@ -257,13 +256,6 @@ func requestRate(perSecond float64) string {
 		return strconv.FormatFloat(perSecond, 'f', 0, 64)
 	}
 	return strconv.FormatFloat(perSecond, 'g', 3, 64)
-}
-
-func errorPercent(percent float64) string {
-	if percent > 0 && percent < 0.01 {
-		return "<0.01%"
-	}
-	return strconv.FormatFloat(math.Round(percent*100)/100, 'f', -1, 64) + "%"
 }
 
 func latency(d time.Duration) string {

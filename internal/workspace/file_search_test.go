@@ -9,6 +9,7 @@ import (
 	"slices"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -58,77 +59,81 @@ func TestFileSearchSessionWalksOnceAcrossQueries(t *testing.T) {
 }
 
 func TestFileSearchSessionStreamsPartialThenFinalSnapshot(t *testing.T) {
-	firstIndexed := make(chan struct{})
-	finishWalk := make(chan struct{})
-	session := newFileSearchSession(context.Background(), func(ctx context.Context, visit WalkFunc) error {
-		if err := visit("first.go", fileSearchTestEntry("first.go")); err != nil {
-			return err
-		}
-		close(firstIndexed)
-		select {
-		case <-finishWalk:
-		case <-ctx.Done():
-			return ctx.Err()
-		}
-		return visit("second.go", fileSearchTestEntry("second.go"))
-	}, FileSearchOptions{})
-	t.Cleanup(session.Close)
+	synctest.Test(t, func(t *testing.T) {
+		firstIndexed := make(chan struct{})
+		finishWalk := make(chan struct{})
+		session := newFileSearchSession(context.Background(), func(ctx context.Context, visit WalkFunc) error {
+			if err := visit("first.go", fileSearchTestEntry("first.go")); err != nil {
+				return err
+			}
+			close(firstIndexed)
+			select {
+			case <-finishWalk:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+			return visit("second.go", fileSearchTestEntry("second.go"))
+		}, FileSearchOptions{})
+		defer session.Close()
 
-	generation := session.UpdateQuery("go")
-	<-firstIndexed
-	partial := waitForFileSearchSnapshot(t, session.Updates(), func(snapshot FileSearchSnapshot) bool {
-		return snapshot.Generation == generation && !snapshot.Complete && snapshot.CandidateCount == 1
-	})
-	if len(partial.Results) != 1 || partial.Results[0].Path != "first.go" {
-		t.Fatalf("partial results = %+v", partial.Results)
-	}
+		generation := session.UpdateQuery("go")
+		<-firstIndexed
+		partial := waitForFileSearchSnapshot(t, session.Updates(), func(snapshot FileSearchSnapshot) bool {
+			return snapshot.Generation == generation && !snapshot.Complete && snapshot.CandidateCount == 1
+		})
+		if len(partial.Results) != 1 || partial.Results[0].Path != "first.go" {
+			t.Fatalf("partial results = %+v", partial.Results)
+		}
 
-	close(finishWalk)
-	final := waitForFileSearchSnapshot(t, session.Updates(), func(snapshot FileSearchSnapshot) bool {
-		return snapshot.Generation == generation && snapshot.Complete
+		close(finishWalk)
+		final := waitForFileSearchSnapshot(t, session.Updates(), func(snapshot FileSearchSnapshot) bool {
+			return snapshot.Generation == generation && snapshot.Complete
+		})
+		if final.CandidateCount != 2 {
+			t.Fatalf("final candidate count = %d, want 2", final.CandidateCount)
+		}
+		if got := fileSearchResultPaths(final.Results); !slices.Equal(got, []string{"first.go", "second.go"}) {
+			t.Fatalf("final results = %v", got)
+		}
 	})
-	if final.CandidateCount != 2 {
-		t.Fatalf("final candidate count = %d, want 2", final.CandidateCount)
-	}
-	if got := fileSearchResultPaths(final.Results); !slices.Equal(got, []string{"first.go", "second.go"}) {
-		t.Fatalf("final results = %v", got)
-	}
 }
 
 func TestFileSearchSessionStampsQueryGenerations(t *testing.T) {
-	finishWalk := make(chan struct{})
-	session := newFileSearchSession(context.Background(), func(ctx context.Context, visit WalkFunc) error {
-		if err := visit("alpha.go", fileSearchTestEntry("alpha.go")); err != nil {
-			return err
-		}
-		select {
-		case <-finishWalk:
-			return nil
-		case <-ctx.Done():
-			return ctx.Err()
-		}
-	}, FileSearchOptions{})
-	t.Cleanup(session.Close)
+	synctest.Test(t, func(t *testing.T) {
+		finishWalk := make(chan struct{})
+		session := newFileSearchSession(context.Background(), func(ctx context.Context, visit WalkFunc) error {
+			if err := visit("alpha.go", fileSearchTestEntry("alpha.go")); err != nil {
+				return err
+			}
+			select {
+			case <-finishWalk:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}, FileSearchOptions{})
+		defer session.Close()
 
-	alphaGeneration := session.UpdateQuery("alpha")
-	alpha := waitForFileSearchSnapshot(t, session.Updates(), func(snapshot FileSearchSnapshot) bool {
-		return snapshot.Generation == alphaGeneration && snapshot.CandidateCount == 1
-	})
-	betaGeneration := session.UpdateQuery("beta")
-	beta := waitForFileSearchSnapshot(t, session.Updates(), func(snapshot FileSearchSnapshot) bool {
-		return snapshot.Generation == betaGeneration
-	})
+		alphaGeneration := session.UpdateQuery("alpha")
+		alpha := waitForFileSearchSnapshot(t, session.Updates(), func(snapshot FileSearchSnapshot) bool {
+			return snapshot.Generation == alphaGeneration && snapshot.CandidateCount == 1
+		})
+		betaGeneration := session.UpdateQuery("beta")
+		beta := waitForFileSearchSnapshot(t, session.Updates(), func(snapshot FileSearchSnapshot) bool {
+			return snapshot.Generation == betaGeneration
+		})
 
-	if alpha.Query != "alpha" || beta.Query != "beta" {
-		t.Fatalf("queries = %q then %q", alpha.Query, beta.Query)
-	}
-	if betaGeneration <= alphaGeneration {
-		t.Fatalf("generations = %d then %d", alphaGeneration, betaGeneration)
-	}
-	if len(beta.Results) != 0 {
-		t.Fatalf("beta results = %+v, want none", beta.Results)
-	}
-	close(finishWalk)
+		if alpha.Query != "alpha" || beta.Query != "beta" {
+			t.Fatalf("queries = %q then %q", alpha.Query, beta.Query)
+		}
+		if betaGeneration <= alphaGeneration {
+			t.Fatalf("generations = %d then %d", alphaGeneration, betaGeneration)
+		}
+		if len(beta.Results) != 0 {
+			t.Fatalf("beta results = %+v, want none", beta.Results)
+		}
+		close(finishWalk)
+	})
 }
 
 func TestFileSearchSessionUsesWorkspaceTraversal(t *testing.T) {

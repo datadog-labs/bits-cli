@@ -19,7 +19,7 @@ import (
 // Link is a labeled URL an entity points to, such as a runbook or a repo.
 type Link struct {
 	Name string `json:"name"`
-	Type string `json:"type"` // the catalog's link type (repo, doc, runbook…); "" for team links
+	Type string `json:"type"` // the catalog's link type (repo, doc, runbook…); "" for team and incident links
 	URL  string `json:"url"`
 }
 
@@ -195,16 +195,46 @@ type MonitorCount struct {
 // order.
 func (c *Client) CountMonitors(ctx context.Context, tag string) ([]MonitorCount, error) {
 	// One result per page: only the counts across all matches are read.
-	query := url.Values{"query": {tag}, "per_page": {"1"}}
 	var document struct {
 		Counts struct {
 			Status []MonitorCount `json:"status"`
 		} `json:"counts"`
 	}
-	if err := c.getJSON(ctx, "/api/v1/monitor/search", query, &document); err != nil {
+	if err := c.searchMonitors(ctx, tag, "", 1, &document); err != nil {
 		return nil, fmt.Errorf("count monitors of %q: %w", tag, err)
 	}
 	return document.Counts.Status, nil
+}
+
+// MonitorMatches holds the first page of alerting monitors and the total across pages.
+type MonitorMatches struct {
+	Monitors []MonitorSummary
+	Total    int
+}
+
+// MonitorSummary identifies a search result without fetching its details.
+type MonitorSummary struct {
+	ID   int64  `json:"id"`
+	Name string `json:"name"`
+}
+
+// AlertingMonitors reads up to ten monitors with the tag that are currently in Alert.
+func (c *Client) AlertingMonitors(ctx context.Context, tag string) (MonitorMatches, error) {
+	var document struct {
+		Monitors []MonitorSummary `json:"monitors"`
+		Metadata struct {
+			Total int `json:"total_count"`
+		} `json:"metadata"`
+	}
+	if err := c.searchMonitors(ctx, tag, " status:alert", 10, &document); err != nil {
+		return MonitorMatches{}, fmt.Errorf("list alerting monitors of %q: %w", tag, err)
+	}
+	return MonitorMatches{Monitors: document.Monitors, Total: document.Metadata.Total}, nil
+}
+
+func (c *Client) searchMonitors(ctx context.Context, tag, filter string, limit int, dst any) error {
+	query := url.Values{"query": {tag + filter}, "per_page": {strconv.Itoa(limit)}}
+	return c.getJSON(ctx, "/api/v1/monitor/search", query, dst)
 }
 
 // Team is a Datadog team.
@@ -231,54 +261,292 @@ func (c *Client) LookupTeam(ctx context.Context, handle string) (Team, error) {
 		"include":         {"team_links"},
 		"page[size]":      {"100"},
 	}
-	type teamLink struct {
-		TeamID   string `json:"team_id"`
-		Label    string `json:"label"`
-		URL      string `json:"url"`
-		Position int    `json:"position"`
-	}
 	var document struct {
-		Data []struct {
-			ID         string `json:"id"`
-			Attributes struct {
-				Name        string `json:"name"`
-				Handle      string `json:"handle"`
-				Summary     string `json:"summary"`
-				Description string `json:"description"`
-				UserCount   int    `json:"user_count"`
-			} `json:"attributes"`
-		} `json:"data"`
-		Included []struct {
-			Type       string   `json:"type"`
-			Attributes teamLink `json:"attributes"`
-		} `json:"included"`
+		Data     []teamResource     `json:"data"`
+		Included []teamLinkResource `json:"included"`
 	}
 	if err := c.getJSON(ctx, "/api/v2/team", query, &document); err != nil {
 		return Team{}, fmt.Errorf("look up team %q: %w", handle, err)
 	}
 	for _, team := range document.Data {
-		if team.Attributes.Handle != handle {
-			continue
+		if team.Attributes.Handle == handle {
+			return team.team(document.Included), nil
 		}
-		out := Team{
-			ID: team.ID, Name: team.Attributes.Name, Handle: team.Attributes.Handle,
-			Summary: team.Attributes.Summary, Description: team.Attributes.Description,
-			UserCount: team.Attributes.UserCount,
-		}
-		// Links come for every matched team.
-		var links []teamLink
-		for _, included := range document.Included {
-			if included.Type == "team_links" && included.Attributes.TeamID == team.ID {
-				links = append(links, included.Attributes)
-			}
-		}
-		slices.SortStableFunc(links, func(a, b teamLink) int { return cmp.Compare(a.Position, b.Position) })
-		for _, l := range links {
-			out.Links = append(out.Links, Link{Name: l.Label, URL: l.URL})
-		}
-		return out, nil
 	}
 	return Team{}, fmt.Errorf("look up team %q: %w", handle, ErrNotFound)
+}
+
+// LookupTeamByID fetches the team whose UUID is id, as search names teams.
+func (c *Client) LookupTeamByID(ctx context.Context, id string) (Team, error) {
+	var document struct {
+		Data     teamResource       `json:"data"`
+		Included []teamLinkResource `json:"included"`
+	}
+	query := url.Values{"include": {"team_links"}}
+	if err := c.getJSON(ctx, "/api/v2/team/"+url.PathEscape(id), query, &document); err != nil {
+		return Team{}, fmt.Errorf("look up team %s: %w", id, err)
+	}
+	return document.Data.team(document.Included), nil
+}
+
+// teamResource is a team as the teams API returns it.
+type teamResource struct {
+	ID         string `json:"id"`
+	Attributes struct {
+		Name        string `json:"name"`
+		Handle      string `json:"handle"`
+		Summary     string `json:"summary"`
+		Description string `json:"description"`
+		UserCount   int    `json:"user_count"`
+	} `json:"attributes"`
+}
+
+type teamLinkResource struct {
+	Type       string `json:"type"`
+	Attributes struct {
+		TeamID   string `json:"team_id"`
+		Label    string `json:"label"`
+		URL      string `json:"url"`
+		Position int    `json:"position"`
+	} `json:"attributes"`
+}
+
+// team is the team r with its links among included, which a response holds
+// for every team it returns.
+func (r teamResource) team(included []teamLinkResource) Team {
+	out := Team{
+		ID: r.ID, Name: r.Attributes.Name, Handle: r.Attributes.Handle,
+		Summary: r.Attributes.Summary, Description: r.Attributes.Description,
+		UserCount: r.Attributes.UserCount,
+	}
+	var links []teamLinkResource
+	for _, l := range included {
+		if l.Type == "team_links" && l.Attributes.TeamID == r.ID {
+			links = append(links, l)
+		}
+	}
+	slices.SortStableFunc(links, func(a, b teamLinkResource) int { return cmp.Compare(a.Attributes.Position, b.Attributes.Position) })
+	for _, l := range links {
+		out.Links = append(out.Links, Link{Name: l.Attributes.Label, URL: l.Attributes.URL})
+	}
+	return out
+}
+
+// Host contains the inventory fields displayed for a single host.
+type Host struct {
+	Name         string `json:"name"`
+	Up           *bool  `json:"up"`
+	Muted        bool   `json:"is_muted"`
+	LastReported int64  `json:"last_reported_time"` // Unix seconds
+	Metrics      struct {
+		CPU    *float64 `json:"cpu"`
+		IOWait *float64 `json:"iowait"`
+		Load   *float64 `json:"load"`
+	} `json:"metrics"`
+	Meta struct {
+		Platform     string `json:"platform"`
+		AgentVersion string `json:"agent_version"`
+	} `json:"meta"`
+}
+
+// ErrAmbiguousHost means inventory could not establish a unique host for the name.
+var ErrAmbiguousHost = errors.New("could not resolve a unique host")
+
+// LookupHost looks for an exact name or alias among the first five results
+// of each filter. A host record includes metadata that can run to tens of KB,
+// so the lookup bounds both response size and requests.
+func (c *Client) LookupHost(ctx context.Context, name string) (Host, error) {
+	const limit = 5
+	aliases := make(map[string]Host)
+	var incomplete bool
+	for _, filter := range []string{"host:" + name, name} {
+		var document struct {
+			TotalMatching int `json:"total_matching"`
+			Hosts         []struct {
+				Host
+				Aliases []string `json:"aliases"`
+			} `json:"host_list"`
+		}
+		query := url.Values{"filter": {filter}, "count": {strconv.Itoa(limit)}}
+		if err := c.getJSON(ctx, "/api/v1/hosts", query, &document); err != nil {
+			return Host{}, fmt.Errorf("look up host %q: %w", name, err)
+		}
+		// Another candidate can own the same alias. Only a canonical name
+		// is conclusive when the bounded lookup leaves candidates unread.
+		if total := document.TotalMatching; total > len(document.Hosts) || total == 0 && len(document.Hosts) == limit {
+			incomplete = true
+		}
+		for _, h := range document.Hosts {
+			if h.Name == name {
+				return h.Host, nil
+			}
+			if h.Name != "" && slices.Contains(h.Aliases, name) {
+				aliases[h.Name] = h.Host
+			}
+		}
+	}
+	if incomplete || len(aliases) > 1 {
+		return Host{}, fmt.Errorf("look up host %q: %w", name, ErrAmbiguousHost)
+	}
+	for _, h := range aliases {
+		return h, nil
+	}
+	return Host{}, fmt.Errorf("look up host %q: %w", name, ErrNotFound)
+}
+
+// Monitor is a Datadog monitor.
+type Monitor struct {
+	ID   int64  `json:"id"`
+	Name string `json:"name"`
+	Type string `json:"type"` // query alert, service check, slo alert…
+	// State is the monitor's overall state: OK, Alert, Warn, No Data…
+	State string `json:"overall_state"`
+	// Since is when State began, zero when the server does not say.
+	Since time.Time `json:"overall_state_modified"`
+	// Priority runs from 1, the highest, to 5; 0 when unset.
+	Priority int      `json:"priority"`
+	Query    string   `json:"query"`
+	Tags     []string `json:"tags"`
+}
+
+// LookupMonitor fetches the monitor whose id is id.
+func (c *Client) LookupMonitor(ctx context.Context, id string) (Monitor, error) {
+	var m Monitor
+	if err := c.getJSON(ctx, "/api/v1/monitor/"+url.PathEscape(id), nil, &m); err != nil {
+		return Monitor{}, fmt.Errorf("look up monitor %s: %w", id, err)
+	}
+	return m, nil
+}
+
+// Incident is a Datadog incident.
+type Incident struct {
+	PublicID int64
+	Title    string
+	Severity string // SEV-1 to SEV-5, or UNKNOWN
+	// State is the incident's state: active, stable, resolved, or one the
+	// org defined. Category is what the state means: live, resolved, or
+	// completed.
+	State, Category  string
+	Created          time.Time
+	CustomerImpacted bool
+	// Services are service names, Teams team handles.
+	Services, Teams []string
+	// Channels link the Slack channels the incident is run in.
+	Channels []Link
+}
+
+// LookupIncident fetches the incident whose public id, the number its page
+// shows, is id, and the Slack channels of its integrations.
+func (c *Client) LookupIncident(ctx context.Context, id string) (Incident, error) {
+	type values struct {
+		Value []string `json:"value"`
+	}
+	var document struct {
+		Data struct {
+			Attributes struct {
+				PublicID         int64     `json:"public_id"`
+				Title            string    `json:"title"`
+				Severity         string    `json:"severity"`
+				State            string    `json:"state"`
+				Created          time.Time `json:"created"`
+				CustomerImpacted bool      `json:"customer_impacted"`
+				Fields           struct {
+					Category struct {
+						Value string `json:"value"`
+					} `json:"state_category"`
+					Services values `json:"services"`
+					Teams    values `json:"teams"`
+				} `json:"fields"`
+			} `json:"attributes"`
+		} `json:"data"`
+		Included []struct {
+			Type       string `json:"type"`
+			Attributes struct {
+				// Each integration's metadata has its own shape: a Slack
+				// one lists channels.
+				Metadata struct {
+					Channels []struct {
+						Name string `json:"channel_name"`
+						URL  string `json:"redirect_url"`
+					} `json:"channels"`
+				} `json:"metadata"`
+			} `json:"attributes"`
+		} `json:"included"`
+	}
+	query := url.Values{"include": {"integrations"}}
+	if err := c.getJSON(ctx, "/api/v2/incidents/"+url.PathEscape(id), query, &document); err != nil {
+		return Incident{}, fmt.Errorf("look up incident %s: %w", id, err)
+	}
+	a := document.Data.Attributes
+	out := Incident{
+		PublicID: a.PublicID, Title: a.Title, Severity: a.Severity, State: a.State, Category: a.Fields.Category.Value,
+		Created: a.Created, CustomerImpacted: a.CustomerImpacted, Services: a.Fields.Services.Value, Teams: a.Fields.Teams.Value,
+	}
+	for _, included := range document.Included {
+		if included.Type != "incident_integrations" {
+			continue
+		}
+		for _, ch := range included.Attributes.Metadata.Channels {
+			out.Channels = append(out.Channels, Link{Name: ch.Name, URL: ch.URL})
+		}
+	}
+	return out, nil
+}
+
+// IncidentMessage is a message of an incident's timeline, such as one its
+// responders posted in its Slack channel, or one a bot did.
+type IncidentMessage struct {
+	Author string
+	At     time.Time
+	Text   string // markdown
+}
+
+// incidentTimelineLimit is as many timeline cells as one request reads.
+const incidentTimelineLimit = 1000
+
+// IncidentMessages fetches the messages of the timeline of the incident whose
+// public id is id, in the order they were posted. Other cells, such as state
+// changes, are left out.
+// NOTE: an incident with more cells than incidentTimelineLimit loses the
+// newest; it is the most a page holds.
+func (c *Client) IncidentMessages(ctx context.Context, id string) ([]IncidentMessage, error) {
+	query := url.Values{"page[limit]": {strconv.Itoa(incidentTimelineLimit)}}
+	var document struct {
+		Data []struct {
+			Attributes struct {
+				CellType string `json:"cell_type"`
+				// DisplayTime is when the message was posted, such as in
+				// Slack, which can precede the cell.
+				DisplayTime time.Time `json:"display_time"`
+				Created     time.Time `json:"created"`
+				Content     struct {
+					Author struct {
+						Name string `json:"name"`
+					} `json:"author"`
+					Content string `json:"content"`
+				} `json:"content"`
+			} `json:"attributes"`
+		} `json:"data"`
+	}
+	if err := c.getJSON(ctx, "/api/v2/incidents/"+url.PathEscape(id)+"/timeline", query, &document); err != nil {
+		return nil, fmt.Errorf("read the timeline of incident %s: %w", id, err)
+	}
+	var out []IncidentMessage
+	for _, cell := range document.Data {
+		a := cell.Attributes
+		if a.CellType != "markdown" {
+			continue
+		}
+		at := a.DisplayTime
+		if at.IsZero() {
+			at = a.Created
+		}
+		out = append(out, IncidentMessage{Author: a.Content.Author.Name, At: at, Text: a.Content.Content})
+	}
+	// The server orders cells by when they were made, which a message
+	// imported from Slack can follow by seconds.
+	slices.SortStableFunc(out, func(a, b IncidentMessage) int { return a.At.Compare(b.At) })
+	return out, nil
 }
 
 // getJSON GETs path with query and decodes the JSON response into dst.

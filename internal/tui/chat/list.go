@@ -1,6 +1,7 @@
 package chat
 
 import (
+	"cmp"
 	"encoding/binary"
 	"hash/fnv"
 	"slices"
@@ -40,8 +41,10 @@ type List struct {
 
 	items   []agent.Block
 	notices []NoticeItem
-	view    []presentationItem
-	sty     Styles
+	// status is the live row drawn after everything else, if any.
+	status *NoticeItem
+	view   []presentationItem
+	sty    Styles
 
 	// header is pre-rendered content occupying the document's first rows. It
 	// becomes a synthetic presentation item so the scroll, document-coordinate
@@ -1091,10 +1094,30 @@ func (l *List) ScrollByChanged(lines int) bool {
 	return idx != l.offsetIdx || line != l.offsetLine || follow != l.follow
 }
 
+// SetStatus shows n as the transcript's last row, below every block and
+// notice, or removes the row when n is empty.
+func (l *List) SetStatus(n Notice) {
+	if n.Empty() == (l.status == nil) && (l.status == nil || l.status.Notice.Level == n.Level && l.status.Notice.Text == n.Text) {
+		return
+	}
+	l.status = nil
+	if !n.Empty() {
+		l.status = &NoticeItem{Notice: n}
+	}
+	l.relayout()
+}
+
 // present is the view: the transcript's presentation, less the children of
 // closed groups that are no longer working.
 func (l *List) present() []presentationItem {
 	items := buildPresentationWithNotices(l.header, l.items, l.notices)
+	if l.status != nil {
+		items = append(items, presentationItem{
+			id:   agent.BlockID{Scope: agent.ScopeLocal, Key: "\x00status"},
+			rev:  uint64(l.status.Notice.Level) + headerRevision(l.status.Notice.Text),
+			kind: itemNotice, start: headerSentinel, end: headerSentinel, notice: l.status,
+		})
+	}
 	if live := l.liveReasoning(items); live >= 0 {
 		items[live].live = true
 	}
@@ -1151,7 +1174,7 @@ func buildPresentation(header string, blocks []agent.Block) []presentationItem {
 }
 
 func buildPresentationWithNotices(header string, blocks []agent.Block, notices []NoticeItem) []presentationItem {
-	items := make([]presentationItem, 0, len(blocks)+1)
+	items := make([]presentationItem, 0, len(blocks)+len(notices)+1)
 	if header != "" {
 		items = append(items, presentationItem{
 			id:    headerBlockID,
@@ -1161,35 +1184,50 @@ func buildPresentationWithNotices(header string, blocks []agent.Block, notices [
 			end:   headerSentinel,
 		})
 	}
+	if len(notices) == 0 {
+		return appendBlockPresentations(items, blocks, 0, len(blocks))
+	}
+	// Resolve each notice's anchor on its own so an earlier notice whose block
+	// disappeared goes last without displacing later notices with valid anchors.
+	index := make(map[agent.BlockID]int, len(blocks))
+	for i, b := range blocks {
+		if _, seen := index[b.ID]; !seen {
+			index[b.ID] = i + 1
+		}
+	}
+	type placed struct {
+		at    int
+		entry *NoticeItem
+	}
+	ordered := make([]placed, 0, len(notices))
+	for i := range notices {
+		at := 0
+		if after := notices[i].After; after != (agent.BlockID{}) {
+			pos, ok := index[after]
+			if !ok {
+				if notices[i].Notice.Level == NoticeFork {
+					continue
+				}
+				// Sort missing anchors after valid anchors on the last block.
+				pos = len(blocks) + 1
+			}
+			at = pos
+		}
+		ordered = append(ordered, placed{at: at, entry: &notices[i]})
+	}
+	slices.SortStableFunc(ordered, func(a, b placed) int { return cmp.Compare(a.at, b.at) })
 	// A local message divides presentation groups, so streamed reasoning or
 	// adjacent tools cannot later absorb a message posted between them.
 	previous := 0
-	for i := range notices {
-		// Notices come in order, each anchored at or after the previous one's
-		// block, so the search resumes there: one pass over the blocks.
-		at := previous
-		if after := notices[i].After; after != (agent.BlockID{}) {
-			at = len(blocks) // its block is gone
-			found := false
-			for j := max(previous-1, 0); j < len(blocks); j++ {
-				if blocks[j].ID == after {
-					at = max(j+1, previous)
-					found = true
-					break
-				}
-			}
-			if !found && notices[i].Notice.Level == NoticeFork {
-				continue
-			}
-		}
-		items = appendBlockPresentations(items, blocks, previous, at)
-		entry := &notices[i]
+	for _, n := range ordered {
+		end := min(n.at, len(blocks))
+		items = appendBlockPresentations(items, blocks, previous, end)
 		items = append(items, presentationItem{
-			id:   agent.BlockID{Scope: agent.ScopeLocal, Key: "\x00notice:" + strconv.FormatUint(entry.ID, 10)},
-			rev:  uint64(entry.Notice.Level) + headerRevision(entry.Notice.Text),
-			kind: itemNotice, start: headerSentinel, end: headerSentinel, notice: entry,
+			id:   agent.BlockID{Scope: agent.ScopeLocal, Key: "\x00notice:" + strconv.FormatUint(n.entry.ID, 10)},
+			rev:  uint64(n.entry.Notice.Level) + headerRevision(n.entry.Notice.Text),
+			kind: itemNotice, start: headerSentinel, end: headerSentinel, notice: n.entry,
 		})
-		previous = at
+		previous = end
 	}
 	return appendBlockPresentations(items, blocks, previous, len(blocks))
 }

@@ -1,8 +1,10 @@
-"""Dropped connection scenarios for fake backend and engine reconnect tests.
+"""Dropped connection scenarios for BITS_FAKE_BACKEND=1. Start with `BITS_FAKE_BACKEND=1 go run . --permissions manual`.
+
+Run one from the Starlark console, for example:
+  load("connection.star", "drop_mid_answer"); drop_mid_answer()
 
 Each breaks the response stream mid-turn while the turn runs on, as when the
-network drops, so an engine configured to reconnect can follow the
-conversation and receive the rest.
+network drops: the CLI reconnects to the conversation and shows the rest.
 """
 
 def drop_mid_answer():
@@ -12,7 +14,7 @@ def drop_mid_answer():
     say("Second part, after the drop.")
 
 def long_outage():
-    """A 12s outage while the turn continues running on the backend."""
+    """A 12s outage, long enough to show that the CLI is reconnecting."""
     say("Before the outage. ")
     drop(outage = "12s")
     say("Written while you were offline. ")
