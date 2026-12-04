@@ -67,7 +67,7 @@ func TestHandoffResumesPendingWebCall(t *testing.T) {
 	if len(set.Definitions()) != 0 {
 		t.Fatalf("handoff is advertised: %+v", set.Definitions())
 	}
-	if !engine.CanResumeTools(set) {
+	if !engine.SettleRestoredTools(set) {
 		t.Fatal("pending handoff is not resumable")
 	}
 	events, unsubscribe := engine.Subscribe()
@@ -115,7 +115,7 @@ func TestRejectedHandoffHasNothingToResume(t *testing.T) {
 	rejected.Content.Type = assistant.ContentClientToolResponse
 	backend := &handoffBackend{history: append(history, rejected)}
 	engine, set := loadHandoff(t, backend)
-	if engine.CanResumeTools(set) {
+	if engine.SettleRestoredTools(set) {
 		t.Fatal("rejected handoff is resumable")
 	}
 	if backend.sends != 0 {

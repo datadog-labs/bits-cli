@@ -42,6 +42,7 @@ type Conversation struct {
 	readOnly     bool
 	fork         ForkBoundary
 	forkPoints   []ForkPoint
+	forkSource   *assistant.ForkedFrom
 	transcript   *Transcript
 	tasks        []*task
 	continuation []assistant.Content
@@ -152,11 +153,15 @@ func (e *Engine) InstallConversation(ctx context.Context, conversation *Conversa
 
 // installConversation runs on the actor, while idle or restoring.
 func (e *Engine) installConversation(conversation *Conversation) {
+	e.stopWatch()
 	e.opts.ConversationID = conversation.id
+	e.confirmed, e.watchRefused, e.loadPending = true, false, true
 	e.title = conversation.title
 	e.sharedUntil = conversation.sharedUntil
 	e.readOnly = conversation.readOnly
-	e.fork = conversation.fork
+	e.fork, e.forkSource = conversation.fork, conversation.forkSource
+	clear(e.settled)
+	e.rejected = nil
 	e.opts.MessageHistory = nil
 	e.resetContext()
 	e.transcript = conversation.transcript
@@ -395,23 +400,31 @@ type ForkBoundary struct {
 	SourceTitle string
 }
 
+// forkSplit returns the index of the first message belonging to the fork, or 0
+// when messages have no valid fork boundary matching source.
+func forkSplit(source *assistant.ForkedFrom, messages []assistant.Message) int {
+	if source == nil || source.ForkMessageID == "" || !ValidConversationID(source.ConversationID) {
+		return 0
+	}
+	for i, message := range messages {
+		if message.MessageID == source.ForkMessageID {
+			return i + 1
+		}
+	}
+	return 0
+}
+
 // conversationFromHistory folds the copied prefix separately so subsequent
 // results cannot mutate it or pull new task output above the fork boundary.
 func conversationFromHistory(source *assistant.ForkedFrom, messages []assistant.Message) *Conversation {
-	split := 0
-	if source != nil && source.ForkMessageID != "" && ValidConversationID(source.ConversationID) {
-		for i, message := range messages {
-			if message.MessageID == source.ForkMessageID {
-				split = i + 1
-				break
-			}
-		}
-	}
+	split := forkSplit(source, messages)
 	transcript, tasks := historyTasks(messages[split:])
 	conversation := &Conversation{forkPoints: forkPointsOf(messages), transcript: transcript, tasks: tasks, continuation: continuationFromHistory(messages[split:])}
 	if split == 0 {
 		return conversation
 	}
+	forkSource := *source
+	conversation.forkSource = &forkSource
 
 	copied, copiedTasks := historyTasks(messages[:split])
 	copied.settleTools(nil)

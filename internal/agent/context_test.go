@@ -552,7 +552,7 @@ func TestHiddenResumableToolIsNotAdvertised(t *testing.T) {
 	backend := &scriptBackend{}
 	e := New(backend, Config{ConversationID: "conversation"})
 	e.continuation = continuationFromHistory([]assistant.Message{clientCallMsg("one", "handoff", `{}`)})
-	if !e.CanResumeTools(set) {
+	if !e.SettleRestoredTools(set) {
 		t.Fatal("resume-only tool is not resumable")
 	}
 	collect(resumeEvents(e, t.Context(), TurnInput{Tools: set}))

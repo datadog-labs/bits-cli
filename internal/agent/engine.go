@@ -345,9 +345,17 @@ type Engine struct {
 	// tasks are the conversation's background tasks. Their observers are
 	// workers too, stopped when the conversation changes.
 	tasks []*task
-	// follower follows a turn whose response stream broke; nil fails it.
+	// follower follows a turn whose response stream broke or watches the open
+	// conversation while idle; nil disables both.
 	follower TaskBackend
 	outages  []Connection
+
+	confirmed, watchRefused, loadPending bool // watch gating for the current conversation
+	watchSeq                             uint64
+	watchCancel                          context.CancelFunc
+	forkSource                           *assistant.ForkedFrom
+	settled                              map[BlockID]bool
+	rejected                             []rejectedPrompt
 
 	requests chan func() // run on the actor
 	// life ends when Close starts, cancelling every operation's worker.
@@ -439,6 +447,7 @@ func New(b Backend, config Config) *Engine {
 		opts:          opts,
 		runtimeStatus: runtimeStatus,
 		transcript:    NewTranscript(),
+		settled:       map[BlockID]bool{},
 		gate:          permissionGate{mode: cmp.Or(config.PermissionsMode, ModeManual)},
 		instructions:  config.ProjectInstructions,
 		clientSkills:  config.ClientSkills,
@@ -529,6 +538,8 @@ func (e *Engine) claim() (RunID, error) {
 	if e.life.Err() != nil {
 		return 0, ErrClosed
 	}
+	e.stopWatch()
+	e.loadPending = false
 	e.busy = true
 	e.workers.Add(1)
 	e.lastRun++
@@ -555,6 +566,7 @@ func (e *Engine) release() {
 	e.busy = false
 	e.turnRun = 0
 	e.transcript.run = 0
+	e.startWatch()
 }
 
 // emit publishes run's event to every subscription.
@@ -951,7 +963,8 @@ func (e *Engine) segment(ctx context.Context, t *turn, in TurnInput, resumed []T
 			if sentContext != nil {
 				sent = sentContext.Entities
 			}
-			e.transcript.AppendUser(in.Message, sent)
+			t.promptAfter = lastBlockID(e.transcript)
+			t.prompt = e.transcript.AppendUser(in.Message, sent).ID
 			e.emit(run, Event{Kind: EventState, State: e.state()})
 		}
 		opts, delivery = e.sendOptions(in.Tools), e.delivery
@@ -1006,6 +1019,12 @@ func (t *turn) conclude(err error) Event {
 	e := t.e
 	// The turn's last state shows the tasks it started.
 	e.discoverTasks()
+	if t.prompt != (BlockID{}) {
+		if i, ok := e.transcript.index[t.prompt]; ok {
+			e.rejected = append(e.rejected, rejectedPrompt{block: e.transcript.blocks[i], after: t.promptAfter})
+		}
+		t.prompt = BlockID{}
+	}
 	cause := t.parent.Err()
 	// An outage the turn did not recover from ends with it.
 	if e.reconnecting() {
@@ -1029,6 +1048,10 @@ func (t *turn) conclude(err error) Event {
 			failure := errors.As(err, &backend)
 			if failure {
 				err = backend.error
+				var refused watchRefusedError
+				if errors.As(err, &refused) {
+					e.watchRefused, err = true, refused.error
+				}
 			}
 			end = Event{Kind: EventError, Err: err, BackendFailure: failure, Round: t.round}
 		}
@@ -1158,11 +1181,15 @@ func (e *Engine) PreviousConversationID() string {
 // The operation gate makes a premature reset fail without mutation.
 func (e *Engine) NewConversation() error {
 	return e.idle(func() error {
+		e.stopWatch()
 		if e.opts.ConversationID != "" {
 			e.previousConversationID = e.opts.ConversationID
 		}
 		e.opts.ConversationID = ""
-		e.fork = ForkBoundary{}
+		e.confirmed, e.watchRefused, e.loadPending = false, false, false
+		e.fork, e.forkSource = ForkBoundary{}, nil
+		clear(e.settled)
+		e.rejected = nil
 		e.opts.MessageHistory = nil
 		e.resetContext()
 		e.transcript = NewTranscript()
@@ -1318,7 +1345,8 @@ type turn struct {
 	ended        bool // the exchange has ended; answers go nowhere
 	// stopRequested answers every open and later call as cancelled and hides
 	// further content until the exchange ends.
-	stopRequested bool
+	stopRequested       bool
+	prompt, promptAfter BlockID // local user block until the backend accepts the turn
 }
 
 // drive runs the exchange on the actor and executes its calls, serving
@@ -1526,6 +1554,10 @@ func (t *turn) adopt(conversation string) bool {
 // acknowledge records the user request as delivered after a backend response
 // or a successful request with no response.
 func (t *turn) acknowledge() {
+	if t.e.opts.ConversationID != "" {
+		t.e.confirmed = true
+	}
+	t.prompt = BlockID{}
 	if t.request != nil {
 		t.e.delivery.delivered(*t.request)
 		t.request = nil

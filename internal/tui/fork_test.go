@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
@@ -24,6 +25,25 @@ type tuiForkBackend struct {
 	calls     int
 	messageID string
 	err       error
+
+	watched chan string
+	replay  []assistant.Message
+}
+
+func (b *tuiForkBackend) Subscribe(ctx context.Context, id string, _ assistant.SubscribeOptions, fn func(assistant.Message) error) error {
+	if b.watched != nil {
+		b.watched <- id
+	}
+	for _, m := range b.replay {
+		if err := fn(m); err != nil {
+			return err
+		}
+	}
+	if err := fn(assistant.AssistantMessage(assistant.ContentReplayComplete, assistant.Content{Type: assistant.ContentReplayComplete})); err != nil {
+		return err
+	}
+	<-ctx.Done()
+	return ctx.Err()
 }
 
 func (b *tuiForkBackend) ConversationHistory(ctx context.Context, in assistant.ConversationHistoryInput) (*assistant.ConversationHistoryResponse, error) {
@@ -312,7 +332,7 @@ func TestForkDoesNotResumeCopiedTools(t *testing.T) {
 	if follow != nil || m.op.busy() || e.OperationActive() {
 		t.Fatal("fork started an operation")
 	}
-	if e.CanResumeTools(toolSet) {
+	if e.SettleRestoredTools(toolSet) {
 		t.Fatal("copied call remained resumable")
 	}
 	if len(m.state.Blocks) != 1 || m.state.Blocks[0].Tool.Status != agent.ToolCancelled {
@@ -428,5 +448,89 @@ func TestForkTimeoutDoesNotAdviseRetry(t *testing.T) {
 		if strings.Contains(strings.ToLower(n.Notice.Text), "please try again") {
 			t.Fatal("fork timeout advises duplicate mutation")
 		}
+	}
+}
+
+func TestWatchUnparksAfterLoadOutcomes(t *testing.T) {
+	prompt := func(id, text string) assistant.Message {
+		return assistant.Message{Role: "user", MessageID: id, Content: assistant.TextContent(text)}
+	}
+	answer := func(id string) assistant.Message {
+		m := assistant.AssistantMessage(id, assistant.TextContent("answer"))
+		m.Forkable = true
+		return m
+	}
+	two := []assistant.Message{prompt("p1", "first"), answer("a1"), prompt("p2", "second"), answer("a2")}
+	copiedCall := assistant.AssistantMessage("pending", assistant.Content{
+		Type: assistant.ContentClientToolCall,
+		Tool: &assistant.ToolPayload{ToolCallID: "pending", IsClientSide: true, Metadata: &assistant.ToolMetadata{Name: "input", Input: "{}"}},
+	})
+	for _, tc := range []struct {
+		name      string
+		fork      bool
+		source    []assistant.Message
+		keys      []rune
+		messageID string
+	}{
+		{name: "fork", fork: true, source: two[:2]},
+		{name: "fork at chosen prompt", fork: true, source: two, keys: []rune{tea.KeyDown, tea.KeyEnter}, messageID: "a1"},
+		{name: "esc at restore completion"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				b := &tuiForkBackend{resumeBackend: newResumeBackend(), source: tc.source, watched: make(chan string, 4)}
+				resp, startID := history(assistant.AssistantMessage("saved", assistant.TextContent("saved history"))), resumeConversationID
+				if tc.fork {
+					startID, resp, b.replay = forkSourceID, history(copiedCall), []assistant.Message{copiedCall}
+					resp.Data.Attributes.ForkedFrom = &assistant.ForkedFrom{ConversationID: forkSourceID, ForkMessageID: copiedCall.MessageID}
+				}
+				b.histories <- resumeHistoryReply{response: resp}
+				toolSet, err := agent.NewToolSet(agent.Tool{Definition: assistant.ClientTool{Name: "input"}, Resumable: true, Handler: func(context.Context, agent.ToolCall) (agent.ToolResult, error) {
+					t.Error("fork executed copied tool")
+					return agent.ToolResult{}, nil
+				}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				e := agent.New(b, agent.Config{ConversationID: startID, Reconnect: true})
+				t.Cleanup(e.Close)
+				m := New(e, Config{Tools: toolSet})
+				t.Cleanup(m.Detach)
+				if tc.fork {
+					_, cmd := m.dispatchCommand("fork", "")
+					if tc.keys == nil {
+						m.applyForkResult(forkResult(t, m, cmd))
+					} else {
+						m.applyForkPoints(cmd().(forkPointsMsg))
+						for _, key := range tc.keys {
+							cmd, _ = m.updateCommandPrompt(tea.KeyPressMsg(tea.Key{Code: key}))
+						}
+						m.applyForkResult(cmd().(forkResultMsg))
+					}
+				} else {
+					m.setMode(ModeChat)
+					events, unsub := e.Subscribe()
+					t.Cleanup(unsub)
+					ctx, cancel := context.WithCancel(t.Context())
+					m.begin(opRestore, cancel)
+					if m.op.run, err = e.Restore(ctx); err != nil {
+						t.Fatal(err)
+					}
+					synctest.Wait()
+					m.handleKey(tea.KeyPressMsg(tea.Key{Code: tea.KeyEscape}))
+					for ev := range agent.Follow(events, m.op.run) {
+						m.applyRunEvent(ev)
+					}
+				}
+				synctest.Wait()
+				st := e.State()
+				if st.ConversationID != resumeConversationID || m.op.busy() || b.messageID != tc.messageID || len(b.watched) == 0 || <-b.watched != resumeConversationID {
+					t.Fatalf("state=%q busy=%v messageID=%q watched=%d", st.ConversationID, m.op.busy(), b.messageID, len(b.watched))
+				}
+				if tc.fork && (st.Fork.SourceID != forkSourceID || len(st.Blocks) != 1 || st.Blocks[0].ID.Scope != agent.ScopeCopied || st.Fork.After != st.Blocks[0].ID || st.Blocks[0].Tool.Status != agent.ToolCancelled) {
+					t.Fatalf("fork after replay: fork=%+v blocks=%+v", st.Fork, st.Blocks)
+				}
+			})
+		})
 	}
 }

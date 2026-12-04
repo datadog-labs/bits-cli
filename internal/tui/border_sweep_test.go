@@ -43,6 +43,12 @@ func TestBorderSweepRequiresLiveTurn(t *testing.T) {
 	if cmd := m.syncAnimations(); cmd != nil || m.animBorderSweep.active {
 		t.Fatal("stale streaming phase without a live turn started sweep")
 	}
+	m = sweepModel(chat.PhaseIdle)
+	m.op = operation{}
+	m.applyEvent(agent.Event{Kind: agent.EventState, State: agent.State{Version: 1, Blocks: []agent.Block{animToolBlock(agent.ToolRunning)}}})
+	if cmd := m.syncAnimations(); cmd != nil || m.animBorderSweep.active || m.animClock.armed {
+		t.Fatal("remote turn state with Run 0 started sweep")
+	}
 }
 
 func TestBorderSweepPausesWhenEverythingWaitsForApproval(t *testing.T) {

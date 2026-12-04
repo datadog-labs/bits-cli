@@ -1112,18 +1112,25 @@ func (m *Model) handlePromptKey(msg tea.KeyPressMsg) tea.Cmd {
 	return tea.Batch(cmd, focusCmd, editCmd)
 }
 
-func (m *Model) resumePendingTools() tea.Cmd {
+func (m *Model) finishConversationLoad(resume bool) tea.Cmd {
 	if m.engine == nil || m.op.busy() {
 		return nil
 	}
-	m.engine.SettleRestoredTools(m.tools)
+	var tools *agent.ToolSet
+	if resume {
+		tools = m.tools
+	}
+	resumable := m.engine.SettleRestoredTools(tools)
 	m.state = m.engine.State() // the event that publishes it follows
 	m.syncTranscript()
+	if !resume {
+		return nil
+	}
 	// Another user's conversation runs no turn here, so say how to continue.
 	if m.state.ReadOnly {
 		return m.postNotice(noticeForError("", agent.ErrReadOnlyConversation))
 	}
-	if m.tools == nil || !m.engine.CanResumeTools(m.tools) {
+	if !resumable {
 		return nil
 	}
 	ctx, cancel := context.WithCancel(context.Background())

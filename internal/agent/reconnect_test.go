@@ -513,3 +513,33 @@ func TestReplaceTurn(t *testing.T) {
 		})
 	}
 }
+
+func TestTurnRunning(t *testing.T) {
+	taskStatus := func(id, s string) assistant.Message {
+		m := wStatus(id, s)
+		m.BackgroundTaskID = new("task-1")
+		return m
+	}
+	stop, text := assistant.AssistantMessage("stop-1", assistant.Content{Type: assistant.ContentUserStop}), textMsg("m1", "hi")
+	for _, tc := range []struct {
+		name     string
+		messages []assistant.Message
+		want     bool
+	}{
+		{"empty", nil, false},
+		{"no markers", []assistant.Message{text}, false},
+		{"started", []assistant.Message{wStatus("s1", "started"), text}, true},
+		{"started then ended", []assistant.Message{wStatus("s1", "started"), text, wStatus("s2", "ended")}, false},
+		{"started then stopped", []assistant.Message{wStatus("s1", "started"), text, stop}, false},
+		{"second turn started", []assistant.Message{wStatus("s1", "started"), wStatus("s2", "ended"), wStatus("s3", "started")}, true},
+		{"task ended does not end main turn", []assistant.Message{wStatus("s1", "started"), taskStatus("t1", "ended")}, true},
+		{"task started does not start main turn", []assistant.Message{wStatus("s1", "ended"), taskStatus("t1", "started")}, false},
+		{"non-started status ends turn", []assistant.Message{wStatus("s1", "started"), wStatus("s2", "completed")}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := turnRunning(tc.messages); got != tc.want {
+				t.Fatalf("turnRunning() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}

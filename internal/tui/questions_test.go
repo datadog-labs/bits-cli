@@ -365,7 +365,7 @@ func TestPendingQuestionRestoresOnStartupAndResume(t *testing.T) {
 			if !continued(m) {
 				t.Fatal("the pushed turn did not continue")
 			}
-			if m.engine.CanResumeTools(m.tools) || dockedToolUI(m) != nil {
+			if m.engine.SettleRestoredTools(m.tools) || dockedToolUI(m) != nil {
 				t.Fatal("question stayed pending after continuation")
 			}
 		})
@@ -403,7 +403,7 @@ func TestQuestionExitAndStopHaveDifferentPersistedOutcomes(t *testing.T) {
 			reopened := newResumedQuestionModel(t, f, id, true)
 			if tc.cancelled > 0 {
 				drainConversationRemote(t, reopened)
-				if dockedToolUI(reopened) != nil || reopened.engine.CanResumeTools(reopened.tools) {
+				if dockedToolUI(reopened) != nil || reopened.engine.SettleRestoredTools(reopened.tools) {
 					t.Fatal("cancelled questions reopened")
 				}
 			} else {
