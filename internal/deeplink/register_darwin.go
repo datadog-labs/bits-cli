@@ -13,10 +13,11 @@ import (
 )
 
 const (
-	// handlerVersion changes whenever handlerScript, infoPlist or
-	// installHandler does, so existing installations register again; it
-	// matches the applet's CFBundleVersion.
-	handlerVersion = 3
+	// handlerVersion is the applet's CFBundleVersion, and a change makes
+	// existing installations register again. Stays at 1 until registration
+	// is on by default; bump only when the generated handler changes after
+	// that.
+	handlerVersion = 1
 	osacompile     = "/usr/bin/osacompile"
 	osascript      = "/usr/bin/osascript"
 	codesign       = "/usr/bin/codesign"
