@@ -118,6 +118,29 @@ func TestBuildApp(t *testing.T) {
 			t.Errorf("commandFor(%q) = %q, want an error", rejected, command)
 		}
 	}
+	// A Terminal launch window is reused only for a fresh local shell.
+	for _, tc := range []struct {
+		procs string // an AppleScript list
+		want  string
+	}{
+		{`{"login", "-zsh"}`, "true"},
+		{`{"login", "-bash"}`, "true"},
+		{`{"login", "fish"}`, "true"},
+		{`{"login", "zsh", "ssh"}`, "false"},
+		{`{"login", "-zsh", "vim"}`, "false"},
+		{`{"login"}`, "false"},
+		{`{}`, "false"},
+		{`{"login", "-tcsh"}`, "false"},
+		{`{"login", "-"}`, "false"},
+		{`{"login", "-zsh", "zsh"}`, "false"},
+		{`{"login", "-bash", "sh"}`, "false"},
+		{`{"-zsh"}`, "false"},
+		{`{"login", "login", "-zsh"}`, "false"},
+	} {
+		if got, err := callApplet(app, "idleShell("+tc.procs+")"); err != nil || got != tc.want {
+			t.Errorf("idleShell(%s) = %q, %v; want %s", tc.procs, got, err, tc.want)
+		}
+	}
 	// Once bits is gone, the applet opens no terminal.
 	if got, err := callApplet(app, "bitsInstalled()"); err != nil || got != "true" {
 		t.Fatalf("bitsInstalled() = %q, %v; want true", got, err)

@@ -31,20 +31,34 @@ const (
 //
 // NOTE: Terminal's default "On startup, open: New window" opens a window when
 // it launches, so a link that launches Terminal runs in that window rather
-// than opening a second one. A Terminal that restores windows at launch runs
-// the link in the frontmost one. The wait is bounded, and a Terminal set to
-// open nothing gets a new window.
+// than opening a second one, but only when it is provably a fresh, idle local
+// shell: the only window, with one tab that is not busy and whose processes
+// idleShell accepts. Those are the busy and processes properties of
+// Terminal's tab class. The command must never be typed into an existing
+// session, such as a restored window running ssh or a REPL, so anything else,
+// including a launch window still busy after about 3 seconds, gets a new
+// window.
 var tellTerminal = map[string]string{
 	appleTerminal: `	set wasRunning to running of application id "com.apple.Terminal"
 	tell application id "com.apple.Terminal"
 		activate
+		set reuse to false
 		if not wasRunning then
 			repeat 30 times
-				if (count of windows) > 0 then exit repeat
+				try
+					if (count of windows) = 1 then
+						if (count of tabs of window 1) = 1 then
+							if not (busy of tab 1 of window 1) then
+								set reuse to my idleShell(processes of tab 1 of window 1)
+							end if
+						end if
+					end if
+				end try
+				if reuse then exit repeat
 				delay 0.1
 			end repeat
 		end if
-		if not wasRunning and (count of windows) > 0 then
+		if reuse then
 			do script theCommand in window 1
 		else
 			do script theCommand
@@ -85,6 +99,11 @@ func terminalFor(termProgram string) string {
 // a fresh install would lose the first error. The alert closes itself, so the
 // applet still quits.
 //
+// idleShell reports whether a Terminal tab's processes are exactly one login
+// and one shell, the processes of a fresh window; a second shell may be
+// running a script. Every script holds it, so only one
+// script differs per terminal.
+//
 // NOTE: bitsInstalled counts any failure to resolve the bits path as not
 // installed. A bits in a folder macOS protects, such as Documents, Desktop,
 // Downloads, iCloud Drive or a removable volume, may make the applet ask for
@@ -119,6 +138,22 @@ func handlerScript(executable, terminal string) (string, error) {
 	end if
 %s
 end open location
+
+on idleShell(procs)
+	set logins to 0
+	set shells to 0
+	repeat with proc in procs
+		set procName to contents of proc
+		if procName is "login" then
+			set logins to logins + 1
+		else
+			if procName starts with "-" and (length of procName) > 1 then set procName to text 2 thru -1 of procName
+			if procName is not in {"sh", "bash", "zsh", "fish", "dash", "ksh"} then return false
+			set shells to shells + 1
+		end if
+	end repeat
+	return logins = 1 and shells = 1
+end idleShell
 
 on bitsInstalled()
 	set bitsPath to %s

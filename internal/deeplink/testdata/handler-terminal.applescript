@@ -14,19 +14,45 @@ on open location theURL
 	set wasRunning to running of application id "com.apple.Terminal"
 	tell application id "com.apple.Terminal"
 		activate
+		set reuse to false
 		if not wasRunning then
 			repeat 30 times
-				if (count of windows) > 0 then exit repeat
+				try
+					if (count of windows) = 1 then
+						if (count of tabs of window 1) = 1 then
+							if not (busy of tab 1 of window 1) then
+								set reuse to my idleShell(processes of tab 1 of window 1)
+							end if
+						end if
+					end if
+				end try
+				if reuse then exit repeat
 				delay 0.1
 			end repeat
 		end if
-		if not wasRunning and (count of windows) > 0 then
+		if reuse then
 			do script theCommand in window 1
 		else
 			do script theCommand
 		end if
 	end tell
 end open location
+
+on idleShell(procs)
+	set logins to 0
+	set shells to 0
+	repeat with proc in procs
+		set procName to contents of proc
+		if procName is "login" then
+			set logins to logins + 1
+		else
+			if procName starts with "-" and (length of procName) > 1 then set procName to text 2 thru -1 of procName
+			if procName is not in {"sh", "bash", "zsh", "fish", "dash", "ksh"} then return false
+			set shells to shells + 1
+		end if
+	end repeat
+	return logins = 1 and shells = 1
+end idleShell
 
 on bitsInstalled()
 	set bitsPath to "/Users/me/My \"Tools\"/it's/bits"

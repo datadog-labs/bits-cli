@@ -16,7 +16,7 @@ const (
 	// handlerVersion changes whenever handlerScript, infoPlist or
 	// installHandler does, so existing installations register again; it
 	// matches the applet's CFBundleVersion.
-	handlerVersion = 2
+	handlerVersion = 3
 	osacompile     = "/usr/bin/osacompile"
 	osascript      = "/usr/bin/osascript"
 	codesign       = "/usr/bin/codesign"

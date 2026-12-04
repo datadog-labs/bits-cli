@@ -18,6 +18,22 @@ on open location theURL
 	end tell
 end open location
 
+on idleShell(procs)
+	set logins to 0
+	set shells to 0
+	repeat with proc in procs
+		set procName to contents of proc
+		if procName is "login" then
+			set logins to logins + 1
+		else
+			if procName starts with "-" and (length of procName) > 1 then set procName to text 2 thru -1 of procName
+			if procName is not in {"sh", "bash", "zsh", "fish", "dash", "ksh"} then return false
+			set shells to shells + 1
+		end if
+	end repeat
+	return logins = 1 and shells = 1
+end idleShell
+
 on bitsInstalled()
 	set bitsPath to "/Users/me/My \"Tools\"/it's/bits"
 	try
