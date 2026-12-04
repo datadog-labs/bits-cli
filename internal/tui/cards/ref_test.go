@@ -11,32 +11,28 @@ func TestParseTag(t *testing.T) {
 		want Ref
 		ok   bool
 		page string
-		card bool
 	}{
-		{"service:checkout-api", Ref{Kind: Service, Key: "checkout-api"}, true, "/apm/entity/service:checkout-api", true},
-		{"service:a/b", Ref{Kind: Service, Key: "a/b"}, true, "/apm/entity/service:a%2Fb", true},
-		{"team:payments", Ref{Kind: Team, Key: "payments"}, true, "", true},
-		{"host:i-0a4f", Ref{Kind: Host, Key: "i-0a4f"}, true, "/infrastructure/hosts?sp=" + url.QueryEscape(`[{"i":"resource-catalog-main-panel","p":{"resourceType":"host","resourceId":"na","hostname":"i-0a4f"}}]`), false},
-		{"host:a:b&c", Ref{Kind: Host, Key: "a:b&c"}, true, "/infrastructure/hosts?sp=" + url.QueryEscape(`[{"i":"resource-catalog-main-panel","p":{"resourceType":"host","resourceId":"na","hostname":"a:b\u0026c"}}]`), false},
-		{"monitor:12345", Ref{Kind: Monitor, Key: "12345"}, true, "/monitors/12345", true},
-		{"incident:42", Ref{Kind: Incident, Key: "42"}, true, "/incidents/42", true},
-		{"monitor:latency", Ref{}, false, "", false}, // a monitor is keyed by its number
-		{"incident:-1", Ref{}, false, "", false},
-		{"monitor:007", Ref{}, false, "", false}, // monitor:7 is the one tag of that monitor
-		{"monitor:0", Ref{}, false, "", false},
-		{"env:prod", Ref{}, false, "", false}, // no entity: no card
-		{"service:", Ref{}, false, "", false},
-		{"service: x", Ref{}, false, "", false},
-		{"service:a b", Ref{}, false, "", false},
-		{"checkout-api", Ref{}, false, "", false},
+		{"service:checkout-api", Ref{Kind: Service, Key: "checkout-api"}, true, "/apm/entity/service:checkout-api"},
+		{"service:a/b", Ref{Kind: Service, Key: "a/b"}, true, "/apm/entity/service:a%2Fb"},
+		{"team:payments", Ref{Kind: Team, Key: "payments"}, true, ""},
+		{"host:i-0a4f", Ref{Kind: Host, Key: "i-0a4f"}, true, "/infrastructure/hosts?sp=" + url.QueryEscape(`[{"i":"resource-catalog-main-panel","p":{"resourceType":"host","resourceId":"na","hostname":"i-0a4f"}}]`)},
+		{"host:a:b&c", Ref{Kind: Host, Key: "a:b&c"}, true, "/infrastructure/hosts?sp=" + url.QueryEscape(`[{"i":"resource-catalog-main-panel","p":{"resourceType":"host","resourceId":"na","hostname":"a:b\u0026c"}}]`)},
+		{"monitor:12345", Ref{Kind: Monitor, Key: "12345"}, true, "/monitors/12345"},
+		{"incident:42", Ref{Kind: Incident, Key: "42"}, true, "/incidents/42"},
+		{"monitor:latency", Ref{}, false, ""}, // a monitor is keyed by its number
+		{"incident:-1", Ref{}, false, ""},
+		{"monitor:007", Ref{}, false, ""}, // monitor:7 is the one tag of that monitor
+		{"monitor:0", Ref{}, false, ""},
+		{"env:prod", Ref{}, false, ""}, // no entity: no card
+		{"service:", Ref{}, false, ""},
+		{"service: x", Ref{}, false, ""},
+		{"service:a b", Ref{}, false, ""},
+		{"checkout-api", Ref{}, false, ""},
 	} {
 		t.Run(tc.tag, func(t *testing.T) {
 			got, ok := ParseTag(tc.tag)
 			if got != tc.want || ok != tc.ok {
 				t.Fatalf("ParseTag(%q) = %+v, %v; want %+v, %v", tc.tag, got, ok, tc.want, tc.ok)
-			}
-			if got.HasCard() != tc.card {
-				t.Errorf("HasCard() = %v, want %v", got.HasCard(), tc.card)
 			}
 			if !ok {
 				return

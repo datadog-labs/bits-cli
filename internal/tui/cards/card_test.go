@@ -21,11 +21,16 @@ func TestFailed(t *testing.T) {
 		{Ref{Kind: Team, ID: "u1"}, notFound, Status{"not a Datadog team", Muted}},
 		{Ref{Kind: Monitor, Key: "1"}, notFound, Status{"no monitor has this id", Muted}},
 		{Ref{Kind: Incident, Key: "1"}, notFound, Status{"no incident has this id", Muted}},
-		{Ref{Kind: Host, Key: "x"}, notFound, Status{"could not look up", Warn}},
+		{Ref{Kind: Host, Key: "x"}, assistant.ErrAmbiguousHost, Status{"could not identify a unique host", Warn}},
+		{Ref{Kind: Host, Key: "x"}, notFound, Status{"host not found in inventory", Muted}},
 		{Ref{Kind: Service, Key: "x"}, errors.New("timeout"), Status{"could not look up", Warn}},
 	} {
 		c := Failed(tc.ref, tc.err)
-		if *c.Status != tc.want || c.Page != tc.ref.Page() {
+		page := tc.ref.Page()
+		if tc.ref.Kind == Host {
+			page = ""
+		}
+		if *c.Status != tc.want || c.Page != page {
 			t.Errorf("Failed(%v, %v) = %+v, %q; want %+v", tc.ref, tc.err, *c.Status, c.Page, tc.want)
 		}
 	}

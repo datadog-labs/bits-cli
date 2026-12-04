@@ -22,7 +22,7 @@ func TestTeamCard(t *testing.T) {
 			},
 			want: Card{
 				Ref: Ref{Kind: Team, Key: "payments", ID: "u/1"}, Name: "Payments", Page: "/teams/u%2F1/payments", About: "Money.",
-				Signals: []Span{{Text: "2 monitors alerting", Tone: Alert}},
+				Signals: []Span{{Text: "2 monitors alerting", Tone: Alert, AlertingMonitors: true}},
 				Context: []Span{{Text: "12 members", Tone: Muted}},
 			},
 		},

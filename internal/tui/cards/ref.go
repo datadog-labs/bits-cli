@@ -48,7 +48,7 @@ var kinds = [...]struct {
 	Team: {key: "team", missing: "not a Datadog team", byID: true},
 	// The host list opens one host's details in its resource side panel, sp,
 	// which looks the host up by hostname when resourceId is "na".
-	Host: {key: "host", page: func(name string) string {
+	Host: {key: "host", missing: "host not found in inventory", page: func(name string) string {
 		hostname, err := json.Marshal(name)
 		if err != nil {
 			return ""
@@ -173,35 +173,21 @@ func SearchRef(entityType, id string) (Ref, bool) {
 // Tag returns the entity as the assistant writes it.
 func (r Ref) Tag() string { return r.Kind.Key() + ":" + r.Key }
 
-// lookup returns how to look up an entity of the kind for its card, or nil
-// when the kind has no card. A switch, not a kinds field: builders read
-// kinds, so the table cannot hold them.
-func (k Kind) lookup() func(context.Context, *agent.Engine, Ref) (Card, error) {
-	switch k {
-	case Service:
-		return lookupService
-	case Team:
-		return lookupTeam
-	case Monitor:
-		return lookupMonitor
-	case Incident:
-		return lookupIncident
-	case Host:
-	}
-	return nil
-}
-
-// HasCard reports whether the entity has a card; one without opens its page.
-// No entity has none.
-func (r Ref) HasCard() bool { return r != Ref{} && r.Kind.lookup() != nil }
-
-// Lookup looks the entity up through engine and builds its card.
+// Lookup looks up the entity named by r and builds its card.
 func Lookup(ctx context.Context, engine *agent.Engine, r Ref) (Card, error) {
-	lookup := r.Kind.lookup()
-	if lookup == nil {
-		return Card{}, fmt.Errorf("%s has no card", r.Tag())
+	switch r.Kind {
+	case Service:
+		return lookupService(ctx, engine, r)
+	case Team:
+		return lookupTeam(ctx, engine, r)
+	case Monitor:
+		return lookupMonitor(ctx, engine, r)
+	case Incident:
+		return lookupIncident(ctx, engine, r)
+	case Host:
+		return lookupHost(ctx, engine, r)
 	}
-	return lookup(ctx, engine, r)
+	return Card{}, fmt.Errorf("unknown entity kind %d", r.Kind)
 }
 
 // Page returns the entity's root-relative web route, or "" when it has none

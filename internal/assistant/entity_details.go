@@ -195,16 +195,46 @@ type MonitorCount struct {
 // order.
 func (c *Client) CountMonitors(ctx context.Context, tag string) ([]MonitorCount, error) {
 	// One result per page: only the counts across all matches are read.
-	query := url.Values{"query": {tag}, "per_page": {"1"}}
 	var document struct {
 		Counts struct {
 			Status []MonitorCount `json:"status"`
 		} `json:"counts"`
 	}
-	if err := c.getJSON(ctx, "/api/v1/monitor/search", query, &document); err != nil {
+	if err := c.searchMonitors(ctx, tag, "", 1, &document); err != nil {
 		return nil, fmt.Errorf("count monitors of %q: %w", tag, err)
 	}
 	return document.Counts.Status, nil
+}
+
+// MonitorMatches holds the first page of alerting monitors and the total across pages.
+type MonitorMatches struct {
+	Monitors []MonitorSummary
+	Total    int
+}
+
+// MonitorSummary identifies a search result without fetching its details.
+type MonitorSummary struct {
+	ID   int64  `json:"id"`
+	Name string `json:"name"`
+}
+
+// AlertingMonitors reads up to ten monitors with the tag that are currently in Alert.
+func (c *Client) AlertingMonitors(ctx context.Context, tag string) (MonitorMatches, error) {
+	var document struct {
+		Monitors []MonitorSummary `json:"monitors"`
+		Metadata struct {
+			Total int `json:"total_count"`
+		} `json:"metadata"`
+	}
+	if err := c.searchMonitors(ctx, tag, " status:alert", 10, &document); err != nil {
+		return MonitorMatches{}, fmt.Errorf("list alerting monitors of %q: %w", tag, err)
+	}
+	return MonitorMatches{Monitors: document.Monitors, Total: document.Metadata.Total}, nil
+}
+
+func (c *Client) searchMonitors(ctx context.Context, tag, filter string, limit int, dst any) error {
+	query := url.Values{"query": {tag + filter}, "per_page": {strconv.Itoa(limit)}}
+	return c.getJSON(ctx, "/api/v1/monitor/search", query, dst)
 }
 
 // Team is a Datadog team.
@@ -300,6 +330,68 @@ func (r teamResource) team(included []teamLinkResource) Team {
 		out.Links = append(out.Links, Link{Name: l.Attributes.Label, URL: l.Attributes.URL})
 	}
 	return out
+}
+
+// Host contains the inventory fields displayed for a single host.
+type Host struct {
+	Name         string `json:"name"`
+	Up           *bool  `json:"up"`
+	Muted        bool   `json:"is_muted"`
+	LastReported int64  `json:"last_reported_time"` // Unix seconds
+	Metrics      struct {
+		CPU    *float64 `json:"cpu"`
+		IOWait *float64 `json:"iowait"`
+		Load   *float64 `json:"load"`
+	} `json:"metrics"`
+	Meta struct {
+		Platform     string `json:"platform"`
+		AgentVersion string `json:"agent_version"`
+	} `json:"meta"`
+}
+
+// ErrAmbiguousHost means inventory could not establish a unique host for the name.
+var ErrAmbiguousHost = errors.New("could not resolve a unique host")
+
+// LookupHost looks for an exact name or alias among the first five results
+// of each filter. A host record includes metadata that can run to tens of KB,
+// so the lookup bounds both response size and requests.
+func (c *Client) LookupHost(ctx context.Context, name string) (Host, error) {
+	const limit = 5
+	aliases := make(map[string]Host)
+	var incomplete bool
+	for _, filter := range []string{"host:" + name, name} {
+		var document struct {
+			TotalMatching int `json:"total_matching"`
+			Hosts         []struct {
+				Host
+				Aliases []string `json:"aliases"`
+			} `json:"host_list"`
+		}
+		query := url.Values{"filter": {filter}, "count": {strconv.Itoa(limit)}}
+		if err := c.getJSON(ctx, "/api/v1/hosts", query, &document); err != nil {
+			return Host{}, fmt.Errorf("look up host %q: %w", name, err)
+		}
+		// Another candidate can own the same alias. Only a canonical name
+		// is conclusive when the bounded lookup leaves candidates unread.
+		if total := document.TotalMatching; total > len(document.Hosts) || total == 0 && len(document.Hosts) == limit {
+			incomplete = true
+		}
+		for _, h := range document.Hosts {
+			if h.Name == name {
+				return h.Host, nil
+			}
+			if h.Name != "" && slices.Contains(h.Aliases, name) {
+				aliases[h.Name] = h.Host
+			}
+		}
+	}
+	if incomplete || len(aliases) > 1 {
+		return Host{}, fmt.Errorf("look up host %q: %w", name, ErrAmbiguousHost)
+	}
+	for _, h := range aliases {
+		return h, nil
+	}
+	return Host{}, fmt.Errorf("look up host %q: %w", name, ErrNotFound)
 }
 
 // Monitor is a Datadog monitor.

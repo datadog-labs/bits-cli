@@ -49,8 +49,10 @@ type entitySearchBackend interface {
 }
 
 type entityLookupBackend interface {
+	LookupHost(ctx context.Context, name string) (assistant.Host, error)
 	LookupService(ctx context.Context, name string) (assistant.Service, error)
 	LookupServiceHealth(ctx context.Context, name string) (assistant.ServiceHealth, error)
+	AlertingMonitors(ctx context.Context, tag string) (assistant.MonitorMatches, error)
 	CountMonitors(ctx context.Context, tag string) ([]assistant.MonitorCount, error)
 	LookupTeam(ctx context.Context, handle string) (assistant.Team, error)
 	LookupTeamByID(ctx context.Context, id string) (assistant.Team, error)
@@ -654,6 +656,14 @@ func (e *Engine) CountMonitors(ctx context.Context, tag string) ([]assistant.Mon
 	return backend.CountMonitors(ctx, tag)
 }
 
+func (e *Engine) AlertingMonitors(ctx context.Context, tag string) (assistant.MonitorMatches, error) {
+	backend, ok := e.backend.(entityLookupBackend)
+	if !ok {
+		return assistant.MonitorMatches{}, errEntityLookupUnavailable
+	}
+	return backend.AlertingMonitors(ctx, tag)
+}
+
 // LookupTeam fetches a team the assistant tagged, as LookupService does.
 func (e *Engine) LookupTeam(ctx context.Context, handle string) (assistant.Team, error) {
 	backend, ok := e.backend.(entityLookupBackend)
@@ -671,6 +681,15 @@ func (e *Engine) LookupTeamByID(ctx context.Context, id string) (assistant.Team,
 		return assistant.Team{}, errEntityLookupUnavailable
 	}
 	return backend.LookupTeamByID(ctx, id)
+}
+
+// LookupHost fetches inventory details for a hostname or alias.
+func (e *Engine) LookupHost(ctx context.Context, name string) (assistant.Host, error) {
+	backend, ok := e.backend.(entityLookupBackend)
+	if !ok {
+		return assistant.Host{}, errEntityLookupUnavailable
+	}
+	return backend.LookupHost(ctx, name)
 }
 
 // LookupMonitor fetches a monitor the assistant linked, as LookupService

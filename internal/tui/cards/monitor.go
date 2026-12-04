@@ -44,7 +44,7 @@ func monitorCard(m assistant.Monitor, now time.Time) Card {
 	}
 	// The monitor's tags name what it watches and who owns it.
 	for _, tag := range m.Tags {
-		if r, ok := ParseTag(tag); ok && r.HasCard() {
+		if r, ok := ParseTag(tag); ok {
 			c.Context = append(c.Context, Span{Ref: r})
 		}
 	}

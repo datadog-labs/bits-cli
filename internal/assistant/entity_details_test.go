@@ -3,6 +3,7 @@ package assistant
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"reflect"
@@ -218,6 +219,22 @@ func TestCountMonitors(t *testing.T) {
 	}
 }
 
+func TestAlertingMonitors(t *testing.T) {
+	c := testClient(t, func(w http.ResponseWriter, r *http.Request) {
+		if q := r.URL.Query(); r.URL.Path != "/api/v1/monitor/search" || q.Get("query") != "team:checkout status:alert" || q.Get("per_page") != "10" {
+			t.Errorf("request = %s", r.URL)
+		}
+		if _, err := w.Write([]byte(`{"metadata":{"total_count":11},"monitors":[{"id":123,"name":"Checkout errors"}]}`)); err != nil {
+			t.Error(err)
+		}
+	})
+	got, err := c.AlertingMonitors(t.Context(), "team:checkout")
+	want := MonitorMatches{Total: 11, Monitors: []MonitorSummary{{ID: 123, Name: "Checkout errors"}}}
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("matches = %+v, %v; want %+v", got, err, want)
+	}
+}
+
 func TestLookupMonitor(t *testing.T) {
 	for _, tc := range []struct {
 		name, body string
@@ -362,5 +379,55 @@ func TestIncidentMessages(t *testing.T) {
 		if got[i].Author != want[i].Author || !got[i].At.Equal(want[i].At) || got[i].Text != want[i].Text {
 			t.Errorf("message %d = %+v, want %+v", i, got[i], want[i])
 		}
+	}
+}
+
+func TestLookupHost(t *testing.T) {
+	const name = "web-1"
+	for _, tc := range []struct {
+		name, byHost, byText, want string
+		err                        error
+		wantFilters                []string
+		totalInBareSearch          int
+	}{
+		{"prefer canonical over alias and substring", `[{"name":"web-10"},{"name":"old","aliases":["web-1"]},{"name":"web-1"}]`, "", name, nil, []string{"host:web-1"}, 0},
+		{"alias in bare search", `[]`, `[{"name":"web-10"},{"name":"canonical","aliases":["web-1"],"up":false,"is_muted":true,"metrics":{"cpu":0,"iowait":null,"load":0.75},"meta":{"platform":"linux","agent_version":"7.58.1"},"last_reported_time":1750000000}]`, "canonical", nil, []string{"host:web-1", "web-1"}, 0},
+		{"only partial matches", `[{"name":"web-10"}]`, `[{"name":"web-11","aliases":["web-12"]}]`, "", ErrNotFound, []string{"host:web-1", "web-1"}, 0},
+		{"more candidates than fit on the page", `[]`, `[{"name":"old","aliases":["web-1"]},{},{},{},{}]`, "", ErrAmbiguousHost, []string{"host:web-1", "web-1"}, 6},
+		{"same alias on distinct hosts", `[{"name":"old","aliases":["web-1"]}]`, `[{"name":"new","aliases":["web-1"]}]`, "", ErrAmbiguousHost, []string{"host:web-1", "web-1"}, 0},
+		{"canonical in bare search wins over shared alias", `[{"name":"old","aliases":["web-1"]},{"name":"new","aliases":["web-1"]}]`, `[{"name":"web-1"}]`, name, nil, []string{"host:web-1", "web-1"}, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var filters []string
+			c := testClient(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/api/v1/hosts" || r.URL.Query().Get("count") != "5" {
+					t.Errorf("request = %s", r.URL)
+				}
+				filter := r.URL.Query().Get("filter")
+				filters = append(filters, filter)
+				total := 0
+				rows := tc.byHost
+				if filter == name {
+					rows = tc.byText
+					total = tc.totalInBareSearch
+				}
+				if _, err := fmt.Fprintf(w, `{"host_list":%s,"total_matching":%d}`, rows, total); err != nil {
+					t.Error(err)
+				}
+			})
+			h, err := c.LookupHost(t.Context(), name)
+			if !errors.Is(err, tc.err) || h.Name != tc.want {
+				t.Fatalf("host = %+v, %v; want %q, %v", h, err, tc.want, tc.err)
+			}
+			if !reflect.DeepEqual(filters, tc.wantFilters) {
+				t.Errorf("filters = %q, want %q", filters, tc.wantFilters)
+			}
+			if h.Name == "canonical" && (h.Up == nil || *h.Up || !h.Muted || h.LastReported != 1750000000 ||
+				h.Metrics.CPU == nil || *h.Metrics.CPU != 0 || h.Metrics.IOWait != nil ||
+				h.Metrics.Load == nil || *h.Metrics.Load != 0.75 ||
+				h.Meta.Platform != "linux" || h.Meta.AgentVersion != "7.58.1") {
+				t.Errorf("alias lost inventory fields: %+v", h)
+			}
+		})
 	}
 }

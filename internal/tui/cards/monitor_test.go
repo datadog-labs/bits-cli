@@ -31,6 +31,7 @@ func TestMonitorCard(t *testing.T) {
 					{Text: "P2", Tone: Muted},
 					{Ref: Ref{Kind: Service, Key: "checkout-api"}},
 					{Ref: Ref{Kind: Team, Key: "checkout"}},
+					{Ref: Ref{Kind: Host, Key: "i-1"}},
 				},
 				Prompts: []string{"Why is this monitor alerting?", "When did this monitor trigger recently?"},
 			},

@@ -34,6 +34,16 @@ const stopTimeout = 90 * time.Second
 // mouseWheelDelta is how many transcript lines one wheel notch scrolls,
 const mouseWheelDelta = 1
 
+func wheelDirection(button tea.MouseButton) int {
+	if button == tea.MouseWheelUp {
+		return -1
+	}
+	if button == tea.MouseWheelDown {
+		return 1
+	}
+	return 0
+}
+
 // selectionAutoScrollInterval controls how often an active drag advances the
 // transcript while its pointer rests against a viewport edge.
 const selectionAutoScrollInterval = 25 * time.Millisecond
@@ -350,6 +360,10 @@ func (m *Model) dispatch(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.entityCard.apply(msg)
 		return m, nil
 
+	case alertingMonitorsMsg:
+		m.entityCard.applyMonitors(msg)
+		return m, nil
+
 	case incidentMessagesMsg:
 		m.entityCard.applyMessages(msg)
 		return m, nil
@@ -585,16 +599,7 @@ func (m *Model) clickableLink(hit chat.LinkHit) bool {
 	if _, ok := m.linkEntity(hit); ok {
 		return true
 	}
-	return hit.Action != chat.WidgetNone || datadogLink(m.linkPage(hit), m.engine.WebOrigin())
-}
-
-// linkPage returns the page a click on hit opens: an entity tag's page,
-// which its hyperlink leaves out, or the link's own.
-func (m *Model) linkPage(hit chat.LinkHit) string {
-	if hit.Ref != (cards.Ref{}) {
-		return m.links().Resolve(hit.Ref.Page())
-	}
-	return hit.URL
+	return hit.Action != chat.WidgetNone || datadogLink(hit.URL, m.engine.WebOrigin())
 }
 
 // linkEntity returns the entity with a card that hit opens: an entity tag's,
@@ -603,14 +608,13 @@ func (m *Model) linkPage(hit chat.LinkHit) string {
 // card as a tag does; the card's "Open in browser" opens the link.
 func (m *Model) linkEntity(hit chat.LinkHit) (cards.Ref, bool) {
 	if hit.Ref != (cards.Ref{}) {
-		return hit.Ref, hit.Ref.HasCard()
+		return hit.Ref, true
 	}
 	route, ok := m.links().Route(hit.URL)
 	if !ok {
 		return cards.Ref{}, false
 	}
-	ref, ok := cards.ParseLink(route)
-	return ref, ok && ref.HasCard()
+	return cards.ParseLink(route)
 }
 
 // datadogLink accepts destinations opened by Bits on a plain click: https pages
@@ -679,7 +683,7 @@ func (m *Model) finishLinkClick(msg tea.MouseReleaseMsg) tea.Cmd {
 		}
 		return tea.Batch(cmd, action)
 	}
-	return tea.Batch(cmd, m.openBrowser(m.linkPage(hit), "Opened link in your browser"))
+	return tea.Batch(cmd, m.openBrowser(hit.URL, "Opened link in your browser"))
 }
 
 func (m *Model) armSelectionScroll() tea.Cmd {

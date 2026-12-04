@@ -2,6 +2,7 @@ package cards
 
 import (
 	"errors"
+	"math"
 	"strconv"
 	"time"
 
@@ -20,6 +21,8 @@ type Card struct {
 	// Signals need attention, worst first.
 	Signals []Span
 	Metrics []Metric
+	// metricWindow labels measurements that describe the same interval.
+	metricWindow string
 	// Context says who and what: owner, type, members.
 	Context []Span
 	About   string
@@ -52,11 +55,28 @@ type Span struct {
 	Text string
 	Tone Tone
 	Ref  Ref
+	// AlertingMonitors opens the tagged monitors counted by this signal.
+	AlertingMonitors bool
 }
 
 type Metric struct {
 	Value, Unit string
+	reading     *metricReading
 }
+
+// A numeric reading keeps the bar and its label tied to the same value.
+type metricReading struct {
+	kind  metricKind
+	value float64
+}
+
+type metricKind uint8
+
+const (
+	cpuUsage metricKind = iota
+	ioWait
+	loadAverage
+)
 
 // Role is a block of the body, in reading order.
 type Role uint8
@@ -68,7 +88,8 @@ const (
 	About
 	Links
 	Prompts
-	Buttons // the host's actions
+	Monitors // rows expanded beneath the tagged monitor count
+	Buttons  // the host's actions
 )
 
 const roles = Buttons + 1
@@ -81,18 +102,38 @@ type Control struct {
 	Index int
 }
 
+// A host alias needs a successful inventory lookup before its canonical
+// Infrastructure page is known.
+func unresolvedCard(ref Ref, status Status) Card {
+	card := Card{Ref: ref, Status: &status}
+	if ref.Kind != Host {
+		card.Page = ref.Page()
+	}
+	return card
+}
+
 // Pending is the card of an entity being looked up.
 func Pending(ref Ref) Card {
-	return Card{Ref: ref, Status: &Status{Text: "looking up…", Tone: Muted}, Page: ref.Page()}
+	return unresolvedCard(ref, Status{Text: "looking up…", Tone: Muted})
 }
 
 // Failed is the card of an entity whose lookup failed with err.
 func Failed(ref Ref, err error) Card {
-	status := &Status{Text: "could not look up", Tone: Warn}
-	if missing := kinds[ref.Kind].missing; missing != "" && errors.Is(err, assistant.ErrNotFound) {
-		status = &Status{Text: missing, Tone: Muted}
+	status := Status{Text: "could not look up", Tone: Warn}
+	switch {
+	case errors.Is(err, assistant.ErrAmbiguousHost):
+		status = Status{Text: "could not identify a unique host", Tone: Warn}
+	case errors.Is(err, assistant.ErrNotFound):
+		status = Status{Text: kinds[ref.Kind].missing, Tone: Muted}
 	}
-	return Card{Ref: ref, Status: status, Page: ref.Page()}
+	return unresolvedCard(ref, status)
+}
+
+func formatPercent(percent float64) string {
+	if percent > 0 && percent < 0.01 {
+		return "<0.01%"
+	}
+	return strconv.FormatFloat(math.Round(percent*100)/100, 'f', -1, 64) + "%"
 }
 
 // elapsed is d in its largest whole unit: "40s", "14m", "5h", "3d".

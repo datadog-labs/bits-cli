@@ -135,17 +135,16 @@ func TestEntityPreview(t *testing.T) {
 			m.Update(tea.WindowSizeMsg{Width: 110, Height: 30})
 			m.Update(msgOf[entityPreviewMsg](t, rest(m)))
 		}, side: "Checkout API  ● critical"},
-		{name: "a host, which has no card, leaves the side empty", width: 110, then: func(t *testing.T, m *Model) {
+		{name: "a highlighted host shows its inventory card", width: 110, then: func(t *testing.T, m *Model) {
 			m.Update(tea.KeyPressMsg{Code: 'x', Text: "x"}) // "@cx": no results kept
 			response := assistant.SearchEntitiesResponse{Entities: []assistant.SearchEntity{
 				{CandidateID: "c1", EntityID: "checkout-api", EntityType: "service", Name: "checkout-api"},
 				{CandidateID: "c2", EntityID: "i-0a4f", EntityType: "host", Name: "i-0a4f"},
 			}}
 			m.Update(entitySearchResultMsg{generation: m.entitySearchTask.gen, query: "cx", response: response})
-			if cmd := move(m, tea.KeyDown); cmd != nil {
-				t.Error("a host waits for a rest")
-			}
-		}},
+			move(m, tea.KeyDown)
+			m.Update(msgOf[entityPreviewMsg](t, rest(m)))
+		}, side: "host:i-0a4f  ● reporting"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m := searchMenu(t, tc.width, service)
