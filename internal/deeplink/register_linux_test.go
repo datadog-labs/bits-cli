@@ -207,6 +207,28 @@ func TestEnsureReinstallsWhenDataDirectoryChanges(t *testing.T) {
 	}
 }
 
+// A desktop entry deleted after it registered is written again, even though
+// the stamp still matches.
+func TestEnsureRewritesDeletedEntry(t *testing.T) {
+	installTools(t, workingTools)
+	data := t.TempDir()
+	t.Setenv("XDG_DATA_HOME", data)
+	dir := filepath.Join(t.TempDir(), "cfg")
+	h := handler{prepare: prepareHandler, install: installHandler}
+	target := filepath.Join(data, "applications", desktopFile)
+	for range 2 {
+		if err := ensure(context.Background(), dir, "/usr/local/bin/bits", "", h); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(target); err != nil {
+			t.Fatalf("desktop entry: %v", err)
+		}
+		if err := os.Remove(target); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 // Warnings a tool prints on standard error do not hide that the default took
 // effect, so the next chat has nothing to do.
 func TestEnsureIgnoresToolWarnings(t *testing.T) {

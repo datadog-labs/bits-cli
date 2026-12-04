@@ -1,6 +1,7 @@
 package deeplink
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -8,6 +9,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/gofrs/flock"
@@ -28,11 +30,16 @@ func fakeHandler(calls *int, mimeDefault bool, installErr error) handler {
 
 func TestEnsure(t *testing.T) {
 	const exe = "/usr/local/bin/bits"
-	done := stamp{Executable: exe, HandlerVersion: handlerVersion, Scheme: scheme, Target: testTarget, MimeDefault: true}
-	old := stamp{Executable: "/old/bits", HandlerVersion: handlerVersion, Scheme: scheme, Target: testTarget, MimeDefault: true}
+	target := filepath.Join(t.TempDir(), "bits.desktop")
+	done := stamp{Executable: exe, HandlerVersion: handlerVersion, Scheme: scheme, Target: target, MimeDefault: true}
+	old := stamp{Executable: "/old/bits", HandlerVersion: handlerVersion, Scheme: scheme, Target: target, MimeDefault: true}
 	unverifiedOld := *with(old, func(s *stamp) { s.MimeDefault = false })
 	failed := errors.New("xdg-mime: exit status 1\nusage: xdg-mime ...")
 	failure := fmt.Sprintf("%s v%d: xdg-mime: exit status 1", exe, handlerVersion)
+	// A target under a regular file cannot be checked: stat fails with
+	// ENOTDIR, not ENOENT.
+	underFile := filepath.Join(target, "bits.desktop")
+	unchecked := *with(done, func(s *stamp) { s.Target = underFile })
 
 	cases := []struct {
 		name       string
@@ -40,6 +47,8 @@ func TestEnsure(t *testing.T) {
 		corrupt    bool
 		cancel     bool
 		lockHeld   bool
+		targetGone bool   // the installed handler was deleted
+		prepared   string // the target prepare returns; empty means target
 		terminal   string
 		mime       bool
 		installErr error
@@ -49,6 +58,13 @@ func TestEnsure(t *testing.T) {
 	}{
 		{name: "no stamp", mime: true, wantCalls: 1, want: done},
 		{name: "matching stamp", prev: &done, wantCalls: 0, want: done},
+		{name: "matching stamp, handler gone", prev: &done, targetGone: true, mime: true, wantCalls: 1, want: done},
+		{
+			name: "matching stamp, handler unreadable", prev: &unchecked, prepared: underFile, wantCalls: 0, wantErr: syscall.ENOTDIR,
+			want: *with(unchecked, func(s *stamp) {
+				s.Failure = fmt.Sprintf("%s v%d: stat %s: not a directory", exe, handlerVersion, underFile)
+			}),
+		},
 		{name: "executable changed", prev: &old, mime: true, wantCalls: 1, want: done},
 		{name: "handler changed", prev: with(done, func(s *stamp) { s.HandlerVersion++ }), mime: true, wantCalls: 1, want: done},
 		{name: "target changed", prev: with(done, func(s *stamp) { s.Target = "/old/apps/bits.desktop" }), mime: true, wantCalls: 1, want: done},
@@ -87,8 +103,20 @@ func TestEnsure(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			// Windows reports a path under a file as not existing.
+			if tc.prepared != "" && runtime.GOOS == "windows" {
+				t.Skip("Windows has no ENOTDIR")
+			}
 			dir := filepath.Join(t.TempDir(), "cfg")
 			path := filepath.Join(dir, stampFile)
+			if err := os.Remove(target); err != nil && !errors.Is(err, os.ErrNotExist) {
+				t.Fatal(err)
+			}
+			if !tc.targetGone {
+				if err := os.WriteFile(target, nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
 			if tc.prev != nil {
 				if err := saveStamp(path, *tc.prev); err != nil {
 					t.Fatal(err)
@@ -125,7 +153,7 @@ func TestEnsure(t *testing.T) {
 				if executable != exe || terminal != tc.want.Terminal {
 					t.Errorf("prepare(%q, %q), want prepare(%q, %q)", executable, terminal, exe, tc.want.Terminal)
 				}
-				return testTarget, nil, nil
+				return cmp.Or(tc.prepared, target), nil, nil
 			}
 			err := ensure(ctx, dir, exe, tc.terminal, h)
 			if !errors.Is(err, tc.wantErr) || (err == nil) != (tc.wantErr == nil) {

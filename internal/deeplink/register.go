@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -163,8 +164,17 @@ func replaceHandler(ctx context.Context, path string, prev stamp, executable, te
 	want := stamp{Executable: executable, Terminal: terminal, HandlerVersion: handlerVersion, Scheme: scheme, Target: target, MimeDefault: true}
 	current := prev
 	current.Failure = ""
+	// A stamp vouches only for a handler that is still there: the user may
+	// have deleted it, or a chat with another config directory may have
+	// replaced it and failed midway.
 	if current == want {
-		return nil
+		_, err := os.Stat(target)
+		if err == nil {
+			return nil
+		}
+		if !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
 	}
 	unverified := prev
 	unverified.MimeDefault = false

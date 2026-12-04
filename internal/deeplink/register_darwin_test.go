@@ -203,6 +203,26 @@ func TestInstallHandler(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(home, "Applications", "."+appName)); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("staging app left behind: %v", err)
 	}
+	// An applet deleted after it registered is built again, even though the
+	// stamp still matches.
+	cfg := filepath.Join(home, "cfg")
+	h := handler{prepare: prepareHandler, install: installHandler}
+	for i := range 2 {
+		if i > 0 {
+			if err := os.RemoveAll(app); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := ensure(context.Background(), cfg, "/usr/local/bin/bits", "", h); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(app); err != nil {
+			t.Fatalf("applet after ensure %d: %v", i+1, err)
+		}
+		if s := loadStamp(filepath.Join(cfg, stampFile)); !s.MimeDefault || s.Target != app {
+			t.Fatalf("stamp = %+v, want %s registered as the default", s, app)
+		}
+	}
 
 	if records := logLaunchServices(t); !slices.ContainsFunc(records, func(r string) bool { return strings.Contains(r, app) }) {
 		t.Fatalf("lsregister -dump does not list %s", app)
