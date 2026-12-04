@@ -3,10 +3,13 @@ package deeplink
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/gofrs/flock"
 )
 
 const (
@@ -47,15 +50,30 @@ func prepareHandler(executable, terminal string) (string, []byte, error) {
 // so.
 //
 // NOTE: links that arrive while the old applet is replaced find no handler.
-func installHandler(ctx context.Context, target string, script []byte) (bool, error) {
+func installHandler(ctx context.Context, target string, script []byte) (mimeDefault bool, err error) {
 	apps := filepath.Dir(target)
-	// A fixed staging name keeps a repeated failure's message the same, and
-	// the lock in ensure keeps chats from building it at once.
-	staging := filepath.Join(apps, "."+filepath.Base(target))
-	if err := os.RemoveAll(staging); err != nil {
+	if err := os.MkdirAll(apps, 0o755); err != nil {
 		return false, err
 	}
-	if err := os.MkdirAll(apps, 0o755); err != nil {
+	// Chats with different config directories take different locks in ensure
+	// but share this bundle, and one replacing it under another breaks links.
+	// A busy bundle leaves the stamp unverified, so the next chat retries.
+	lock := flock.New(filepath.Join(apps, "."+filepath.Base(target)+".lock"))
+	locked, err := lock.TryLock()
+	if err != nil {
+		return false, fmt.Errorf("lock %s: %w", target, err)
+	}
+	if !locked {
+		return false, nil
+	}
+	defer func() {
+		if unlockErr := lock.Unlock(); unlockErr != nil {
+			err = errors.Join(err, fmt.Errorf("unlock %s: %w", target, unlockErr))
+		}
+	}()
+	// A fixed staging name keeps a repeated failure's message the same.
+	staging := filepath.Join(apps, "."+filepath.Base(target))
+	if err := os.RemoveAll(staging); err != nil {
 		return false, err
 	}
 	if err := buildApp(ctx, staging, script); err != nil {

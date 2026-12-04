@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/gofrs/flock"
 	"golang.org/x/sys/unix"
 )
 
@@ -126,6 +127,36 @@ func TestBuildApp(t *testing.T) {
 	}
 	if got, err := callApplet(app, "bitsInstalled()"); err != nil || got != "false" {
 		t.Fatalf("bitsInstalled() after removing bits = %q, %v; want false", got, err)
+	}
+}
+
+// A chat with another config directory replacing the bundle holds its lock;
+// this one changes nothing and retries next time, without running any tool.
+func TestInstallHandlerBusyBundle(t *testing.T) {
+	apps := filepath.Join(t.TempDir(), "Applications")
+	if err := os.MkdirAll(apps, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	held := flock.New(filepath.Join(apps, "."+appName+".lock"))
+	locked, err := held.TryLock()
+	if err != nil || !locked {
+		t.Fatalf("hold lock = %v, %v", locked, err)
+	}
+	t.Cleanup(func() {
+		if err := held.Unlock(); err != nil {
+			t.Error(err)
+		}
+	})
+	app := filepath.Join(apps, appName)
+	// The script never compiles: a busy bundle returns before osacompile.
+	mimeDefault, err := installHandler(context.Background(), app, []byte("not AppleScript"))
+	if err != nil || mimeDefault {
+		t.Fatalf("installHandler = %v, %v; want false, nil", mimeDefault, err)
+	}
+	for _, path := range []string{app, filepath.Join(apps, "."+appName)} {
+		if _, err := os.Stat(path); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("%s: %v, want nothing built", path, err)
+		}
 	}
 }
 

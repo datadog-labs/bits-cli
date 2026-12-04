@@ -44,6 +44,10 @@ func prepareHandler(executable, _ string) (string, []byte, error) {
 // NOTE: without a terminal emulator the launcher fails silently, and a path
 // with reserved characters does not open through xdg-open's fallback for
 // sessions without a desktop environment.
+//
+// NOTE: chats with different config directories may install at once, but
+// unlike the macOS bundle the entry needs no lock: writeFile replaces it
+// atomically, and each writes a valid entry.
 func installHandler(ctx context.Context, target string, entry []byte) (bool, error) {
 	if err := writeFile(target, entry); err != nil {
 		return false, err
