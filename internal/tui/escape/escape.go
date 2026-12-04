@@ -36,6 +36,24 @@ func Multiline(value string) string {
 	return replaceControls(normalizeLineEndings(value), true, false)
 }
 
+// Blank reports whether value holds only spaces, tabs and line breaks, as
+// Multiline would show them, without escaping the whole value. A CR counts
+// as a line break only when it ends a CRLF.
+func Blank(value string) bool {
+	for i := range len(value) {
+		switch value[i] {
+		case ' ', '\t', '\n':
+		case '\r':
+			if !strings.HasPrefix(value[i+1:], "\n") {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
+}
+
 // MarkdownSource makes untrusted Markdown safe to pass to a parser. Unlike
 // Multiline, it preserves tabs so the parser can apply Markdown's
 // column-sensitive rules. Invalid UTF-8 becomes U+FFFD: the renderer would

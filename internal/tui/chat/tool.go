@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"encoding/json"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -1123,7 +1124,7 @@ func renderSourceBranch(lines [][]textwrap.Segment, limit int, breakpoints strin
 	omissionRow := -1
 	if len(rows) > limit {
 		omissionRow = min(2, limit-1)
-		rows = middleClamp(rows, limit)
+		rows = clampLines(rows, limit, func(row string) []string { return []string{row} })
 	}
 	for i, row := range rows {
 		prefix := c.sty.ToolDetail.Render("  │ ")
@@ -1185,27 +1186,40 @@ func execSuffix(result *spec.ExecCommandOutput) []summarySpan {
 	return []summarySpan{{text: text, kind: spanMuted}}
 }
 
-// execRows lays out the command output, middle-clamped to execOutputMaxLines
-// in the compact view.
+// execRows lays out the command output, at most execOutputMaxLines rows in
+// the compact view.
 func execRows(result spec.ExecCommandOutput, bodyWidth int, d disclosure) []string {
-	stdout := strings.TrimRight(escape.Multiline(result.Stdout), "\n")
-	stderr := strings.TrimRight(escape.Multiline(result.Stderr), "\n")
+	stderr := result.Stderr
 	if stderr == "" && result.Status == spec.ExecLaunchFailed {
-		stderr = strings.TrimSpace(escape.Multiline(result.Error))
+		stderr = result.Error
 	}
-	both := stdout != "" && stderr != ""
-	rows := make([]string, 0, execOutputMaxLines+1)
-	if stdout != "" {
-		if both {
-			stdout = "stdout: " + stdout
+	type stream struct{ label, text string }
+	var streams []stream
+	for _, s := range []stream{{"stdout: ", result.Stdout}, {"stderr: ", stderr}} {
+		if !escape.Blank(s.text) {
+			streams = append(streams, s)
 		}
-		rows = append(rows, wrappedRows(stdout, bodyWidth)...)
 	}
-	if stderr != "" {
-		if both {
-			stderr = "stderr: " + stderr
+	var lines []string
+	for _, stream := range streams {
+		streamLines := strings.Split(stream.text, "\n")
+		for i := range len(streamLines) - 1 {
+			streamLines[i] = strings.TrimSuffix(streamLines[i], "\r")
 		}
-		rows = append(rows, wrappedRows(stderr, bodyWidth)...)
+		// Blank lines at either end would take the rows of the output's
+		// ends, and leave a label alone on its row.
+		first, end := 0, len(streamLines)
+		for escape.Blank(streamLines[first]) {
+			first++
+		}
+		for escape.Blank(streamLines[end-1]) {
+			end--
+		}
+		start := len(lines)
+		lines = append(lines, streamLines[first:end]...)
+		if len(streams) == 2 {
+			lines[start] = stream.label + lines[start]
+		}
 	}
 	marker := ""
 	switch {
@@ -1220,13 +1234,45 @@ func execRows(result spec.ExecCommandOutput, bodyWidth int, d disclosure) []stri
 	if marker != "" {
 		limit--
 	}
-	if d == compactView {
-		rows = middleClamp(rows, limit)
+	if d == fullView {
+		limit = math.MaxInt
 	}
+	rows := clampLines(lines, limit, func(line string) []string { return wrapLine(escape.Multiline(line), bodyWidth) })
 	if marker != "" {
 		rows = append(rows, ansi.Truncate(marker, bodyWidth, "…"))
 	}
 	return rows
+}
+
+// clampLines lays out lines in at most limit rows, limit at least 1: the
+// first and last rows, and a marker counting the lines not shown in full,
+// which expanding shows whatever the width. It wraps only the lines at
+// either end, as output can be long.
+func clampLines(lines []string, limit int, wrap func(string) []string) []string {
+	headRows := min(2, limit-1)
+	shown := 0
+	var rows []string
+	for i := 0; i < len(lines) && len(rows) <= limit; i++ {
+		rows = append(rows, wrap(lines[i])...)
+		if len(rows) <= headRows {
+			shown++
+		}
+	}
+	if len(rows) <= limit {
+		return rows
+	}
+	// More rows than limit: those shown at either end never meet.
+	tailRows := limit - headRows - 1
+	var tail []string
+	for i := len(lines) - 1; len(tail) < tailRows; i-- {
+		wrapped := wrap(lines[i])
+		if len(tail)+len(wrapped) <= tailRows {
+			shown++
+		}
+		tail = append(wrapped, tail...)
+	}
+	out := append(rows[:headRows:headRows], "… +"+count(len(lines)-shown, "line", "lines"))
+	return append(out, tail[len(tail)-tailRows:]...)
 }
 
 // wrappedRows wraps plain multiline output, keeping each line's indentation
@@ -1238,22 +1284,12 @@ func wrappedRows(s string, width int) []string {
 	return textwrap.Wrap(textwrap.Options{Width: width, Breakpoints: textwrap.Output, KeepIndent: true}, textwrap.Plain(s))
 }
 
-func middleClamp(rows []string, limit int) []string {
-	if limit <= 0 || len(rows) <= limit {
+// wrapLine wraps one line of output; a blank line keeps its row.
+func wrapLine(line string, width int) []string {
+	if rows := wrappedRows(line, width); len(rows) > 0 {
 		return rows
 	}
-	if limit == 1 {
-		return []string{fmt.Sprintf("… +%d lines", len(rows))}
-	}
-	head := min(2, limit-1)
-	tail := limit - head - 1
-	omitted := len(rows) - head - tail
-	out := append([]string(nil), rows[:head]...)
-	out = append(out, fmt.Sprintf("… +%d lines", omitted))
-	if tail > 0 {
-		out = append(out, rows[len(rows)-tail:]...)
-	}
-	return out
+	return []string{""}
 }
 
 // renderPreview renders text clamped to limit rows, or in full for fullView.
@@ -1261,12 +1297,13 @@ func middleClamp(rows []string, limit int) []string {
 // TODO: bound very large expanded outputs if rendering cost shows up.
 func renderPreview(text string, limit int, style lipgloss.Style, middle bool, c renderContext) string {
 	text = strings.TrimRight(escape.Multiline(text), "\n")
-	rows := wrappedRows(text, max(1, c.width-4))
-	switch {
-	case c.disclosure == fullView || len(rows) <= limit:
-	case middle:
-		rows = middleClamp(rows, limit)
-	default:
+	width := max(1, c.width-4)
+	if middle && c.disclosure == compactView && strings.TrimSpace(text) != "" {
+		rows := clampLines(strings.Split(text, "\n"), limit, func(line string) []string { return wrapLine(line, width) })
+		return renderRows(rows, c.width, style, c.sty)
+	}
+	rows := wrappedRows(text, width)
+	if c.disclosure == compactView && len(rows) > limit {
 		rows = append(append([]string(nil), rows[:limit-1]...), "…")
 	}
 	return renderRows(rows, c.width, style, c.sty)
