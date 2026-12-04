@@ -6,10 +6,12 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"sync"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/datadog-labs/bits-cli/internal/agent"
 	"github.com/datadog-labs/bits-cli/internal/auth"
+	"github.com/datadog-labs/bits-cli/internal/deeplink"
 	"github.com/datadog-labs/bits-cli/internal/tools"
 	"github.com/datadog-labs/bits-cli/internal/tui"
 	loginui "github.com/datadog-labs/bits-cli/internal/tui/login"
@@ -32,7 +34,8 @@ func runChat(parent context.Context, opts ChatOptions, stdout, stderr io.Writer)
 	}
 	// Commands may outlive the turn that started them, never the chat.
 	defer func() { err = errors.Join(err, local.Close()) }()
-	root, err := startupModel(ctx, opts, local, checker.Offer(ctx, !opts.NoUpdateCheck))
+	links := newDeepLinks(ctx, opts.NoDeepLinkRegistration, version.Build(), deeplink.Register)
+	root, err := startupModel(ctx, opts, local, checker.Offer(ctx, !opts.NoUpdateCheck), links)
 	if err != nil {
 		return err
 	}
@@ -44,6 +47,11 @@ func runChat(parent context.Context, opts ChatOptions, stdout, stderr io.Writer)
 	stopWatchingJobControl := watchJobControlStops(ctx, program)
 	model, err := program.Run()
 	stopWatchingJobControl()
+	// Every exit after the TUI reports here, so no registration failure is
+	// recorded as reported without being printed.
+	if links != nil {
+		err = errors.Join(err, links.report(stderr))
+	}
 	if err != nil {
 		return err
 	}
@@ -92,11 +100,80 @@ func printResumeHint(w io.Writer, opts ChatOptions) error {
 	return err
 }
 
-func startupModel(ctx context.Context, opts ChatOptions, local localResources, upgrade *update.Offer) (*tui.Model, error) {
-	return startupModelWithStore(ctx, opts, auth.DefaultStore(), local, upgrade)
+// deepLinks registers the link handler once a chat has sent to the backend,
+// so a chat closed before its first message, such as at the login screen,
+// does not register.
+type deepLinks struct {
+	register func(context.Context) error
+	// ctx ends registration when the chat ends; report cancels it.
+	ctx    context.Context
+	cancel context.CancelFunc
+	// once runs registration, or, once report took it first, nothing.
+	once sync.Once
+	done chan error // holds the one registration result
 }
 
-func startupModelWithStore(ctx context.Context, opts ChatOptions, store auth.CredentialStore, local localResources, upgrade *update.Offer) (*tui.Model, error) {
+// newDeepLinks returns nil when registration is off. Prerelease and
+// development builds never register: a development build is often a go run
+// binary that is deleted when it exits.
+func newDeepLinks(ctx context.Context, disabled bool, build string, register func(context.Context) error) *deepLinks {
+	if disabled || !version.IsStable(build) {
+		return nil
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	return &deepLinks{register: register, ctx: ctx, cancel: cancel, done: make(chan error, 1)}
+}
+
+// watch registers once engine first hears from the backend.
+func (d *deepLinks) watch(engine *agent.Engine) {
+	events, unsubscribe := engine.Subscribe()
+	go func() {
+		sent := sentToBackend(events)
+		unsubscribe()
+		if sent {
+			d.once.Do(func() { d.done <- d.register(d.ctx) })
+		}
+	}()
+}
+
+// sentToBackend reports whether an event of a backend round arrives before
+// events closes.
+func sentToBackend(events <-chan agent.Event) bool {
+	for ev := range events {
+		if ev.Round > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// report ends registration and prints its failure. A failure is recorded as
+// reported once registration returns it, so report waits for a registration
+// still running rather than lose its result; cancellation keeps that wait
+// short, and the next chat retries what it cut off. Registration never starts
+// after report: once does not run it after report's empty call.
+func (d *deepLinks) report(w io.Writer) error {
+	d.cancel()
+	d.once.Do(func() {})
+	select {
+	case err := <-d.done:
+		if err == nil {
+			return nil
+		}
+		_, writeErr := fmt.Fprintf(w, "Could not register datadog-bits-cli:// links: %v\nSet BITS_NO_DEEP_LINK_REGISTRATION=1 to stop registering them.\n", err)
+		return writeErr
+	default:
+		return nil
+	}
+}
+
+func startupModel(ctx context.Context, opts ChatOptions, local localResources, upgrade *update.Offer, links *deepLinks) (*tui.Model, error) {
+	return startupModelWithStore(ctx, opts, auth.DefaultStore(), local, upgrade, links)
+}
+
+// startupModelWithStore watches every engine it builds with links, unless
+// links is nil.
+func startupModelWithStore(ctx context.Context, opts ChatOptions, store auth.CredentialStore, local localResources, upgrade *update.Offer, links *deepLinks) (*tui.Model, error) {
 	toolUI := tools.NewUI()
 	clientTools := append(local.tools(), tools.NewAskUserQuestionTool(toolUI), tools.NewHandoffTool())
 	toolSet, err := agent.NewToolSet(clientTools...)
@@ -123,10 +200,14 @@ func startupModelWithStore(ctx context.Context, opts ChatOptions, store auth.Cre
 	// An engine lives as long as the chat: runChat cancels ctx on every exit
 	// path, including logout and errors, which closes it.
 	bound := func(engine *agent.Engine, err error) (*agent.Engine, error) {
-		if err == nil {
-			context.AfterFunc(ctx, engine.Close)
+		if err != nil {
+			return engine, err
 		}
-		return engine, err
+		context.AfterFunc(ctx, engine.Close)
+		if links != nil {
+			links.watch(engine)
+		}
+		return engine, nil
 	}
 	opts.reconnect = true
 	engine, err := bound(newEngine(ctx, opts, local.workspace, store))

@@ -27,12 +27,13 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	}
 	for key, value := range map[string]string{
-		"BITS_CONFIG_DIR":      dir,
-		"BITS_FAKE_BACKEND":    "1",
-		"BITS_NO_UPDATE_CHECK": "1",
-		"BROWSER":              "/bin/false",
-		"DD_API_KEY":           "",
-		"DD_APP_KEY":           "",
+		"BITS_CONFIG_DIR":                dir,
+		"BITS_FAKE_BACKEND":              "1",
+		"BITS_NO_DEEP_LINK_REGISTRATION": "1",
+		"BITS_NO_UPDATE_CHECK":           "1",
+		"BROWSER":                        "/bin/false",
+		"DD_API_KEY":                     "",
+		"DD_APP_KEY":                     "",
 	} {
 		if err := os.Setenv(key, value); err != nil {
 			fmt.Fprintln(os.Stderr, err)
@@ -155,6 +156,31 @@ func TestRootPromptArgs(t *testing.T) {
 		}
 		if (err != nil) != tc.wantErr {
 			t.Errorf("%q: err = %v, want error %t", tc.args, err, tc.wantErr)
+		}
+	}
+}
+
+func TestWithEnvironmentNoDeepLinkRegistration(t *testing.T) {
+	cases := []struct {
+		value string
+		set   bool
+		want  bool
+	}{
+		{"1", true, true},
+		{"0", true, false},
+		{"true", true, true},
+		{"", true, true},
+		{"", false, true},
+	}
+	for _, tc := range cases {
+		t.Setenv("BITS_NO_DEEP_LINK_REGISTRATION", tc.value)
+		if !tc.set {
+			if err := os.Unsetenv("BITS_NO_DEEP_LINK_REGISTRATION"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got := withEnvironment(ChatOptions{}).NoDeepLinkRegistration; got != tc.want {
+			t.Errorf("BITS_NO_DEEP_LINK_REGISTRATION=%q (set %v): NoDeepLinkRegistration = %v, want %v", tc.value, tc.set, got, tc.want)
 		}
 	}
 }
