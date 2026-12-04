@@ -9,10 +9,16 @@ import (
 	"github.com/datadog-labs/bits-cli/internal/tui/styles"
 )
 
-// Choice is one selector row. Label is primary; Detail is subordinate context.
+// maxKindWidth is as wide as a selector's kind column grows.
+const maxKindWidth = 12
+
+// Choice is one selector row. Label is primary; Detail and Kind, drawn at
+// the row's right edge, are subordinate context, such as an entity's author
+// and its type.
 type Choice struct {
 	Label  string
 	Detail string
+	Kind   string
 }
 
 // Selector owns static-list navigation and bounded two-column rendering.
@@ -121,11 +127,29 @@ func (s *Selector) ViewWindow(width, rows int) (string, SelectionWindow) {
 	for _, choice := range s.choices {
 		labelWidth = max(labelWidth, ansi.StringWidth(choice.Label))
 	}
-	if s.maxLabelWidth > 0 {
-		labelWidth = min(labelWidth, max(1, min(s.maxLabelWidth, width/3)))
-	}
 	markerWidth := max(ansi.StringWidth(s.styles.Marker), ansi.StringWidth(s.styles.SelectedMarker))
 	gap := max(0, s.styles.ColumnGap)
+	// Kinds share a column at the right edge; labels and details lay out in
+	// body, the cells before it.
+	kindWidth := 0
+	for _, choice := range s.choices {
+		kindWidth = max(kindWidth, ansi.StringWidth(choice.Kind))
+	}
+	// A long kind, such as "error tracking issue", is cut rather than
+	// narrowing every row's name.
+	kindWidth = min(kindWidth, maxKindWidth)
+	body := width
+	if kindWidth > 0 && width-gap-kindWidth >= markerWidth+8 {
+		body = width - gap - kindWidth
+	} else {
+		kindWidth = 0
+	}
+	// A file's path detail matters as much as its name, so names take a
+	// third of the row. A row with a kind names an entity, whose name
+	// matters more: only the room reserved for detail bounds it.
+	if s.maxLabelWidth > 0 && kindWidth == 0 {
+		labelWidth = min(labelWidth, max(1, min(s.maxLabelWidth, width/3)))
+	}
 	hasDetail := false
 	maxDetailWidth := 0
 	for _, choice := range s.choices {
@@ -134,11 +158,11 @@ func (s *Selector) ViewWindow(width, rows int) (string, SelectionWindow) {
 			maxDetailWidth = max(maxDetailWidth, ansi.StringWidth(choice.Detail))
 		}
 	}
-	if hasDetail && width-markerWidth-gap >= 8 {
+	if hasDetail && body-markerWidth-gap >= 8 {
 		// Reserve cells for type and metadata so one long label cannot erase
 		// the detail column for every row.
-		reservedDetail := min(maxDetailWidth, min(16, max(4, width/3)))
-		labelWidth = min(labelWidth, max(1, width-markerWidth-gap-reservedDetail))
+		reservedDetail := min(maxDetailWidth, min(16, max(4, body/3)))
+		labelWidth = min(labelWidth, max(1, body-markerWidth-gap-reservedDetail))
 	}
 
 	renderedRows := make([]string, 0, end-start)
@@ -153,7 +177,7 @@ func (s *Selector) ViewWindow(width, rows int) (string, SelectionWindow) {
 		}
 		marker = padRight(marker, markerWidth)
 
-		availableAfterMarker := max(0, width-markerWidth)
+		availableAfterMarker := max(0, body-markerWidth)
 		rowLabelWidth := min(labelWidth, availableAfterMarker)
 		label := ansi.Truncate(choice.Label, rowLabelWidth, "…")
 		if !s.compactDetail {
@@ -163,14 +187,18 @@ func (s *Selector) ViewWindow(width, rows int) (string, SelectionWindow) {
 		}
 		prefix := labelStyle.Render(marker + label)
 
-		detailWidth := width - markerWidth - rowLabelWidth - gap
+		detailWidth := body - markerWidth - rowLabelWidth - gap
 		if choice.Detail != "" && detailWidth > 1 {
 			detail := ansi.Truncate(choice.Detail, detailWidth, "…")
 			detailGap := gap
 			if s.alignDetailRight {
-				detailGap = max(gap, width-ansi.StringWidth(prefix)-ansi.StringWidth(detail))
+				detailGap = max(gap, body-ansi.StringWidth(prefix)-ansi.StringWidth(detail))
 			}
 			prefix += labelStyle.Render(strings.Repeat(" ", detailGap)) + detailStyle.Render(detail)
+		}
+		if kindWidth > 0 {
+			pad := max(0, body-ansi.StringWidth(prefix)) + gap
+			prefix += labelStyle.Render(strings.Repeat(" ", pad)) + detailStyle.Render(padRight(ansi.Truncate(choice.Kind, kindWidth, "…"), kindWidth))
 		}
 		if s.fillWidth {
 			prefix += labelStyle.Render(strings.Repeat(" ", max(0, width-ansi.StringWidth(prefix))))

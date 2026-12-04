@@ -231,54 +231,75 @@ func (c *Client) LookupTeam(ctx context.Context, handle string) (Team, error) {
 		"include":         {"team_links"},
 		"page[size]":      {"100"},
 	}
-	type teamLink struct {
-		TeamID   string `json:"team_id"`
-		Label    string `json:"label"`
-		URL      string `json:"url"`
-		Position int    `json:"position"`
-	}
 	var document struct {
-		Data []struct {
-			ID         string `json:"id"`
-			Attributes struct {
-				Name        string `json:"name"`
-				Handle      string `json:"handle"`
-				Summary     string `json:"summary"`
-				Description string `json:"description"`
-				UserCount   int    `json:"user_count"`
-			} `json:"attributes"`
-		} `json:"data"`
-		Included []struct {
-			Type       string   `json:"type"`
-			Attributes teamLink `json:"attributes"`
-		} `json:"included"`
+		Data     []teamResource     `json:"data"`
+		Included []teamLinkResource `json:"included"`
 	}
 	if err := c.getJSON(ctx, "/api/v2/team", query, &document); err != nil {
 		return Team{}, fmt.Errorf("look up team %q: %w", handle, err)
 	}
 	for _, team := range document.Data {
-		if team.Attributes.Handle != handle {
-			continue
+		if team.Attributes.Handle == handle {
+			return team.team(document.Included), nil
 		}
-		out := Team{
-			ID: team.ID, Name: team.Attributes.Name, Handle: team.Attributes.Handle,
-			Summary: team.Attributes.Summary, Description: team.Attributes.Description,
-			UserCount: team.Attributes.UserCount,
-		}
-		// Links come for every matched team.
-		var links []teamLink
-		for _, included := range document.Included {
-			if included.Type == "team_links" && included.Attributes.TeamID == team.ID {
-				links = append(links, included.Attributes)
-			}
-		}
-		slices.SortStableFunc(links, func(a, b teamLink) int { return cmp.Compare(a.Position, b.Position) })
-		for _, l := range links {
-			out.Links = append(out.Links, Link{Name: l.Label, URL: l.URL})
-		}
-		return out, nil
 	}
 	return Team{}, fmt.Errorf("look up team %q: %w", handle, ErrNotFound)
+}
+
+// LookupTeamByID fetches the team whose UUID is id, as search names teams.
+func (c *Client) LookupTeamByID(ctx context.Context, id string) (Team, error) {
+	var document struct {
+		Data     teamResource       `json:"data"`
+		Included []teamLinkResource `json:"included"`
+	}
+	query := url.Values{"include": {"team_links"}}
+	if err := c.getJSON(ctx, "/api/v2/team/"+url.PathEscape(id), query, &document); err != nil {
+		return Team{}, fmt.Errorf("look up team %s: %w", id, err)
+	}
+	return document.Data.team(document.Included), nil
+}
+
+// teamResource is a team as the teams API returns it.
+type teamResource struct {
+	ID         string `json:"id"`
+	Attributes struct {
+		Name        string `json:"name"`
+		Handle      string `json:"handle"`
+		Summary     string `json:"summary"`
+		Description string `json:"description"`
+		UserCount   int    `json:"user_count"`
+	} `json:"attributes"`
+}
+
+type teamLinkResource struct {
+	Type       string `json:"type"`
+	Attributes struct {
+		TeamID   string `json:"team_id"`
+		Label    string `json:"label"`
+		URL      string `json:"url"`
+		Position int    `json:"position"`
+	} `json:"attributes"`
+}
+
+// team is the team r with its links among included, which a response holds
+// for every team it returns.
+func (r teamResource) team(included []teamLinkResource) Team {
+	out := Team{
+		ID: r.ID, Name: r.Attributes.Name, Handle: r.Attributes.Handle,
+		Summary: r.Attributes.Summary, Description: r.Attributes.Description,
+		UserCount: r.Attributes.UserCount,
+	}
+	var links []teamLinkResource
+	for _, l := range included {
+		if l.Type == "team_links" && l.Attributes.TeamID == r.ID {
+			links = append(links, l)
+		}
+	}
+	slices.SortStableFunc(links, func(a, b teamLinkResource) int { return cmp.Compare(a.Attributes.Position, b.Attributes.Position) })
+	for _, l := range links {
+		out.Links = append(out.Links, Link{Name: l.Attributes.Label, URL: l.Attributes.URL})
+	}
+	return out
 }
 
 // Monitor is a Datadog monitor.

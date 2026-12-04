@@ -37,11 +37,6 @@ type entitySearchResultMsg struct {
 	err        error
 }
 
-type entitySearchCacheEntry struct {
-	response  assistant.SearchEntitiesResponse
-	expiresAt time.Time
-}
-
 // syncEntitySearch reconciles the editor's active @ span with remote work.
 // Every query change cancels the previous request and advances the generation;
 // stopping advances it too, so a matching generation means this query is still
@@ -64,7 +59,7 @@ func (m *Model) syncEntitySearch() tea.Cmd {
 	m.entitySearchActive = true
 	generation := m.entitySearchTask.gen
 
-	if cached, ok := m.cachedEntitySearch(query, time.Now()); ok {
+	if cached, ok := m.entitySearchCache.get(query, time.Now()); ok {
 		m.editor.SetEntityResults(query, editor.RemoteReady, entityCandidates(cached))
 		return nil
 	}
@@ -165,7 +160,7 @@ func (m *Model) applyEntitySearchResult(msg entitySearchResultMsg) {
 		m.editor.SetEntityResults(msg.query, editor.RemoteError, nil)
 		return
 	}
-	m.storeEntitySearch(msg.query, msg.response, time.Now())
+	m.entitySearchCache.put(msg.query, msg.response, time.Now())
 	m.editor.SetEntityResults(msg.query, editor.RemoteReady, entityCandidates(msg.response))
 }
 
@@ -180,11 +175,11 @@ func entityCandidates(response assistant.SearchEntitiesResponse) []editor.Candid
 		if displayLabel == "" {
 			displayLabel = "unknown entity"
 		}
-		typeName := components.EntityTypeName(escape.SingleLine(string(entity.EntityType)))
 		id := entity.CandidateID
 		if id == "" {
 			id = string(entity.EntityType) + ":" + entity.EntityID
 		}
+		text := components.EntityChoice(string(entity.EntityType), entity.EntityID, label, entity.DisplayDetail())
 		attachment := editor.Attachment{
 			Type:               string(entity.EntityType),
 			ID:                 entity.EntityID,
@@ -201,45 +196,14 @@ func entityCandidates(response assistant.SearchEntitiesResponse) []editor.Candid
 		items = append(items, editor.Candidate{
 			Kind:       editor.CandidateEntity,
 			ID:         id,
-			Label:      "◇ [" + typeName + "] " + displayLabel,
+			Label:      text.Label,
+			Detail:     text.Detail,
+			Type:       text.Kind,
 			Insert:     "@" + displayLabel,
 			Attachment: &attachment,
 		})
 	}
 	return items
-}
-
-func (m *Model) cachedEntitySearch(query string, now time.Time) (assistant.SearchEntitiesResponse, bool) {
-	entry, ok := m.entitySearchCache[query]
-	if !ok {
-		return assistant.SearchEntitiesResponse{}, false
-	}
-	if !now.Before(entry.expiresAt) {
-		delete(m.entitySearchCache, query)
-		m.removeEntitySearchCacheOrder(query)
-		return assistant.SearchEntitiesResponse{}, false
-	}
-	return entry.response, true
-}
-
-func (m *Model) storeEntitySearch(query string, response assistant.SearchEntitiesResponse, now time.Time) {
-	m.removeEntitySearchCacheOrder(query)
-	m.entitySearchCacheOrder = append(m.entitySearchCacheOrder, query)
-	m.entitySearchCache[query] = entitySearchCacheEntry{response: response, expiresAt: now.Add(entitySearchCacheTTL)}
-	for len(m.entitySearchCacheOrder) > entitySearchCacheMax {
-		oldest := m.entitySearchCacheOrder[0]
-		m.entitySearchCacheOrder = m.entitySearchCacheOrder[1:]
-		delete(m.entitySearchCache, oldest)
-	}
-}
-
-func (m *Model) removeEntitySearchCacheOrder(query string) {
-	for index, cachedQuery := range m.entitySearchCacheOrder {
-		if cachedQuery == query {
-			m.entitySearchCacheOrder = append(m.entitySearchCacheOrder[:index], m.entitySearchCacheOrder[index+1:]...)
-			return
-		}
-	}
 }
 
 var fallbackSearchID atomic.Uint64

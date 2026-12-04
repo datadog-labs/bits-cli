@@ -53,6 +53,7 @@ type entityLookupBackend interface {
 	LookupServiceHealth(ctx context.Context, name string) (assistant.ServiceHealth, error)
 	CountMonitors(ctx context.Context, tag string) ([]assistant.MonitorCount, error)
 	LookupTeam(ctx context.Context, handle string) (assistant.Team, error)
+	LookupTeamByID(ctx context.Context, id string) (assistant.Team, error)
 	LookupMonitor(ctx context.Context, id string) (assistant.Monitor, error)
 	LookupIncident(ctx context.Context, id string) (assistant.Incident, error)
 	IncidentMessages(ctx context.Context, id string) ([]assistant.IncidentMessage, error)
@@ -660,6 +661,16 @@ func (e *Engine) LookupTeam(ctx context.Context, handle string) (assistant.Team,
 		return assistant.Team{}, errEntityLookupUnavailable
 	}
 	return backend.LookupTeam(ctx, handle)
+}
+
+// LookupTeamByID fetches a team search named by its UUID, as LookupService
+// does.
+func (e *Engine) LookupTeamByID(ctx context.Context, id string) (assistant.Team, error) {
+	backend, ok := e.backend.(entityLookupBackend)
+	if !ok {
+		return assistant.Team{}, errEntityLookupUnavailable
+	}
+	return backend.LookupTeamByID(ctx, id)
 }
 
 // LookupMonitor fetches a monitor the assistant linked, as LookupService

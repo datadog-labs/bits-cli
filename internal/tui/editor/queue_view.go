@@ -192,7 +192,7 @@ func renderQueuedPrompt(p HistoryEntry, width, budget int, sty styles.Input, hig
 	sty.Block = lipgloss.NewStyle().Background(sty.Background)
 	chips := make([]components.Chip, len(p.Attachments))
 	for i, a := range p.Attachments {
-		chips[i] = components.EntityChip(a.Type, a.ID, a.Label, false)
+		chips[i] = attachmentChip(a, false)
 	}
 	message := components.InputMessage{
 		Text: p.Text, Chips: chips, Compact: true, Action: "× ",

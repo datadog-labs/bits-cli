@@ -100,7 +100,7 @@ func (r *blockRenderer) renderText(it agent.Block, width int, sty Styles) string
 func renderUser(text string, context []assistant.ContextEntity, width int, sty Styles) string {
 	chips := make([]components.Chip, len(context))
 	for i, entity := range context {
-		chips[i] = components.EntityChip(string(entity.Type), entity.ID, entity.Label, false)
+		chips[i] = components.Chip{Text: components.EntityChoice(string(entity.Type), entity.ID, entity.Label, "")}
 	}
 	return components.RenderInputMessage(components.InputMessage{Text: text, Chips: chips}, width, sty.Input).View
 }

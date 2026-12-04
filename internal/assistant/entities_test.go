@@ -98,7 +98,7 @@ func TestSearchEntitiesDecodesMixedAndUnknownEntities(t *testing.T) {
 		t.Fatalf("entities = %#v", response.Entities)
 	}
 	unknown := response.Entities[2]
-	if unknown.EntityType != "new_hotness" || unknown.Rank != 2 || unknown.DisplayLabel() != "Future object" || unknown.DisplayDetail() != "new hotness" {
+	if unknown.EntityType != "new_hotness" || unknown.Rank != 2 || unknown.DisplayLabel() != "Future object" || unknown.DisplayDetail() != "" {
 		t.Fatalf("unknown entity = %#v label=%q detail=%q", unknown, unknown.DisplayLabel(), unknown.DisplayDetail())
 	}
 	if _, ok := unknown.Fields["specialField"]; !ok {
@@ -117,13 +117,13 @@ func TestSearchEntityDisplayLabelsAndDetails(t *testing.T) {
 		wantLabel  string
 		wantDetail string
 	}{
-		{SearchEntity{EntityType: "incident", EntityID: "42", Title: "Checkout down", Severity: "SEV-1", State: "active"}, "IR-42: Checkout down", "incident · SEV-1 · active"},
-		{SearchEntity{EntityType: "monitor", EntityID: "7", Name: "Latency", CreatorName: "Ada"}, "Latency", "monitor · Ada"},
-		{SearchEntity{EntityType: "service", EntityID: "checkout", Name: "checkout", ProductAreas: []string{"APM", "Logs"}}, "checkout", "service · APM, Logs"},
-		{SearchEntity{EntityType: "spreadsheet", EntityID: "s1", Title: "SLOs", AuthorName: "Lin"}, "SLOs", "spreadsheet · Lin"},
-		{SearchEntity{EntityType: "integration", EntityID: "github", Name: "GitHub", IsInstalled: &installed}, "GitHub", "integration · installed"},
-		{SearchEntity{EntityType: "user", EntityID: "u1", Name: "Bot", Email: "bot@example.com", IsServiceAccount: &serviceAccount}, "Bot", "user · bot@example.com · service account"},
-		{SearchEntity{EntityType: "app", EntityID: "app-1"}, "app-1", "app"},
+		{SearchEntity{EntityType: "incident", EntityID: "42", Title: "Checkout down", Severity: "SEV-1", State: "active"}, "IR-42: Checkout down", "SEV-1 · active"},
+		{SearchEntity{EntityType: "monitor", EntityID: "7", Name: "Latency", CreatorName: "Ada"}, "Latency", "Ada"},
+		{SearchEntity{EntityType: "service", EntityID: "checkout", Name: "checkout", ProductAreas: []string{"APM", "Logs"}}, "checkout", "APM, Logs"},
+		{SearchEntity{EntityType: "spreadsheet", EntityID: "s1", Title: "SLOs", AuthorName: "Lin"}, "SLOs", "Lin"},
+		{SearchEntity{EntityType: "integration", EntityID: "github", Name: "GitHub", IsInstalled: &installed}, "GitHub", "installed"},
+		{SearchEntity{EntityType: "user", EntityID: "u1", Name: "Bot", Email: "bot@example.com", IsServiceAccount: &serviceAccount}, "Bot", "bot@example.com · service account"},
+		{SearchEntity{EntityType: "app", EntityID: "app-1"}, "app-1", ""},
 	}
 	for _, test := range tests {
 		if got := test.entity.DisplayLabel(); got != test.wantLabel {

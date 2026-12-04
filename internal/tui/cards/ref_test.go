@@ -88,3 +88,22 @@ func TestParseLink(t *testing.T) {
 		})
 	}
 }
+
+func TestSearchRef(t *testing.T) {
+	for _, tc := range []struct {
+		entityType, id string
+		want           Ref
+	}{
+		{"service", "checkout-api", Ref{Kind: Service, Key: "checkout-api"}},
+		{"incident", "42", Ref{Kind: Incident, Key: "42"}},
+		// Search names a team by its UUID: no handle.
+		{"team", "3564eeaa-b3d9", Ref{Kind: Team, ID: "3564eeaa-b3d9"}},
+		{"monitor", "latency", Ref{}},
+		{"dashboard", "abc-def", Ref{}},
+	} {
+		got, ok := SearchRef(tc.entityType, tc.id)
+		if got != tc.want || ok != (tc.want != Ref{}) {
+			t.Errorf("SearchRef(%q, %q) = %+v, %v; want %+v", tc.entityType, tc.id, got, ok, tc.want)
+		}
+	}
+}

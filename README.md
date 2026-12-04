@@ -41,9 +41,11 @@ You need a Datadog account with the Bits Chat Access permission.
 ## Use Datadog tools and conversations
 
 Datadog tools are built in. Browser sign-in needs no API keys or separate tool
-server. Type `@` to find services, monitors, incidents, and dashboards. Click
-an entity in an answer, such as `service:checkout-api` or a monitor link, for
-a card with what Datadog knows about it.
+server. Type `@` to find services, monitors, incidents, and dashboards; in a
+wide terminal, a highlighted service, team, monitor, or incident shows its
+card beside the list. Click an entity in an answer, such as
+`service:checkout-api` or a monitor link, for a card with what Datadog
+knows about it.
 
 - `/resume` selects a saved conversation.
 - `/fork` (or `/branch`) copies the saved conversation and continues in the copy.

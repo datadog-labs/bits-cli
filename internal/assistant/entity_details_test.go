@@ -113,6 +113,48 @@ func TestLookupTeam(t *testing.T) {
 	}
 }
 
+func TestLookupTeamByID(t *testing.T) {
+	for _, tc := range []struct {
+		name, body string
+		status     int
+		want       Team
+		err        error
+	}{
+		{
+			name: "found", status: http.StatusOK, body: `{
+			"data": {"id": "t2", "attributes": {"name": "Payments", "handle": "payments", "user_count": 12}},
+			"included": [
+				{"type": "team_links", "attributes": {"team_id": "t2", "label": "Slack", "url": "https://slack", "position": 1}},
+				{"type": "team_links", "attributes": {"team_id": "t2", "label": "Runbook", "url": "https://runbook", "position": 0}}
+			]}`,
+			want: Team{
+				ID: "t2", Name: "Payments", Handle: "payments", UserCount: 12,
+				Links: []Link{{Name: "Runbook", URL: "https://runbook"}, {Name: "Slack", URL: "https://slack"}},
+			},
+		},
+		{name: "unknown", status: http.StatusNotFound, body: `{"errors": ["Not Found: team not found"]}`, err: ErrNotFound},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := testClient(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet || r.URL.Path != "/api/v2/team/t2" || r.URL.RawQuery != "include=team_links" {
+					t.Errorf("request = %s %s", r.Method, r.URL)
+				}
+				w.WriteHeader(tc.status)
+				if _, err := w.Write([]byte(tc.body)); err != nil {
+					t.Error(err)
+				}
+			})
+			got, err := c.LookupTeamByID(context.Background(), "t2")
+			if !errors.Is(err, tc.err) {
+				t.Fatalf("err = %v, want %v", err, tc.err)
+			}
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("team = %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestLookupServiceHealth(t *testing.T) {
 	for _, tc := range []struct {
 		name, body string

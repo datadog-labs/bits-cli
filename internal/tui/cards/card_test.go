@@ -16,7 +16,9 @@ func TestFailed(t *testing.T) {
 		want Status
 	}{
 		{Ref{Kind: Service, Key: "x"}, notFound, Status{"not in the Software Catalog", Muted}},
-		{Ref{Kind: Team, Key: "x"}, notFound, Status{"no Datadog team has this handle", Muted}},
+		{Ref{Kind: Team, Key: "x"}, notFound, Status{"not a Datadog team", Muted}},
+		// Search names a team by its UUID: the text fits that lookup too.
+		{Ref{Kind: Team, ID: "u1"}, notFound, Status{"not a Datadog team", Muted}},
 		{Ref{Kind: Monitor, Key: "1"}, notFound, Status{"no monitor has this id", Muted}},
 		{Ref{Kind: Incident, Key: "1"}, notFound, Status{"no incident has this id", Muted}},
 		{Ref{Kind: Host, Key: "x"}, notFound, Status{"could not look up", Warn}},

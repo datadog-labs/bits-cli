@@ -95,7 +95,7 @@ func TestEntityCard(t *testing.T) {
 		}, shows: []string{"service:billing  not in the Software Catalog"}, hides: []string{"Checkout API"}, focus: focusPrompt},
 		{name: "an unknown team says so", then: func(t *testing.T, m *Model) {
 			m.Update(msgOf[entityCardMsg](t, clickTag(t, m, "team:nobody")))
-		}, shows: []string{"team:nobody  no Datadog team has this handle"}, hides: []string{"Add to message", "Open in browser"}, focus: focusPrompt},
+		}, shows: []string{"team:nobody  not a Datadog team"}, hides: []string{"Add to message", "Open in browser"}, focus: focusPrompt},
 		{name: "enter on a card with nothing to press keeps the draft", then: func(t *testing.T, m *Model) {
 			m.editor.SetValue("half a thought")
 			clickTag(t, m, "team:nobody") // still looking up: no buttons
@@ -113,7 +113,7 @@ func TestEntityCard(t *testing.T) {
 			if got := m.editor.Value(); got != "half a thought" {
 				t.Errorf("draft = %q", got)
 			}
-		}, shows: []string{"team:nobody  no Datadog team has this handle"}, focus: focusPrompt},
+		}, shows: []string{"team:nobody  not a Datadog team"}, focus: focusPrompt},
 		{name: "a stale lookup is dropped", then: func(t *testing.T, m *Model) {
 			stale := msgOf[entityCardMsg](t, clickTag(t, m, "service:billing"))
 			clickTag(t, m, "team:nobody")
@@ -198,7 +198,7 @@ func TestEntityCardActions(t *testing.T) {
 		m.Update(tea.KeyPressMsg{Code: k})
 		m.View()
 	}
-	want := []editor.Attachment{{Type: "service", ID: "checkout-api", Label: "Checkout API"}}
+	want := []editor.Attachment{{Type: "service", ID: "checkout-api", Label: "checkout-api"}}
 	if got := m.editor.Attachments(); !reflect.DeepEqual(got, want) || m.entityCard.open() || m.editor.Value() != "" {
 		t.Errorf("attachments = %+v, card open %v, draft %q; want %+v in an empty composer", got, m.entityCard.open(), m.editor.Value(), want)
 	}
@@ -310,7 +310,7 @@ func TestEntityCardPrompts(t *testing.T) {
 		{
 			name:   "service",
 			prompt: "› What changed in checkout-api",
-			want:   assistant.ContextEntity{Type: "service", ID: "checkout-api", Label: "Checkout API"},
+			want:   assistant.ContextEntity{Type: "service", ID: "checkout-api", Label: "checkout-api"},
 		},
 		{
 			name:   "team by its id",

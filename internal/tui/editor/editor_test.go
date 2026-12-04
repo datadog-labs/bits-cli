@@ -586,14 +586,14 @@ func TestAutocompleteDetailsUseAlignedColumns(t *testing.T) {
 	e.ta.SetCursorColumn(1)
 	setTestFileResults(e, "", "README.md")
 	e.SetEntityResults("", RemoteReady, []Candidate{{
-		Kind: CandidateEntity, ID: "c1", Label: "◇ [Service] checkout-api",
+		Kind: CandidateEntity, ID: "c1", Label: "checkout-api", Type: "service",
 		Insert: `@"service:checkout-api"`,
 	}})
 	mentions := ansi.Strip(e.MenuView())
 	if !strings.Contains(mentions, "+ README.md") || strings.Contains(mentions, "local") {
 		t.Fatalf("file menu row contains unexpected presentation: %q", mentions)
 	}
-	if !strings.Contains(mentions, "◇ [Service] checkout-api") || strings.Contains(mentions, "APM") {
+	if !strings.Contains(mentions, "checkout-api") || strings.Contains(mentions, "APM") {
 		t.Fatalf("Datadog menu row contains unexpected metadata: %q", mentions)
 	}
 	for lineNo, line := range strings.Split(e.MenuView(), "\n") {
@@ -687,7 +687,7 @@ func TestMixedCandidatesAttachCanonicalEntityAndCanRemoveIt(t *testing.T) {
 	setTestFileResults(e, "engine", "internal/agent/engine.go")
 	attachment := Attachment{Type: "service", ID: "checkout-api", Label: "checkout-api", CandidateID: "candidate-1", SearchFlowID: "flow-1"}
 	e.SetEntityResults("engine", RemoteReady, []Candidate{{
-		Kind: CandidateEntity, ID: "candidate-1", Label: "◇ [Service] checkout-api",
+		Kind: CandidateEntity, ID: "candidate-1", Label: "checkout-api", Type: "service",
 		Insert: `@"service:checkout-api"`, Attachment: &attachment,
 	}})
 	if len(e.menu.items) != 2 || e.menu.items[0].Kind != CandidateFile || e.menu.items[1].Kind != CandidateEntity {
@@ -705,7 +705,7 @@ func TestMixedCandidatesAttachCanonicalEntityAndCanRemoveIt(t *testing.T) {
 	if !strings.Contains(e.Value(), `@"service:checkout-api"`) {
 		t.Fatalf("visible prompt = %q", e.Value())
 	}
-	if !strings.Contains(ansi.Strip(e.View()), "Service: checkout-api ×") {
+	if !strings.Contains(ansi.Strip(e.View()), "checkout-api service ×") {
 		t.Fatalf("editor did not show the attachment chip: %q", ansi.Strip(e.View()))
 	}
 	e.Update(tea.KeyPressMsg{Code: 'x', Mod: tea.ModCtrl})
@@ -724,7 +724,7 @@ func TestMenuAndAttachmentsAreUnicodeSafeAtNarrowWidths(t *testing.T) {
 	e.ta.SetCursorColumn(len([]rune("@déplo")))
 	attachment := Attachment{Type: "workflow", ID: "w1", Label: "Déploiement 東京"}
 	e.SetEntityResults("déplo", RemoteReady, []Candidate{{
-		Kind: CandidateEntity, ID: "c1", Label: "◇ [Workflow] Déploiement 東京 très long",
+		Kind: CandidateEntity, ID: "c1", Label: "Déploiement 東京 très long", Detail: "workflow",
 		Insert: `@"workflow:Déploiement 東京"`, Attachment: &attachment,
 	}})
 	for _, line := range strings.Split(e.MenuView(), "\n") {
@@ -760,7 +760,7 @@ func TestAtSignInsideSelectedEntityDoesNotRestartCompletion(t *testing.T) {
 	e.ta.SetCursorColumn(len([]rune("@api")))
 	attachment := Attachment{Type: "dashboard", ID: "dashboard-1", Label: "API @ prod"}
 	e.SetEntityResults("api", RemoteReady, []Candidate{{
-		Kind: CandidateEntity, ID: "candidate-1", Label: "◇ [Dashboard] API @ prod",
+		Kind: CandidateEntity, ID: "candidate-1", Label: "API @ prod", Detail: "dashboard",
 		Insert: `@dashboard:"API @ prod"`, Attachment: &attachment,
 	}})
 	e.accept()
@@ -1292,5 +1292,69 @@ func TestBareSkillsLibraryWordShowsOneCommandRow(t *testing.T) {
 	e.Update(tea.KeyPressMsg{Code: tea.KeyTab})
 	if e.Value() != "/skills-library " || !e.CommandPickerActive() || len(e.menu.items) != 12 {
 		t.Fatalf("value %q, picker %v, rows %d", e.Value(), e.CommandPickerActive(), len(e.menu.items))
+	}
+}
+
+// A menu side draws inside the menu's frame, beside its rows, only where the
+// list keeps its room and the items ask for it, with a rule only while it
+// draws something; it never changes the frame's width.
+func TestMenuSide(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		width  int
+		attach bool
+		empty  bool   // the side draws nothing, as for an item without a card
+		drawn  string // on the first row; "" for no side
+	}{
+		{name: "beside an entity", width: 100, attach: true, drawn: "│ card 30x6"},
+		{name: "an empty side is just room", width: 100, attach: true, empty: true},
+		{name: "not beside a file", width: 100},
+		{name: "not where the list would lose its room", width: 70, attach: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := New()
+			e.Focus()
+			e.SetWidth(tc.width)
+			e.SetMenuSide(MenuSide{
+				Width: 30,
+				Shows: func(items []Candidate) bool { return items[0].Attachment != nil },
+				Draw: func(width, height int) string {
+					if tc.empty {
+						return ""
+					}
+					return "card " + strconv.Itoa(width) + "x" + strconv.Itoa(height)
+				},
+			})
+			e.Update(tea.PasteMsg{Content: "@x"})
+			c := Candidate{Kind: CandidateEntity, ID: "c1", Label: "checkout-api", Insert: "@checkout-api"}
+			if tc.attach {
+				c.Attachment = &Attachment{Type: "service", ID: "checkout-api"}
+			}
+			e.SetEntityResults("x", RemoteReady, []Candidate{c})
+			plain := e.MenuView()
+			e.SetMenuSide(MenuSide{})
+			if got, want := lipgloss.Width(plain), lipgloss.Width(e.MenuView()); got != want {
+				t.Errorf("width = %d, want the plain menu's %d", got, want)
+			}
+			// The side's room is its minimum rows, whether it draws or not, so
+			// the height does not follow the highlight; without it, the plain
+			// menu's.
+			want := lipgloss.Height(e.MenuView())
+			if tc.attach && tc.width >= 100 {
+				want = menuSideMinRows + 2
+			}
+			if got := lipgloss.Height(plain); got != want {
+				t.Errorf("height = %d, want %d", got, want)
+			}
+			row := strings.Split(ansi.Strip(plain), "\n")[1]
+			switch {
+			case !strings.Contains(row, "checkout-api"):
+				t.Errorf("first row = %q, want the item", row)
+			case tc.drawn == "" && (strings.Contains(row, "card") || strings.Count(row, "│") > 2):
+				t.Errorf("first row = %q, want no side", row)
+			case tc.drawn != "" && !strings.Contains(row, tc.drawn):
+				t.Errorf("first row = %q, want the side %q", row, tc.drawn)
+			}
+		})
 	}
 }

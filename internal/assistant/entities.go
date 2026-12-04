@@ -142,16 +142,22 @@ func (e *SearchEntity) UnmarshalJSON(data []byte) error {
 // DisplayLabel derives human-readable text without assuming every entity has
 // a name. The canonical entity ID is the final fallback.
 func (e SearchEntity) DisplayLabel() string {
-	label := firstNonBlank(e.Name, e.Title, e.Text, e.EntityID)
+	label := e.DisplayName()
 	if e.EntityType == EntityIncident && e.Title != "" && e.EntityID != "" {
 		return "IR-" + e.EntityID + ": " + e.Title
 	}
 	return label
 }
 
-// DisplayDetail includes the open entity type and useful disambiguating data.
+// DisplayName is the entity's name alone, for where its tag names it
+// beside: DisplayLabel without an incident's IR- id.
+func (e SearchEntity) DisplayName() string { return firstNonBlank(e.Name, e.Title, e.Text, e.EntityID) }
+
+// DisplayDetail is useful disambiguating data, such as a dashboard's author
+// or an incident's severity and state; "" for none. The type is not in it:
+// a list shows it apart.
 func (e SearchEntity) DisplayDetail() string {
-	parts := []string{humanizeEntityType(string(e.EntityType))}
+	var parts []string
 	switch string(e.EntityType) {
 	case "dashboard", "notebook", "spreadsheet":
 		parts = appendNonBlank(parts, e.AuthorName, e.AuthorHandle)
@@ -179,9 +185,6 @@ func (e SearchEntity) DisplayDetail() string {
 	case "page":
 		parts = appendNonBlank(parts, e.Category)
 	}
-	if len(parts) == 1 {
-		parts = appendNonBlank(parts, e.URL)
-	}
 	return strings.Join(parts, " · ")
 }
 
@@ -201,13 +204,6 @@ func appendNonBlank(parts []string, values ...string) []string {
 		}
 	}
 	return parts
-}
-
-func humanizeEntityType(value string) string {
-	if value == "" {
-		return "Datadog entity"
-	}
-	return strings.ReplaceAll(value, "_", " ")
 }
 
 // SearchEntities queries the same entity suggestions route as the web

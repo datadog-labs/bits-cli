@@ -209,6 +209,8 @@ func TestTitle(t *testing.T) {
 		{team, 12, "Payments"},
 		{team, 6, "Payme…"},
 		{Pending(Ref{Kind: Team, Key: "payments"}), 60, "team:payments  looking up…"},
+		// Search names a team by its UUID: until looked up, it reads by kind.
+		{Pending(Ref{Kind: Team, ID: "u1"}), 60, "team  looking up…"},
 	} {
 		if got := ansi.Strip(Title(tc.card, tc.width, sty)); got != tc.want || ansi.StringWidth(got) > tc.width {
 			t.Errorf("Title(%q, %d) = %q, want %q", tc.card.Name, tc.width, got, tc.want)

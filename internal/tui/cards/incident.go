@@ -10,8 +10,8 @@ import (
 	"github.com/datadog-labs/bits-cli/internal/assistant"
 )
 
-func lookupIncident(ctx context.Context, engine *agent.Engine, id string) (Card, error) {
-	in, err := engine.LookupIncident(ctx, id)
+func lookupIncident(ctx context.Context, engine *agent.Engine, r Ref) (Card, error) {
+	in, err := engine.LookupIncident(ctx, r.Key)
 	if err != nil {
 		return Card{}, err
 	}

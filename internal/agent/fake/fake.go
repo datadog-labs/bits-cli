@@ -221,6 +221,14 @@ func (*Fake) LookupTeam(ctx context.Context, handle string) (assistant.Team, err
 	}, nil
 }
 
+// LookupTeamByID knows the team search suggests, by its id.
+func (f *Fake) LookupTeamByID(ctx context.Context, id string) (assistant.Team, error) {
+	if id != "team-1" {
+		return assistant.Team{}, fmt.Errorf("look up team %s: %w", id, assistant.ErrNotFound)
+	}
+	return f.LookupTeam(ctx, "checkout")
+}
+
 // LookupMonitor knows the demo service's alerting monitor, the one search
 // suggests.
 func (*Fake) LookupMonitor(ctx context.Context, id string) (assistant.Monitor, error) {
@@ -310,7 +318,7 @@ func (*Fake) SearchEntities(ctx context.Context, in assistant.SearchEntitiesInpu
 		if !slices.Contains(groups, string(entity.EntityType)) {
 			continue
 		}
-		haystack := strings.ToLower(entity.DisplayLabel() + " " + entity.DisplayDetail())
+		haystack := strings.ToLower(entity.DisplayLabel() + " " + string(entity.EntityType) + " " + entity.DisplayDetail())
 		if query != "" && !strings.Contains(haystack, query) {
 			continue
 		}

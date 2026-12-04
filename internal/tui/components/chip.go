@@ -3,7 +3,6 @@ package components
 import (
 	"strconv"
 	"strings"
-	"unicode"
 
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
@@ -16,25 +15,39 @@ import (
 const chipMaxLabelWidth = 32
 
 // Chip is the display identity of one prompt attachment, shared by the
-// composer (removable) and the transcript (read-only). Type and Label are
-// untrusted: they come from the backend or from file names.
+// composer (removable) and the transcript (read-only). Its text is untrusted:
+// it comes from the backend or from file names.
 type Chip struct {
-	Type      string
-	Label     string
+	Text      Choice
 	Removable bool
 }
 
-// EntityChip shows an entity's label, or its ID when it has none. An image's
-// ID is its data URL, so an unlabeled image shows its type alone.
-func EntityChip(entityType, id, label string, removable bool) Chip {
+// EntityChoice is how an entity reads wherever it is listed: its name, then
+// detail that tells it from others, then its type, such as
+// "API overview · Ada · dashboard". An entity without a name reads by id; an
+// image's id is its data URL, so an unnamed image reads by its type alone.
+// All of it is escaped: it comes from the backend.
+func EntityChoice(entityType, id, label, detail string) Choice {
 	if label == "" && entityType != "image_url" {
 		label = id
 	}
-	return Chip{
-		Type:      entityType,
-		Label:     label,
-		Removable: removable,
+	return Choice{
+		Label:  escape.SingleLine(label),
+		Detail: escape.SingleLine(detail),
+		Kind:   entityTypeWord(escape.SingleLine(entityType)),
 	}
+}
+
+// entityTypeWord names an entity type such as "error_tracking_issue" in
+// lowercase words, as answers name kinds: "error tracking issue".
+func entityTypeWord(entityType string) string {
+	if entityType == "image_url" {
+		return "image"
+	}
+	if word := strings.Join(strings.Fields(strings.ReplaceAll(entityType, "_", " ")), " "); word != "" {
+		return word
+	}
+	return "entity"
 }
 
 // PlacedChip is a rendered chip and its cells in a block of chip rows. It is
@@ -183,29 +196,10 @@ func ChipAt(placed []PlacedChip, x, row int) (int, bool) {
 	return 0, false
 }
 
-// EntityTypeName turns an entity type such as "custom_widget" into the name
-// shown to users ("Custom Widget").
-func EntityTypeName(entityType string) string {
-	if entityType == "image_url" {
-		return "Image"
-	}
-	words := strings.Fields(strings.ReplaceAll(entityType, "_", " "))
-	for i, word := range words {
-		runes := []rune(word)
-		if len(runes) > 0 {
-			words[i] = string(unicode.ToUpper(runes[0])) + string(runes[1:])
-		}
-	}
-	if len(words) == 0 {
-		return "Entity"
-	}
-	return strings.Join(words, " ")
-}
-
-// renderChip draws "Type: label ×", never wider than maxWidth.
+// renderChip draws the chip's name, its muted type, and "×", never wider
+// than maxWidth. The name is cut first: the type says what the item is.
 func renderChip(sty styles.Chip, chip Chip, maxWidth int, active bool) string {
-	typeName := EntityTypeName(escape.SingleLine(chip.Type))
-	label := escape.SingleLine(chip.Label)
+	text := chip.Text
 	labelStyle, removeStyle := sty.Label, sty.Remove
 	if active {
 		labelStyle, removeStyle = sty.Active, sty.Active
@@ -214,20 +208,15 @@ func renderChip(sty styles.Chip, chip Chip, maxWidth int, active bool) string {
 	if chip.Removable {
 		remove = " ×"
 	}
-
-	var b strings.Builder
-	if label == "" {
-		b.WriteString(sty.Type.Render(typeName))
-	} else {
-		b.WriteString(sty.Type.Render(typeName + ": "))
-		used := sty.Frame.GetHorizontalFrameSize() + ansi.StringWidth(typeName) + 2 + ansi.StringWidth(remove)
-		budget := max(1, min(chipMaxLabelWidth, maxWidth-used))
-		b.WriteString(labelStyle.Render(ansi.Truncate(label, budget, "…")))
+	kind := text.Kind
+	if kind != "" && text.Label != "" {
+		kind = " " + kind
 	}
-	if remove != "" {
-		b.WriteString(removeStyle.Render(remove))
-	}
-	return fitChip(sty.Frame.Render(b.String()), maxWidth)
+	used := sty.Frame.GetHorizontalFrameSize() + ansi.StringWidth(kind+remove)
+	budget := max(1, min(chipMaxLabelWidth, maxWidth-used))
+	label := ansi.Truncate(text.Label, budget, "…")
+	view := labelStyle.Render(label) + sty.Type.Render(kind) + removeStyle.Render(remove)
+	return fitChip(sty.Frame.Render(view), maxWidth)
 }
 
 func chipToken(sty styles.Chip, text string, maxWidth int, active bool) string {
