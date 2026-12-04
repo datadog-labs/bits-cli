@@ -153,10 +153,84 @@ func TestInFlightBlocksReuseCacheWithinFrame(t *testing.T) {
 		t.Fatal("running block was re-rendered without an animation frame change")
 	}
 
+	header := first[0]
 	list.SetFrame(5)
-	third := list.renderItem(0)
-	if &first[0] == &third[0] {
-		t.Fatal("running block reused cached lines after the animation frame changed")
+	if got := list.renderItem(0)[0]; got == header {
+		t.Fatal("running block kept the previous frame's spinner")
+	}
+}
+
+// A cached row moved to a later frame reads as one rendered at that frame. A
+// call or group moves its spinner alone; reasoning, whose label animates, and
+// a row without a spinner in front render again.
+func TestRespunFramesMatchAFreshRender(t *testing.T) {
+	server := toolBlockOf(agent.ToolRunning)
+	server.ID = agent.BlockID{Scope: agent.ScopeTool, Key: "server"}
+	for _, test := range []struct {
+		name   string
+		blocks []agent.Block
+		expand bool
+		// respun: the frame only moved the spinner of every animated item.
+		respun bool
+	}{
+		{name: "call", blocks: []agent.Block{inspectBlock("a", "search_logs", `{}`, agent.ToolRunning, "")}, respun: true},
+		{name: "expanded command", blocks: []agent.Block{inspectBlock("a", spec.ExecCommand, `{"cmd":"make\nmake test"}`, agent.ToolRunning, "")}, expand: true, respun: true},
+		{name: "expanded edit", blocks: []agent.Block{inspectBlock("a", spec.WriteFile, `{"path":"a.go","content":"package a\n"}`, agent.ToolRunning, "")}, expand: true, respun: true},
+		{name: "expanded script", blocks: []agent.Block{{
+			ID: agent.BlockID{Scope: agent.ScopeTool, Key: "code"}, Kind: assistant.KindToolResult,
+			Tool: &agent.ToolBlock{Name: "execute_code", Input: `{"code":"return 1"}`, HasFinalInput: true, Status: agent.ToolRunning},
+		}}, expand: true, respun: true},
+		{name: "expanded server call", blocks: []agent.Block{server}, expand: true, respun: true},
+		{name: "wait", blocks: []agent.Block{inspectBlock("a", spec.WaitCommand, `{"command_id":"cmd_9"}`, agent.ToolRunning, "")}, respun: true},
+		{name: "group", blocks: []agent.Block{
+			inspectBlock("a", spec.ReadFile, `{"path":"a.go"}`, agent.ToolSuccess, "a"),
+			inspectBlock("b", spec.ReadFile, `{"path":"b.go"}`, agent.ToolRunning, ""),
+		}, respun: true},
+		{name: "reasoning", blocks: []agent.Block{{
+			ID: agent.BlockID{Scope: agent.ScopeMessage, Key: "thinking"}, Kind: assistant.KindReasoning, Thinking: &assistant.ThinkingPayload{},
+		}}},
+		{name: "awaiting an answer", blocks: []agent.Block{{
+			ID: agent.BlockID{Scope: agent.ScopeTool, Key: "ask"}, Kind: assistant.KindToolResult,
+			Tool: &agent.ToolBlock{Name: spec.AskUserQuestion, Input: `{}`, HasFinalInput: true, Status: agent.ToolRunning, IsClientSide: true},
+		}}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			newList := func(frame int) *List {
+				list := NewList()
+				list.SetRunning(true)
+				list.SetStyles(DefaultStyles(true))
+				list.SetWidth(80)
+				list.SetHeight(30)
+				list.SetFrame(frame)
+				list.SetItems(test.blocks)
+				if test.expand {
+					list.ToggleAllDisclosure()
+				}
+				return list
+			}
+			list := newList(0)
+			list.Render()
+			entries := make(map[agent.BlockID]*listLineEntry)
+			for _, it := range list.view {
+				if list.itemAnimated(it) {
+					entries[it.id] = list.cache[it.id]
+				}
+			}
+			if len(entries) == 0 {
+				t.Fatal("nothing animates")
+			}
+			// The spinner and the reasoning label both change by frame 8.
+			list.SetFrame(8)
+			got := list.Render()
+			for id, entry := range entries {
+				if respun := list.cache[id] == entry; respun != test.respun {
+					t.Errorf("%v respun = %v, want %v", id, respun, test.respun)
+				}
+			}
+			if want := newList(8).Render(); got != want {
+				t.Fatalf("frame 8:\n%s\nwant:\n%s", got, want)
+			}
+		})
 	}
 }
 

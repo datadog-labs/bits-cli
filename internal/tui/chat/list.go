@@ -146,16 +146,17 @@ const headerSentinel = -1
 // concern rather than a new BlockScope in the agent package.
 var headerBlockID = agent.BlockID{Scope: agent.ScopeLocal, Key: "\x00header"}
 
-// listLineEntry memoizes one block's rendered lines (height is len(lines)),
-// including the accordion gutter and disclosure mode. An animated entry is valid only
-// for the frame that produced it; a settled entry remains valid as the global
-// animation frame advances.
 type linkSpan struct {
 	start, end int
 	url        string
 	ref        cards.Ref
 }
 
+// listLineEntry memoizes one block's rendered lines (height is len(lines)),
+// including the accordion gutter and disclosure mode. An animated entry holds
+// the frame its lines show: a call's or group's moves to a later frame by its
+// spinner alone, any other renders again. A settled entry remains valid
+// as the global animation frame advances.
 type listLineEntry struct {
 	rev        uint64
 	width      int
@@ -642,12 +643,15 @@ func (l *List) parseRowLinks(text string) []linkSpan {
 	return spans
 }
 
+// renderItem returns the item's cached lines, valid until the frame changes:
+// a later frame can rewrite them in place.
 func (l *List) renderItem(idx int) []string { return l.entry(idx).lines }
 
 // entry returns the block's rendered lines, cached by revision, width and
 // disclosure state. Animated entries additionally key on frame, so unrelated
-// model updates at the same frame do not render them again; settled entries
-// remain cached as the global animation frame advances.
+// model updates at the same frame do not render them again; a call or group
+// moves to a new frame by its spinner alone. Settled entries remain cached as
+// the global animation frame advances.
 func (l *List) entry(idx int) *listLineEntry {
 	it := l.view[idx]
 	gutter := l.gutter(it)
@@ -659,9 +663,13 @@ func (l *List) entry(idx int) *listLineEntry {
 		d = fullView
 	}
 	if e, ok := l.cache[it.id]; ok &&
-		e.rev == it.rev && e.width == width && e.indent == indent && e.animated == animated && e.disclosure == d && e.live == it.live &&
-		(!animated || e.frame == l.frame) {
-		return e
+		e.rev == it.rev && e.width == width && e.indent == indent && e.animated == animated && e.disclosure == d && e.live == it.live {
+		if !animated || e.frame == l.frame {
+			return e
+		}
+		if l.respin(it, e) {
+			return e
+		}
 	}
 	content := l.renderPresentationItem(it, renderContext{width: width, sty: l.sty, frame: l.frame, disclosure: d, live: it.live})
 	e := &listLineEntry{
@@ -684,6 +692,27 @@ func (l *List) entry(idx int) *listLineEntry {
 	}
 	l.cache[it.id] = e
 	return e
+}
+
+// respin moves a cached call's or group's spinner to the current frame, the
+// only part of their rendering the frame changes, so a running call's diff,
+// script or output is not laid out again each frame. It reports false for a
+// row that does not lead with a spinner, such as one awaiting an answer.
+// Reasoning animates its label too, so it always renders again.
+func (l *List) respin(it presentationItem, e *listLineEntry) bool {
+	if it.kind != itemTool && it.kind != itemToolGroup {
+		return false
+	}
+	pad := strings.Repeat(" ", e.indent)
+	spinner := func(frame int) string {
+		return pad + headerGlyph(agent.ToolRunning, renderContext{sty: l.sty, frame: frame})
+	}
+	rest, ok := strings.CutPrefix(e.lines[0], spinner(e.frame))
+	if !ok {
+		return false
+	}
+	e.lines[0], e.frame = spinner(l.frame)+rest, l.frame
+	return true
 }
 
 // addGutter splices the accordion control into a tool's header and indents
@@ -810,7 +839,8 @@ func (l *List) SetRunning(running bool) {
 }
 
 // SetFrame sets the animation step used by in-flight indicators. Cache entries
-// invalidate lazily: animated entries compare frames, settled entries do not.
+// invalidate lazily: animated entries compare frames, and a call or group
+// moves its spinner; settled entries do not.
 func (l *List) SetFrame(frame int) { l.frame = frame }
 
 func (l *List) itemHeight(idx int) int { return len(l.renderItem(idx)) }

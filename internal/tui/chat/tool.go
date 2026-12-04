@@ -1376,8 +1376,7 @@ func statusGlyph(state agent.ToolStatus, sty Styles, frame int) (string, lipglos
 // grouped inspection activity. Keeping the state-to-glyph mapping here makes
 // every progressing row use the same spinner and static fallbacks.
 func renderActivityHeader(state agent.ToolStatus, label, suffix string, c renderContext) string {
-	glyph, glyphStyle := statusGlyph(state, c.sty, c.frame)
-	header := glyphStyle.UnsetBackground().Render(glyph+" ") + c.sty.ToolName.Render(label)
+	header := headerGlyph(state, c) + c.sty.ToolName.Render(label)
 	if suffix != "" {
 		header += c.sty.ToolDetail.Render(suffix)
 	}
