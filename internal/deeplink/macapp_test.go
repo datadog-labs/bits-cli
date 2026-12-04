@@ -23,15 +23,17 @@ func inLinkChars(link string) bool {
 func TestHandlerScript(t *testing.T) {
 	const exe = `/Users/me/My "Tools"/it's/bits`
 	cases := []struct {
+		exe      string
 		terminal string
 		golden   string
 	}{
-		{appleTerminal, "handler-terminal.applescript"},
-		{"", "handler-terminal.applescript"},
-		{iTerm2, "handler-iterm.applescript"},
+		{exe, appleTerminal, "handler-terminal.applescript"},
+		{exe, "", "handler-terminal.applescript"},
+		// iTerm2 cannot run a bits path containing '.
+		{`/Users/me/My "Tools"/bits`, iTerm2, "handler-iterm.applescript"},
 	}
 	for _, tc := range cases {
-		got, err := handlerScript(exe, tc.terminal)
+		got, err := handlerScript(tc.exe, tc.terminal, "/bin/zsh")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -52,8 +54,9 @@ func TestHandlerScript(t *testing.T) {
 	for _, bad := range []struct{ exe, terminal string }{
 		{`/Users/me/a\b/bits`, appleTerminal},
 		{exe, "com.example.terminal"},
+		{exe, iTerm2},
 	} {
-		if got, err := handlerScript(bad.exe, bad.terminal); err == nil {
+		if got, err := handlerScript(bad.exe, bad.terminal, "/bin/zsh"); err == nil {
 			t.Errorf("handlerScript(%q, %q) = %q, want an error", bad.exe, bad.terminal, got)
 		}
 	}
@@ -182,62 +185,153 @@ func splitITermCommand(command string) []string {
 	return words
 }
 
-// The applet builds theCommand as the iTerm2 command and the link's quoted
-// form. Whatever the bits path holds, iTerm2 must run sh with exactly the
-// script, bits and the link, and sh must run bits with deep-link -- and the
-// link.
+// quotedForm is AppleScript's quoted form of s.
+func quotedForm(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+// The applet builds theCommand from the iTerm2 command's parts and quoted
+// forms. Whatever the bits path holds, iTerm2 must run the login shell with
+// exactly -l -i -c and the inner command, and each shell must run bits with
+// deep-link -- and the link.
 func TestITermCommand(t *testing.T) {
 	link := Build(Link{Conversation: id}) + "&q=a+b%27%24%28id%29"
-	// Windows only checks the split, on a macOS-style path: its temporary
-	// directory holds backslashes, which shellQuote rejects.
-	root := "/Users/me"
-	if runtime.GOOS != "windows" {
-		root = t.TempDir()
-	}
-	for _, dir := range []string{"plain", "My Tools", "it's", `"q"`, "$(touch x)", "`id`", "a;b", "é", "~", "$HOME", "a$", "¬ «x»"} {
-		exe := root + "/" + dir + "/bits"
-		prefix, err := itermCommand(exe)
+	dirs := []string{"plain", "My Tools", `"q"`, "$(touch x)", "`id`", "a;b", "é", "~", "$HOME", "a$", "¬ «x»"}
+	for _, dir := range dirs {
+		exe := "/Users/me/" + dir + "/bits"
+		outer, inner, suffix, err := itermParts(exe, "/bin/zsh")
 		if err != nil {
-			t.Fatalf("itermCommand(%q): %v", exe, err)
+			t.Fatalf("itermParts(%q): %v", exe, err)
 		}
-		// AppleScript's quoted form of an allowed link: no quote to escape.
-		command := prefix + "'" + link + "'"
+		command := outer + quotedForm(inner+quotedForm(link)+suffix)
 		if strings.Contains(command, "$$") {
 			t.Fatalf("command %q holds an iTerm2 placeholder", command)
 		}
 		argv := splitITermCommand(command)
-		if want := []string{"/bin/sh", "-c", itermScript, "sh", exe, link}; !slices.Equal(argv, want) {
+		want := []string{"/bin/zsh", "-l", "-i", "-c", inner + quotedForm(link) + suffix}
+		if !slices.Equal(argv, want) {
 			t.Fatalf("iTerm2 splits %q into %q, want %q", command, argv, want)
 		}
-		if runtime.GOOS == "windows" {
-			continue
-		}
-		if err := os.MkdirAll(filepath.Dir(exe), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		log := filepath.Join(root, "argv.log")
-		script := "#!/bin/sh\nprintf '%s\\n' \"$@\" > " + "'" + log + "'\n"
-		if err := os.WriteFile(exe, []byte(script), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		cmd := exec.Command(argv[0], argv[1:]...)
-		// The login shell that follows bits exits at once.
-		cmd.Env = append(os.Environ(), "SHELL=true")
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("%q: %v: %s", argv, err, out)
-		}
-		got, err := os.ReadFile(log)
+	}
+	// shellQuote alone would write the ' of such a bits path as '\'', whose
+	// backslash the outer quoted form puts inside quotes, where iTerm2's
+	// parser reads it: the inner command no longer arrives as one word.
+	{
+		exe, err := shellQuote("/Users/me/it's/bits")
 		if err != nil {
 			t.Fatal(err)
 		}
-		if args := strings.Split(strings.TrimSuffix(string(got), "\n"), "\n"); !slices.Equal(args, []string{"deep-link", "--", link}) {
-			t.Errorf("%s ran bits with %q, want deep-link -- %q", dir, args, link)
+		outer, _, suffix, err := itermParts("/Users/me/bits", "/bin/zsh")
+		if err != nil {
+			t.Fatal(err)
+		}
+		inner := exe + " deep-link -- " + quotedForm(link) + suffix
+		if argv := splitITermCommand(outer + quotedForm(inner)); slices.Equal(argv, []string{"/bin/zsh", "-l", "-i", "-c", inner}) {
+			t.Fatalf("iTerm2 splits a bits path with ' correctly into %q; the rule against it may go", argv)
 		}
 	}
-	for _, exe := range []string{"/opt/a$$b/bits", `/opt/a\nb/bits`, "/opt/a\nb/bits"} {
-		if got, err := itermCommand(exe); err == nil {
-			t.Errorf("itermCommand(%q) = %q, want an error", exe, got)
+	for _, bad := range []struct{ exe, shell string }{
+		{"/opt/a$$b/bits", "/bin/zsh"},
+		{"/opt/it's/bits", "/bin/zsh"},
+		{"/opt/bits", "/opt/a$$b/zsh"},
+		{`/opt/a\nb/bits`, "/bin/zsh"},
+		{"/opt/a\nb/bits", "/bin/zsh"},
+		{"/opt/bits", `/opt/a\b/zsh`},
+	} {
+		if _, _, _, err := itermParts(bad.exe, bad.shell); err == nil {
+			t.Errorf("itermParts(%q, %q) succeeded, want an error", bad.exe, bad.shell)
 		}
+	}
+	if runtime.GOOS == "windows" {
+		return
+	}
+	// Each shell installed here runs the inner command as the login shell's -c
+	// would, without -l and -i, which only add startup files. The inner
+	// command then execs a stand-in for the login shell, since a real one
+	// would run this machine's startup files.
+	ran := 0
+	for _, name := range loginShells {
+		shell, err := exec.LookPath(name)
+		if err != nil {
+			continue
+		}
+		ran++
+		root := t.TempDir()
+		login := filepath.Join(root, "login-shell")
+		loginLog := filepath.Join(root, "login.log")
+		if err := os.WriteFile(login, []byte("#!/bin/sh\nprintf '%s\\n' \"$@\" > '"+loginLog+"'\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		for _, dir := range dirs {
+			exe := filepath.Join(root, dir, "bits")
+			if err := os.MkdirAll(filepath.Dir(exe), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			log := filepath.Join(root, "argv.log")
+			script := "#!/bin/sh\nprintf '%s\\n' \"$@\" > '" + log + "'\n"
+			if err := os.WriteFile(exe, []byte(script), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			_, inner, suffix, err := itermParts(exe, login)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.Command(shell, "-c", inner+quotedForm(link)+suffix)
+			cmd.Env = append(os.Environ(), "HOME="+root)
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("%s: %v: %s", cmd, err, out)
+			}
+			for _, tc := range []struct {
+				log  string
+				want []string
+			}{{log, []string{"deep-link", "--", link}}, {loginLog, []string{"-l"}}} {
+				got, err := os.ReadFile(tc.log)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if args := strings.Split(strings.TrimSuffix(string(got), "\n"), "\n"); !slices.Equal(args, tc.want) {
+					t.Errorf("%s in %s: %s got %q, want %q", name, dir, filepath.Base(tc.log), args, tc.want)
+				}
+				if err := os.Remove(tc.log); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+	}
+	t.Logf("ran the inner command in %d shells", ran)
+}
+
+func TestValidShell(t *testing.T) {
+	const etcShells = "# List of acceptable shells\n/bin/bash\n/bin/csh\n/bin/dash\n/bin/ksh\n/bin/sh\n/bin/tcsh\n/bin/zsh\n/opt/homebrew/bin/fish\n" +
+		"\t/opt/local/bin/bash  \n/opt/it's/zsh\n/opt/a$$b/zsh\n"
+	cases := []struct {
+		shell string
+		want  bool
+	}{
+		{"/bin/zsh", true},
+		{"/bin/sh", true},
+		{"/bin/bash", true},
+		{"/opt/local/bin/bash", true},
+		{"/opt/it's/zsh", false},
+		{"/opt/a$$b/zsh", false},
+		{"/opt/homebrew/bin/fish", true},
+		{"/bin/dash", true},
+		{"/bin/ksh", true},
+		{"/bin/tcsh", false},
+		{"/bin/csh", false},
+		{"/usr/local/bin/zsh", false},
+		{"bin/zsh", false},
+		{"zsh", false},
+		{"", false},
+		{"# List of acceptable shells", false},
+	}
+	for _, tc := range cases {
+		if got := validShell(tc.shell, etcShells); got != tc.want {
+			t.Errorf("validShell(%q) = %v, want %v", tc.shell, got, tc.want)
+		}
+	}
+	if validShell("/bin/zsh", "") {
+		t.Error("validShell accepts a shell without /etc/shells")
 	}
 }
 

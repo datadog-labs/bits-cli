@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"os/user"
 	"path/filepath"
 	"strings"
 
@@ -21,7 +22,10 @@ const (
 	osacompile     = "/usr/bin/osacompile"
 	osascript      = "/usr/bin/osascript"
 	codesign       = "/usr/bin/codesign"
+	dscl           = "/usr/bin/dscl"
 	lsregister     = "/System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/LaunchServices.framework/Versions/A/Support/lsregister"
+	// defaultShell is the login shell of a new macOS account.
+	defaultShell = "/bin/zsh"
 	// handlerQuery prints the path of the app Launch Services opens links
 	// with, or nothing when no app claims the scheme.
 	handlerQuery = `ObjC.import("AppKit");
@@ -34,7 +38,11 @@ func linkTerminal() string { return terminalFor(os.Getenv("TERM_PROGRAM")) }
 // prepareHandler returns the applet's source for executable and terminal, and
 // the bundle in ~/Applications it is built into.
 func prepareHandler(executable, terminal string) (string, []byte, error) {
-	script, err := handlerScript(executable, terminal)
+	var shell string
+	if terminal == iTerm2 {
+		shell = loginShell()
+	}
+	script, err := handlerScript(executable, terminal, shell)
 	if err != nil {
 		return "", nil, err
 	}
@@ -43,6 +51,39 @@ func prepareHandler(executable, terminal string) (string, []byte, error) {
 		return "", nil, err
 	}
 	return filepath.Join(home, "Applications", appName), []byte(script), nil
+}
+
+// loginShell is the shell iTerm2 links run bits through: the account's login
+// shell, else SHELL, else the default, taking the first that validShell
+// accepts. Any lookup that fails moves on to the next.
+//
+// NOTE: the stamp does not record the shell, so a changed or removed login
+// shell takes effect only when bits registers again: for a new bits path, a
+// new terminal or a missing handler. The lookup still runs on every check of
+// an iTerm2 registration, since prepare runs before the stamp is compared.
+//
+// NOTE: prepare has no context; runTool's timeout bounds the lookup.
+func loginShell() string {
+	etcShells, err := os.ReadFile("/etc/shells")
+	if err != nil {
+		return defaultShell
+	}
+	var candidates []string
+	if u, err := user.Current(); err == nil {
+		// dscl prints "UserShell: /bin/zsh".
+		if out, err := runTool(context.Background(), dscl, ".", "-read", "/Users/"+u.Username, "UserShell"); err == nil {
+			if shell, ok := strings.CutPrefix(strings.TrimSpace(string(out)), "UserShell:"); ok {
+				candidates = append(candidates, strings.TrimSpace(shell))
+			}
+		}
+	}
+	candidates = append(candidates, os.Getenv("SHELL"))
+	for _, shell := range candidates {
+		if validShell(shell, string(etcShells)) {
+			return shell
+		}
+	}
+	return defaultShell
 }
 
 // installHandler builds the applet from script at target and registers it

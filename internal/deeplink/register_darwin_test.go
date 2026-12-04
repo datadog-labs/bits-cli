@@ -46,7 +46,7 @@ func TestBuildApp(t *testing.T) {
 	// and the test does not unregister a path it may not have registered.
 	app := filepath.Join(root, appName)
 	ctx := context.Background()
-	script, err := handlerScript(exe, appleTerminal)
+	script, err := handlerScript(exe, appleTerminal, "")
 	if err != nil {
 		t.Fatal(err)
 	}
