@@ -7,6 +7,8 @@ import "context"
 // handlerVersion at 1.
 const handlerVersion = 0
 
-func prepareHandler(string) (string, []byte, error) { return "", nil, nil }
+func linkTerminal() string { return "" }
+
+func prepareHandler(string, string) (string, []byte, error) { return "", nil, nil }
 
 func installHandler(context.Context, string, []byte) (bool, error) { return true, nil }

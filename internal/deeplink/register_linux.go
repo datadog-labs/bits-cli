@@ -20,9 +20,12 @@ const (
 	desktopFile    = "datadog-bits-cli-url-handler.desktop"
 )
 
+// linkTerminal is empty: launchers pick the terminal themselves.
+func linkTerminal() string { return "" }
+
 // prepareHandler returns the desktop entry for executable and the path it
 // goes to.
-func prepareHandler(executable string) (string, []byte, error) {
+func prepareHandler(executable, _ string) (string, []byte, error) {
 	entry, err := desktopEntry(executable)
 	if err != nil {
 		return "", nil, err
