@@ -24,10 +24,11 @@ const (
 	linkChars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~%+&=?/:"
 )
 
-// tellTerminal runs theCommand in a window of each terminal. The script
-// holds only the chosen terminal's block: AppleScript loads the terminal's
-// dictionary to compile it, so a block for a terminal that is not installed
-// does not compile.
+// terminals holds what differs per terminal: command builds theCommand up to
+// the quoted link, and tell runs it in a window. The script holds only the
+// chosen terminal's block: AppleScript loads the terminal's dictionary to
+// compile it, so a block for a terminal that is not installed does not
+// compile.
 //
 // NOTE: Terminal's default "On startup, open: New window" opens a window when
 // it launches, so a link that launches Terminal runs in that window rather
@@ -38,8 +39,11 @@ const (
 // session, such as a restored window running ssh or a REPL, so anything else,
 // including a launch window still busy after about 3 seconds, gets a new
 // window.
-var tellTerminal = map[string]string{
-	appleTerminal: `	set wasRunning to running of application id "com.apple.Terminal"
+var terminals = map[string]struct {
+	command func(executable string) (string, error)
+	tell    string
+}{
+	appleTerminal: {terminalCommand, `	set wasRunning to running of application id "com.apple.Terminal"
 	tell application id "com.apple.Terminal"
 		activate
 		set reuse to false
@@ -63,12 +67,60 @@ var tellTerminal = map[string]string{
 		else
 			do script theCommand
 		end if
-	end tell`,
-	iTerm2: `	tell application id "com.googlecode.iterm2"
+	end tell`},
+	iTerm2: {itermCommand, `	tell application id "com.googlecode.iterm2"
 		activate
-		set newWindow to (create window with default profile)
-		tell current session of newWindow to write text theCommand
-	end tell`,
+		create window with default profile command theCommand
+	end tell`},
+}
+
+// terminalCommand is typed into the user's shell in Terminal.
+func terminalCommand(executable string) (string, error) {
+	exe, err := shellQuote(executable)
+	if err != nil {
+		return "", err
+	}
+	return exe + " deep-link -- ", nil
+}
+
+// itermScript runs bits with the link, then the user's login shell, so the
+// window stays open with bits' output as Terminal's does. Bits and the link
+// arrive as $1 and $2, so the script holds no outside text.
+//
+// NOTE: that login shell does not get iTerm2's automatic shell integration,
+// which iTerm2 adds only to a shell it starts itself. When the default
+// profile uses a custom shell, it is the account's shell instead, since
+// iTerm2 sets SHELL to the account's shell.
+const itermScript = `"$1" deep-link -- "$2"; exec "${SHELL:-/bin/zsh}" -l`
+
+// itermCommand starts sh with itermScript. iTerm2 first evaluates the
+// command of a new window as an interpolated string, reading \(...)
+// expressions and backslash escapes in its literal parts, then replaces
+// $$NAME$$ placeholders, asking the user for unknown ones. It then splits the
+// result itself (componentsInShellCommand) and executes the words. That
+// parser reads single quotes as sh does, except that it also reads backslash
+// escapes inside them, and it skips tilde expansion for quoted words. The
+// bits path cannot contain a backslash, which both steps would read, so
+// shellQuote's form is one word for it.
+//
+// NOTE: with "Run command in login shell" on in the default profile, a
+// setting of current iTerm2 that is off by default, iTerm2 hands the command
+// to the user's login shell instead (ITAddressBookMgr
+// commandByWrappingCommandLine:). shellQuote's form holds for POSIX shells
+// and fish there too; tcsh, nushell or PowerShell may misparse the bits path,
+// but links, which hold no quote or space, still cannot inject a command.
+//
+// NOTE: a bits path containing $$ cannot be registered for iTerm2, since
+// iTerm2 would read it as a placeholder.
+func itermCommand(executable string) (string, error) {
+	if strings.Contains(executable, "$$") {
+		return "", fmt.Errorf("bits path %q contains $$, which iTerm2 cannot run", executable)
+	}
+	exe, err := shellQuote(executable)
+	if err != nil {
+		return "", err
+	}
+	return "'/bin/sh' '-c' '" + itermScript + "' 'sh' " + exe + " ", nil
 }
 
 // terminalFor maps TERM_PROGRAM to the terminal links open in:
@@ -111,11 +163,11 @@ func terminalFor(termProgram string) string {
 // deletes the old version the applet points to shows the message until the
 // next chat registers the new one.
 func handlerScript(executable, terminal string) (string, error) {
-	tell, ok := tellTerminal[cmp.Or(terminal, appleTerminal)]
+	t, ok := terminals[cmp.Or(terminal, appleTerminal)]
 	if !ok {
 		return "", fmt.Errorf("unknown terminal %q", terminal)
 	}
-	exe, err := shellQuote(executable)
+	command, err := t.command(executable)
 	if err != nil {
 		return "", err
 	}
@@ -173,18 +225,19 @@ on commandFor(theURL)
 	end repeat
 	return %s & quoted form of theURL
 end commandFor
-`, tell, appleScriptString(executable), appleScriptString(scheme+"://"), strings.Join(ids, ", "), appleScriptString(exe+" deep-link -- ")), nil
+`, t.tell, appleScriptString(executable), appleScriptString(scheme+"://"), strings.Join(ids, ", "), appleScriptString(command)), nil
 }
 
 // shellQuote quotes path for the user's login shell, which may be sh, bash,
-// zsh or fish. Fish treats \\ and \' as escapes even inside single quotes, so
-// a backslash cannot be quoted for every shell; control and format characters
-// could hide what the terminal runs.
+// zsh or fish, and for iTerm2's command parser. Fish treats \\ and \' as
+// escapes even inside single quotes, so a backslash cannot be quoted for
+// every shell; control and format characters could hide what the terminal
+// runs.
 //
-// NOTE: the command is typed into the user's shell, and this quoting covers
-// POSIX shells and fish only: csh and tcsh expand ! in the bits path, and
-// PowerShell and nushell quote differently. Links never contain ! or ', so
-// they cannot inject a command in any of them.
+// NOTE: in Terminal the command is typed into the user's shell, and this
+// quoting covers POSIX shells and fish only: csh and tcsh expand ! in the bits
+// path, and PowerShell and nushell quote differently. Links never contain !
+// or ', so they cannot inject a command in any of them.
 func shellQuote(path string) (string, error) {
 	if !utf8.ValidString(path) {
 		return "", fmt.Errorf("bits path %q is not valid UTF-8", path)

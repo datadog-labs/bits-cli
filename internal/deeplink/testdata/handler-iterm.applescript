@@ -13,8 +13,7 @@ on open location theURL
 	end if
 	tell application id "com.googlecode.iterm2"
 		activate
-		set newWindow to (create window with default profile)
-		tell current session of newWindow to write text theCommand
+		create window with default profile command theCommand
 	end tell
 end open location
 
@@ -50,5 +49,5 @@ on commandFor(theURL)
 	repeat with i from 1 to count of codePoints
 		if (item i of codePoints) is not in {65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 45, 46, 95, 126, 37, 43, 38, 61, 63, 47, 58} then error "unexpected character"
 	end repeat
-	return "'/Users/me/My \"Tools\"/it'\\''s/bits' deep-link -- " & quoted form of theURL
+	return "'/bin/sh' '-c' '\"$1\" deep-link -- \"$2\"; exec \"${SHELL:-/bin/zsh}\" -l' 'sh' '/Users/me/My \"Tools\"/it'\\''s/bits' " & quoted form of theURL
 end commandFor

@@ -4,9 +4,13 @@ import (
 	"flag"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"strings"
 	"testing"
+	"unicode"
 )
 
 var update = flag.Bool("update", false, "rewrite golden files")
@@ -103,6 +107,131 @@ func TestShellQuote(t *testing.T) {
 	for _, path := range []string{`/a\b/bits`, "/a\nb/bits", "/a\rb/bits", "/a\tb/bits", "/a\x00b/bits", "/a\u2028b/bits", "/a\u202eb/bits", "/a\xffb/bits"} {
 		if got, err := shellQuote(path); err == nil {
 			t.Errorf("shellQuote(%q) = %q, want an error", path, got)
+		}
+	}
+}
+
+// splitITermCommand ports iTerm2's -[NSString componentsInShellCommand]
+// (sources/Categories/NSStringITerm.m), which splits the command of a window
+// created from AppleScript into the argv iTerm2 executes. A word that does
+// not start quoted gets a "~?" prefix, standing for the tilde expansion
+// iTerm2 applies to it.
+func splitITermCommand(command string) []string {
+	escapes := map[rune]string{'n': "\n", 'a': "\a", 't': "\t", 'r': "\r"}
+	var words []string
+	var word strings.Builder
+	inSingle, inDouble, escape := false, false, false
+	firstOfWord, firstQuoted := true, true
+	chars := []rune(command)
+	for i := 0; i <= len(chars); i++ {
+		c := rune(0) // the end of the command
+		if i < len(chars) {
+			c = chars[i]
+		} else {
+			escape = false
+		}
+		if c == '\\' && !escape {
+			escape = true
+			continue
+		}
+		if escape {
+			firstOfWord, escape = false, false
+			switch {
+			case escapes[c] != "":
+				word.WriteString(escapes[c])
+			case inDouble && (c == '"' || c == '\\'):
+				word.WriteRune(c)
+			case inSingle && c == '\'':
+				word.WriteRune('\\')
+			case inDouble || inSingle:
+				word.WriteRune('\\')
+				word.WriteRune(c)
+			default:
+				word.WriteRune(c)
+			}
+			continue
+		}
+		if c == '"' && !inSingle {
+			inDouble, firstOfWord = !inDouble, false
+			continue
+		}
+		if c == '\'' && !inDouble {
+			inSingle, firstOfWord = !inSingle, false
+			continue
+		}
+		if c == 0 {
+			inSingle, inDouble = false, false
+		}
+		if !inSingle && !inDouble && (c == 0 || unicode.IsSpace(c)) {
+			if !firstOfWord {
+				w := word.String()
+				if !firstQuoted {
+					w = "~?" + w
+				}
+				words = append(words, w)
+				word.Reset()
+				firstOfWord, firstQuoted = true, true
+			}
+			continue
+		}
+		if firstOfWord {
+			firstQuoted, firstOfWord = inDouble || inSingle, false
+		}
+		word.WriteRune(c)
+	}
+	return words
+}
+
+// The applet builds theCommand as the iTerm2 command and the link's quoted
+// form. Whatever the bits path holds, iTerm2 must run sh with exactly the
+// script, bits and the link, and sh must run bits with deep-link -- and the
+// link.
+func TestITermCommand(t *testing.T) {
+	link := Build(Link{Conversation: id}) + "&q=a+b%27%24%28id%29"
+	root := t.TempDir()
+	for _, dir := range []string{"plain", "My Tools", "it's", `"q"`, "$(touch x)", "`id`", "a;b", "é", "~", "$HOME", "a$", "¬ «x»"} {
+		exe := filepath.Join(root, dir, "bits")
+		prefix, err := itermCommand(exe)
+		if err != nil {
+			t.Fatalf("itermCommand(%q): %v", exe, err)
+		}
+		// AppleScript's quoted form of an allowed link: no quote to escape.
+		command := prefix + "'" + link + "'"
+		if strings.Contains(command, "$$") {
+			t.Fatalf("command %q holds an iTerm2 placeholder", command)
+		}
+		argv := splitITermCommand(command)
+		if want := []string{"/bin/sh", "-c", itermScript, "sh", exe, link}; !slices.Equal(argv, want) {
+			t.Fatalf("iTerm2 splits %q into %q, want %q", command, argv, want)
+		}
+		if runtime.GOOS == "windows" {
+			continue
+		}
+		if err := os.MkdirAll(filepath.Dir(exe), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		log := filepath.Join(root, "argv.log")
+		script := "#!/bin/sh\nprintf '%s\\n' \"$@\" > " + "'" + log + "'\n"
+		if err := os.WriteFile(exe, []byte(script), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command(argv[0], argv[1:]...)
+		// The login shell that follows bits exits at once.
+		cmd.Env = append(os.Environ(), "SHELL=true")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%q: %v: %s", argv, err, out)
+		}
+		got, err := os.ReadFile(log)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if args := strings.Split(strings.TrimSuffix(string(got), "\n"), "\n"); !slices.Equal(args, []string{"deep-link", "--", link}) {
+			t.Errorf("%s ran bits with %q, want deep-link -- %q", dir, args, link)
+		}
+	}
+	for _, exe := range []string{"/opt/a$$b/bits", `/opt/a\nb/bits`, "/opt/a\nb/bits"} {
+		if got, err := itermCommand(exe); err == nil {
+			t.Errorf("itermCommand(%q) = %q, want an error", exe, got)
 		}
 	}
 }
