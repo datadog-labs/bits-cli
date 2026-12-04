@@ -2,6 +2,7 @@ package cards
 
 import (
 	"errors"
+	"math"
 	"strconv"
 	"time"
 
@@ -20,6 +21,8 @@ type Card struct {
 	// Signals need attention, worst first.
 	Signals []Span
 	Metrics []Metric
+	// metricWindow labels measurements that describe the same interval.
+	metricWindow string
 	// Context says who and what: owner, type, members.
 	Context []Span
 	About   string
@@ -58,7 +61,22 @@ type Span struct {
 
 type Metric struct {
 	Value, Unit string
+	reading     *metricReading
 }
+
+// A numeric reading keeps the bar and its label tied to the same value.
+type metricReading struct {
+	kind  metricKind
+	value float64
+}
+
+type metricKind uint8
+
+const (
+	cpuUsage metricKind = iota
+	ioWait
+	loadAverage
+)
 
 // Role is a block of the body, in reading order.
 type Role uint8
@@ -109,6 +127,13 @@ func Failed(ref Ref, err error) Card {
 		status = Status{Text: kinds[ref.Kind].missing, Tone: Muted}
 	}
 	return unresolvedCard(ref, status)
+}
+
+func formatPercent(percent float64) string {
+	if percent > 0 && percent < 0.01 {
+		return "<0.01%"
+	}
+	return strconv.FormatFloat(math.Round(percent*100)/100, 'f', -1, 64) + "%"
 }
 
 // elapsed is d in its largest whole unit: "40s", "14m", "5h", "3d".

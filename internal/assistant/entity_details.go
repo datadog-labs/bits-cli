@@ -339,8 +339,14 @@ type Host struct {
 	Muted        bool   `json:"is_muted"`
 	LastReported int64  `json:"last_reported_time"` // Unix seconds
 	Metrics      struct {
-		Load *float64 `json:"load"`
+		CPU    *float64 `json:"cpu"`
+		IOWait *float64 `json:"iowait"`
+		Load   *float64 `json:"load"`
 	} `json:"metrics"`
+	Meta struct {
+		Platform     string `json:"platform"`
+		AgentVersion string `json:"agent_version"`
+	} `json:"meta"`
 }
 
 // ErrAmbiguousHost means inventory could not establish a unique host for the name.

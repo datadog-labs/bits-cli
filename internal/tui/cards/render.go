@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"fmt"
 	"image"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -89,7 +90,17 @@ var fitSteps = [...]struct {
 	role Role
 	keep int
 	air  bool
-}{{role: Links}, {role: About}, {role: Prompts, keep: 1}, {air: true}, {role: Context, keep: 1}, {role: Context}, {role: Metrics}, {role: Prompts}}
+}{
+	{role: Links},
+	{role: About},
+	{role: Prompts, keep: 1},
+	{air: true},
+	{role: Context, keep: 1},
+	{role: Metrics, keep: 1},
+	{role: Context},
+	{role: Metrics},
+	{role: Prompts},
+}
 
 // linkRows is as many rows of links as a card shows: the web page lists
 // them all.
@@ -107,7 +118,7 @@ func Render(c Card, o Options, sty styles.Card) (string, []components.PlacedButt
 	}
 	rows := [roles][]line{
 		Signals: d.signals(c.Signals, o),
-		Metrics: d.metrics(c.Metrics),
+		Metrics: d.metrics(c, false),
 		Context: d.context(c.Context),
 		About:   d.about(c.About),
 		Links:   d.links(c.Links),
@@ -117,6 +128,15 @@ func Render(c Card, o Options, sty styles.Card) (string, []components.PlacedButt
 	var keep [roles]int
 	for role := range rows {
 		keep[role] = len(rows[role])
+	}
+	if c.metricWindow != "" && keep[Metrics] == 1 {
+		// Only spend rows on meters if the card can still show its other details.
+		compact := rows[Metrics]
+		rows[Metrics] = d.metrics(c, true)
+		keep[Metrics] = len(rows[Metrics])
+		if len(stack(rows, keep, true)) > o.Height {
+			rows[Metrics], keep[Metrics] = compact, len(compact)
+		}
 	}
 	air := true
 	alert := slices.IndexFunc(c.Signals, func(s Span) bool { return s.AlertingMonitors })
@@ -300,10 +320,45 @@ func (d drawer) monitorRows(list *MonitorList) []line {
 	return rows
 }
 
-func (d drawer) metrics(metrics []Metric) []line {
-	items := make([]item, len(metrics))
-	for i, m := range metrics {
-		items[i] = item{text: d.sty.Plain.Bold(true).Render(escape.SingleLine(m.Value)) + " " + d.sty.Muted.Render(escape.SingleLine(m.Unit))}
+var readings = [...]struct {
+	label   string
+	percent bool
+	style   func(styles.Card) lipgloss.Style
+}{
+	cpuUsage:    {"CPU", true, func(s styles.Card) lipgloss.Style { return s.CPU }},
+	ioWait:      {"I/O wait", true, func(s styles.Card) lipgloss.Style { return s.IOWait }},
+	loadAverage: {"Load", false, func(s styles.Card) lipgloss.Style { return s.Load }},
+}
+
+func (d drawer) metrics(c Card, meters bool) []line {
+	items := make([]item, 0, len(c.Metrics))
+	for i, m := range c.Metrics {
+		if m.reading == nil {
+			items = append(items, item{text: d.sty.Plain.Bold(true).Render(escape.SingleLine(m.Value)) + " " + d.sty.Muted.Render(escape.SingleLine(m.Unit))})
+			continue
+		}
+		r := *m.reading
+		spec := readings[r.kind]
+		style := spec.style(d.sty)
+		value := strconv.FormatFloat(r.value, 'f', 2, 64)
+		if spec.percent {
+			value = formatPercent(r.value)
+		}
+		text := style.Render(spec.label) + " " + d.sty.Plain.Bold(true).Render(value)
+		if i == 0 && c.metricWindow != "" {
+			// A short card can keep just the first row. Keep a value on that row.
+			window := c.metricWindow + "  "
+			if ansi.StringWidth(window)+ansi.StringWidth(text) <= d.width {
+				text = d.sty.Muted.Render(window) + text
+			}
+		}
+		const cells = 10
+		if meters && spec.percent && ansi.StringWidth(text)+cells+3 <= d.width {
+			filled := int(math.Round(cells * min(100, max(0, r.value)) / 100))
+			text += " " + d.sty.Muted.Render("[") + style.Render(strings.Repeat("#", filled)) +
+				d.sty.Muted.Render(strings.Repeat(".", cells-filled)+"]")
+		}
+		items = append(items, item{text: text})
 	}
 	return d.flow(items, "   ")
 }

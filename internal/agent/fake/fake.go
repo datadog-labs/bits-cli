@@ -277,7 +277,10 @@ func (*Fake) LookupHost(ctx context.Context, name string) (assistant.Host, error
 		return assistant.Host{}, fmt.Errorf("look up host %q: %w", name, assistant.ErrNotFound)
 	}
 	h := assistant.Host{Name: name, Up: new(true), LastReported: time.Now().Add(-time.Minute).Unix()}
+	h.Metrics.CPU = new(62.0)
+	h.Metrics.IOWait = new(24.0)
 	h.Metrics.Load = new(0.75)
+	h.Meta.Platform, h.Meta.AgentVersion = "linux", "7.58.1"
 	return h, nil
 }
 

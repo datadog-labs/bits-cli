@@ -20,7 +20,7 @@ var checkout = Card{
 	Ref:     Ref{Kind: Service, Key: "checkout-api"},
 	Status:  &Status{Text: "critical", Tone: Alert},
 	Signals: []Span{{Text: "2 alerting service health monitors", Tone: Alert}, {Text: "3 new issues", Tone: Warn}},
-	Metrics: []Metric{{"42.5", "req/s"}, {"1.8%", "errors"}, {"812ms", "p95"}},
+	Metrics: []Metric{{Value: "42.5", Unit: "req/s"}, {Value: "1.8%", Unit: "errors"}, {Value: "812ms", Unit: "p95"}},
 	Context: []Span{{Ref: Ref{Kind: Team, Key: "checkout"}}, {Text: "web", Tone: Muted}, {Text: "tier 1", Tone: Muted}},
 	About:   "Checkout, carts, and payments.",
 	Links:   []assistant.Link{{Name: "Runbook", URL: "https://wiki.example/run"}, {Name: "Repo", URL: "git@example:shop"}},
@@ -110,6 +110,71 @@ func TestRenderNarrow(t *testing.T) {
 	}
 }
 
+func TestRenderHostMetrics(t *testing.T) {
+	c := Card{
+		Ref:          Ref{Kind: Host, Key: "web-1"},
+		metricWindow: "15 min",
+		Metrics: []Metric{
+			{reading: &metricReading{cpuUsage, 0}},
+			{reading: &metricReading{ioWait, 24}},
+			{reading: &metricReading{loadAverage, 0.75}},
+		},
+		Context: []Span{{Text: "last reported 40s ago", Tone: Muted}},
+	}
+	for _, tc := range []struct {
+		name          string
+		width, height int
+		meters        bool
+		ioWait, load  bool
+	}{
+		{"room for meters", 60, 10, true, true, true},
+		{"short card keeps the numbers", 60, 3, false, true, true},
+		{"narrow card keeps the numbers", 36, 10, false, true, true},
+		{"short and narrow card keeps the first metrics and report age", 36, 3, false, true, false},
+		{"smallest body keeps a metric and the browser action", 20, 3, false, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out, _ := Render(c, Options{Width: tc.width, Height: tc.height, Buttons: []string{"Open in browser"}}, sty)
+			plain := ansi.Strip(out)
+			for _, want := range []string{"15 min", "CPU 0%", "last reported", "Open in browser"} {
+				if !strings.Contains(plain, want) {
+					t.Errorf("no %q in:\n%s", want, plain)
+				}
+			}
+			if strings.Contains(plain, "I/O wait 24%") != tc.ioWait {
+				t.Errorf("I/O wait visibility, want %t:\n%s", tc.ioWait, plain)
+			}
+			if strings.Contains(plain, "Load 0.75") != tc.load {
+				t.Errorf("load visibility, want %t:\n%s", tc.load, plain)
+			}
+			if tc.meters {
+				if !strings.Contains(plain, "CPU 0% [..........]") || !strings.Contains(plain, "I/O wait 24% [##........]") {
+					t.Errorf("incorrect meters:\n%s", plain)
+				}
+			} else if strings.ContainsRune(plain, '[') {
+				t.Errorf("meters used space reserved for the other details:\n%s", plain)
+			}
+			rows := strings.Split(plain, "\n")
+			if len(rows) > tc.height {
+				t.Errorf("card too tall:\n%s", plain)
+			}
+			for _, row := range rows {
+				if ansi.StringWidth(row) > tc.width {
+					t.Errorf("row too wide: %q", row)
+				}
+			}
+		})
+	}
+	t.Run("a missing first reading cannot leave the window alone", func(t *testing.T) {
+		c.Metrics = c.Metrics[1:] // the host did not report CPU
+		out, _ := Render(c, Options{Width: 19, Height: 3, Buttons: []string{"Open in browser"}}, sty)
+		plain := ansi.Strip(out)
+		if !strings.Contains(plain, "I/O wait 24%") || strings.Contains(plain, "15 min") {
+			t.Errorf("the first reading must take priority over the window label:\n%s", plain)
+		}
+	})
+}
+
 // Each placed control covers its own label where it is drawn, in reading
 // order, and only https links press.
 func TestRenderPlacesControls(t *testing.T) {
@@ -195,7 +260,7 @@ func TestRenderEscapesServerText(t *testing.T) {
 		Name:    evil,
 		Status:  &Status{Text: evil, Tone: Warn},
 		Signals: []Span{{Text: evil}},
-		Metrics: []Metric{{evil, evil}},
+		Metrics: []Metric{{Value: evil, Unit: evil}},
 		Context: []Span{{Text: evil}, {Text: evil, Ref: Ref{Kind: Team, Key: evil}}},
 		About:   evil,
 		Links:   []assistant.Link{{Name: evil, URL: "https://x"}},

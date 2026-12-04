@@ -144,7 +144,7 @@ func TestEntityPreview(t *testing.T) {
 			m.Update(entitySearchResultMsg{generation: m.entitySearchTask.gen, query: "cx", response: response})
 			move(m, tea.KeyDown)
 			m.Update(msgOf[entityPreviewMsg](t, rest(m)))
-		}, side: "host:i-0a4f  ● up"},
+		}, side: "host:i-0a4f  ● reporting"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m := searchMenu(t, tc.width, service)

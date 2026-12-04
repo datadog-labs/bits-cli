@@ -103,7 +103,8 @@ func TestEntityCard(t *testing.T) {
 		{name: "a host tag opens its inventory card", then: func(t *testing.T, m *Model) {
 			m.Update(tea.WindowSizeMsg{Width: 100, Height: 60})
 			m.Update(msgOf[entityCardMsg](t, clickTag(t, m, "host:i-0a4f")))
-		}, shows: []string{"host:i-0a4f  ● up", "0.75 load", "last reported", "Open in browser"}, focus: focusPrompt},
+			m.Update(tea.WindowSizeMsg{Width: 80, Height: 30})
+		}, shows: []string{"host:i-0a4f  ● reporting", "CPU 62% [######....]", "I/O wait 24% [##........]", "Load 0.75", "last reported", "linux · Agent 7.58.1", "Open in browser"}, focus: focusPrompt},
 		{name: "an unknown team says so", then: func(t *testing.T, m *Model) {
 			m.Update(msgOf[entityCardMsg](t, clickTag(t, m, "team:nobody")))
 		}, shows: []string{"team:nobody  not a Datadog team"}, hides: []string{"Add to message", "Open in browser"}, focus: focusPrompt},

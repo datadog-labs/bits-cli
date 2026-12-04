@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -89,7 +88,7 @@ func (d ServiceData) Card() Card {
 		if t := d.Health.Traffic; t != nil {
 			c.Metrics = []Metric{
 				{Value: requestRate(t.RequestsPerSecond), Unit: "req/s"},
-				{Value: errorPercent(t.ErrorPercent), Unit: "errors"},
+				{Value: formatPercent(t.ErrorPercent), Unit: "errors"},
 				{Value: latency(t.LatencyP95), Unit: "p95"},
 			}
 		}
@@ -257,13 +256,6 @@ func requestRate(perSecond float64) string {
 		return strconv.FormatFloat(perSecond, 'f', 0, 64)
 	}
 	return strconv.FormatFloat(perSecond, 'g', 3, 64)
-}
-
-func errorPercent(percent float64) string {
-	if percent > 0 && percent < 0.01 {
-		return "<0.01%"
-	}
-	return strconv.FormatFloat(math.Round(percent*100)/100, 'f', -1, 64) + "%"
 }
 
 func latency(d time.Duration) string {

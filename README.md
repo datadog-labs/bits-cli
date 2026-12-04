@@ -45,8 +45,10 @@ server. Type `@` to find services, monitors, incidents, and dashboards; in a
 wide terminal, a highlighted service, team, monitor, or incident shows its
 card beside the list. Click an entity in an answer, such as
 `service:checkout-api`, `host:i-0a4f`, or a monitor link, for a card with what
-Datadog knows about it. On a service or team card, expand the alerting monitor count
-to see up to ten matching monitors. Use ↑/↓ to select one and Enter to open it.
+Datadog knows about it. Host cards show reporting status and a 15-minute snapshot
+of CPU usage, I/O wait, and load when available. On a service or team card, expand
+the alerting monitor count to see up to ten matching monitors. Use ↑/↓ to select
+one and Enter to open it.
 
 - `/resume` selects a saved conversation.
 - `/fork` (or `/branch`) copies the saved conversation and continues in the copy.

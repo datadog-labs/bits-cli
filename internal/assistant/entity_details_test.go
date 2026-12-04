@@ -391,7 +391,7 @@ func TestLookupHost(t *testing.T) {
 		totalInBareSearch          int
 	}{
 		{"prefer canonical over alias and substring", `[{"name":"web-10"},{"name":"old","aliases":["web-1"]},{"name":"web-1"}]`, "", name, nil, []string{"host:web-1"}, 0},
-		{"alias in bare search", `[]`, `[{"name":"web-10"},{"name":"canonical","aliases":["web-1"],"up":false,"is_muted":true,"metrics":{"load":0},"last_reported_time":1750000000}]`, "canonical", nil, []string{"host:web-1", "web-1"}, 0},
+		{"alias in bare search", `[]`, `[{"name":"web-10"},{"name":"canonical","aliases":["web-1"],"up":false,"is_muted":true,"metrics":{"cpu":0,"iowait":null,"load":0.75},"meta":{"platform":"linux","agent_version":"7.58.1"},"last_reported_time":1750000000}]`, "canonical", nil, []string{"host:web-1", "web-1"}, 0},
 		{"only partial matches", `[{"name":"web-10"}]`, `[{"name":"web-11","aliases":["web-12"]}]`, "", ErrNotFound, []string{"host:web-1", "web-1"}, 0},
 		{"more candidates than fit on the page", `[]`, `[{"name":"old","aliases":["web-1"]},{},{},{},{}]`, "", ErrAmbiguousHost, []string{"host:web-1", "web-1"}, 6},
 		{"same alias on distinct hosts", `[{"name":"old","aliases":["web-1"]}]`, `[{"name":"new","aliases":["web-1"]}]`, "", ErrAmbiguousHost, []string{"host:web-1", "web-1"}, 0},
@@ -422,7 +422,10 @@ func TestLookupHost(t *testing.T) {
 			if !reflect.DeepEqual(filters, tc.wantFilters) {
 				t.Errorf("filters = %q, want %q", filters, tc.wantFilters)
 			}
-			if h.Name == "canonical" && (h.Up == nil || *h.Up || !h.Muted || h.Metrics.Load == nil || *h.Metrics.Load != 0 || h.LastReported != 1750000000) {
+			if h.Name == "canonical" && (h.Up == nil || *h.Up || !h.Muted || h.LastReported != 1750000000 ||
+				h.Metrics.CPU == nil || *h.Metrics.CPU != 0 || h.Metrics.IOWait != nil ||
+				h.Metrics.Load == nil || *h.Metrics.Load != 0.75 ||
+				h.Meta.Platform != "linux" || h.Meta.AgentVersion != "7.58.1") {
 				t.Errorf("alias lost inventory fields: %+v", h)
 			}
 		})
