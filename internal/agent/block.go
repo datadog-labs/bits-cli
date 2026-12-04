@@ -139,7 +139,7 @@ type Block struct {
 
 	Markdown  *assistant.MarkdownPayload      // KindText: assistant answer or user prompt
 	Thinking  *assistant.ThinkingPayload      // KindReasoning: model thinking
-	Tool      *ToolBlock                      // KindToolCall/KindToolResult: merged call+result
+	Tool      *ToolBlock                      // KindToolCall/KindToolResult: merged call+result, replaced, never changed
 	Dashboard *assistant.DashboardPayload     // KindDashboard
 	Widget    *assistant.LegacyWidget         // KindWidget
 	App       *assistant.AppPayload           // KindApp

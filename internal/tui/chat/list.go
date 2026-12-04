@@ -39,8 +39,12 @@ type List struct {
 	// list re-syncs, so AtBottom() would already see the grown content.
 	follow bool
 
-	items   []agent.Block
-	notices []NoticeItem
+	items []agent.Block
+	// classified are the items' calls' presentations. The transcript
+	// replaces a call's ToolBlock rather than change it, so each is decoded
+	// once, not on every streamed event and relayout.
+	classified map[*agent.ToolBlock]toolPresentation
+	notices    []NoticeItem
 	// status is the live row drawn after everything else, if any.
 	status *NoticeItem
 	view   []presentationItem
@@ -230,6 +234,7 @@ func (l *List) SetTranscript(blocks []agent.Block, tasks []agent.Task, notices [
 	if slices.ContainsFunc(l.items, unlisted) {
 		l.items, notices = unlist(l.items, notices)
 	}
+	l.classified = classifyCalls(l.items, l.classified)
 	l.notices = notices
 	l.relayout()
 }
@@ -323,7 +328,7 @@ func headerRevision(header string) uint64 {
 // resets need the cache clear because a new Transcript may reuse synthetic
 // block IDs and revisions from the previous conversation.
 func (l *List) Reset() {
-	l.items = nil
+	l.items, l.classified = nil, nil
 	clear(l.widgets)
 	l.notices = nil
 	l.view = buildPresentation(l.header, nil)
@@ -775,13 +780,12 @@ func (l *List) itemWorking(it presentationItem) bool {
 	if !l.running || it.start < 0 {
 		return false
 	}
-	for i := it.start; i < it.end; i++ {
-		block := l.items[i]
-		if statusOf(block.Tool) == agent.ToolRunning || (block.Kind == assistant.KindReasoning && !block.Complete) {
-			return true
-		}
+	if slices.ContainsFunc(it.presentations, func(p toolPresentation) bool { return p.status == agent.ToolRunning }) {
+		return true
 	}
-	return false
+	return slices.ContainsFunc(l.items[it.start:it.end], func(block agent.Block) bool {
+		return block.Kind == assistant.KindReasoning && !block.Complete
+	})
 }
 
 // Working reports whether the agent's own work is progressing, as opposed to
@@ -1140,7 +1144,7 @@ func (l *List) SetStatus(n Notice) {
 // present is the view: the transcript's presentation, less the children of
 // closed groups that are no longer working.
 func (l *List) present() []presentationItem {
-	items := buildPresentationWithNotices(l.header, l.items, l.notices)
+	items := buildPresentationWithNotices(l.header, l.items, l.presentation, l.notices)
 	if l.status != nil {
 		items = append(items, presentationItem{
 			id:   agent.BlockID{Scope: agent.ScopeLocal, Key: "\x00status"},
@@ -1200,10 +1204,34 @@ func (l *List) liveReasoning(items []presentationItem) int {
 }
 
 func buildPresentation(header string, blocks []agent.Block) []presentationItem {
-	return buildPresentationWithNotices(header, blocks, nil)
+	return buildPresentationWithNotices(header, blocks, func(block agent.Block) toolPresentation { return classifyTool(block.Tool) }, nil)
 }
 
-func buildPresentationWithNotices(header string, blocks []agent.Block, notices []NoticeItem) []presentationItem {
+// classifyCalls presents the blocks' tool calls, as previous did when it has
+// the call's ToolBlock.
+func classifyCalls(blocks []agent.Block, previous map[*agent.ToolBlock]toolPresentation) map[*agent.ToolBlock]toolPresentation {
+	classified := make(map[*agent.ToolBlock]toolPresentation, len(previous))
+	for _, block := range blocks {
+		if block.Tool == nil {
+			continue
+		}
+		p, ok := previous[block.Tool]
+		if !ok {
+			p = classifyTool(block.Tool)
+		}
+		classified[block.Tool] = p
+	}
+	return classified
+}
+
+// presentation is how the list shows a tool call.
+func (l *List) presentation(block agent.Block) toolPresentation {
+	return l.classified[block.Tool]
+}
+
+// buildPresentationWithNotices lays out blocks, each call as present shows
+// it.
+func buildPresentationWithNotices(header string, blocks []agent.Block, present func(agent.Block) toolPresentation, notices []NoticeItem) []presentationItem {
 	items := make([]presentationItem, 0, len(blocks)+len(notices)+1)
 	if header != "" {
 		items = append(items, presentationItem{
@@ -1215,7 +1243,7 @@ func buildPresentationWithNotices(header string, blocks []agent.Block, notices [
 		})
 	}
 	if len(notices) == 0 {
-		return appendBlockPresentations(items, blocks, 0, len(blocks))
+		return appendBlockPresentations(items, blocks, present, 0, len(blocks))
 	}
 	// Resolve each notice's anchor on its own so an earlier notice whose block
 	// disappeared goes last without displacing later notices with valid anchors.
@@ -1251,7 +1279,7 @@ func buildPresentationWithNotices(header string, blocks []agent.Block, notices [
 	previous := 0
 	for _, n := range ordered {
 		end := min(n.at, len(blocks))
-		items = appendBlockPresentations(items, blocks, previous, end)
+		items = appendBlockPresentations(items, blocks, present, previous, end)
 		items = append(items, presentationItem{
 			id:   agent.BlockID{Scope: agent.ScopeLocal, Key: "\x00notice:" + strconv.FormatUint(n.entry.ID, 10)},
 			rev:  uint64(n.entry.Notice.Level) + headerRevision(n.entry.Notice.Text),
@@ -1259,23 +1287,21 @@ func buildPresentationWithNotices(header string, blocks []agent.Block, notices [
 		})
 		previous = end
 	}
-	return appendBlockPresentations(items, blocks, previous, len(blocks))
+	return appendBlockPresentations(items, blocks, present, previous, len(blocks))
 }
 
-func appendBlockPresentations(items []presentationItem, blocks []agent.Block, from, to int) []presentationItem {
+func appendBlockPresentations(items []presentationItem, blocks []agent.Block, present func(agent.Block) toolPresentation, from, to int) []presentationItem {
 	for i := from; i < to; {
 		start := i
 		for i < to && blocks[i].Kind == assistant.KindReasoning {
 			i++
 		}
-		p, isTool := toolPresentation{}, false
-		if i < to {
-			p, isTool = presentationOfBlock(blocks[i])
-		}
-		var group *toolGroup
+		var p toolPresentation
+		isTool := i < to && blocks[i].Tool != nil
 		if isTool {
-			group = p.group(blocks[i].Tool)
+			p = present(blocks[i])
 		}
+		group := p.group
 		// Reasoning opens the group of the call it leads to, so a burst of
 		// thinking and calls is one group; otherwise it stands alone.
 		if i > start && group == nil {
@@ -1308,11 +1334,11 @@ func appendBlockPresentations(items []presentationItem, blocks []agent.Block, fr
 				j++
 				continue
 			}
-			next, ok := presentationOfBlock(blocks[j])
-			if !ok {
+			if blocks[j].Tool == nil {
 				break
 			}
-			nextGroup := next.group(blocks[j].Tool)
+			next := present(blocks[j])
+			nextGroup := next.group
 			if nextGroup == nil || (nextGroup != group && nextGroup != skillGroup && group != skillGroup) {
 				break
 			}
@@ -1373,13 +1399,6 @@ func renderNotice(n Notice, width int, sty Styles) string {
 		lines[i] = components.PaintRowBackground(prefix+line, width, sty.Input.Background)
 	}
 	return strings.Join(lines, "\n")
-}
-
-func presentationOfBlock(block agent.Block) (toolPresentation, bool) {
-	if block.Tool == nil {
-		return toolPresentation{}, false
-	}
-	return classifyTool(block.Tool), true
 }
 
 func newPresentationItem(blocks []agent.Block, kind itemKind, start, end int, presentations []toolPresentation) presentationItem {

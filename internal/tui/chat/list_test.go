@@ -52,7 +52,7 @@ func disclosableToolBlock(key string) agent.Block {
 // openGroups opens every closed tool group, as a click on its header does, for
 // tests about the calls inside it.
 func openGroups(l *List) {
-	for _, it := range buildPresentationWithNotices(l.header, l.items, l.notices) {
+	for _, it := range buildPresentationWithNotices(l.header, l.items, l.presentation, l.notices) {
 		if it.kind == itemToolGroup && it.group.closed && !l.expanded(it.id) {
 			l.ToggleDisclosure(it.id)
 		}
@@ -129,18 +129,12 @@ func TestSetFrameLeavesSettledBlocksCached(t *testing.T) {
 
 // TestSettledBlocksStayCachedAcrossFrames asserts the cache is actually doing
 // the work: a settled block rendered once must not be re-rendered when the
-// frame advances. Mutating the block's payload behind the list's back is
-// visible only if the cache was bypassed.
+// frame advances, so its cached lines stay the same slice.
 func TestSettledBlocksStayCachedAcrossFrames(t *testing.T) {
 	list := listWithTool(agent.ToolSuccess)
-	first := list.Render()
-	if !strings.Contains(first, "search_logs") {
-		t.Fatalf("expected the tool name in %q", first)
-	}
-
-	list.items[0].Tool.Name = "MUTATED"
+	first := list.renderItem(0)
 	list.SetFrame(5)
-	if got := list.Render(); strings.Contains(got, "MUTATED") {
+	if &list.renderItem(0)[0] != &first[0] {
 		t.Error("settled block was re-rendered when the frame advanced; it should have been served from cache")
 	}
 }
@@ -234,13 +228,39 @@ func TestRespunFramesMatchAFreshRender(t *testing.T) {
 	}
 }
 
+// The list keeps each call's presentation while the transcript keeps its
+// ToolBlock, so a row still follows the call as it settles.
+func TestRowFollowsTheTranscript(t *testing.T) {
+	transcript := agent.NewTranscript()
+	transcript.AppendMessage(assistant.AssistantMessage("call", assistant.ToolCallContent("tc1", "search_logs", `{}`)))
+	transcript.MarkToolRunning("tc1")
+	list := NewList()
+	list.SetRunning(true)
+	list.SetStyles(DefaultStyles(true))
+	list.SetWidth(80)
+	list.SetHeight(8)
+	list.SetItems(slices.Clone(transcript.Blocks()))
+	if !list.HasAnimated() {
+		t.Fatal("running call does not animate")
+	}
+	transcript.MarkToolExecuted("tc1", agent.ToolResult{Output: "4 results"})
+	list.SetItems(slices.Clone(transcript.Blocks()))
+	if got := ansi.Strip(list.Render()); list.HasAnimated() || !strings.Contains(got, "✓") {
+		t.Fatalf("settled call:\n%s", got)
+	}
+}
+
 func TestAnimationStateTransitionInvalidatesCache(t *testing.T) {
 	list := listWithTool(agent.ToolRunning)
 	list.Render()
 
 	// A transition out of the animated state must not reuse the running frame's
-	// cache entry, even before SetItems supplies the normal revision update.
-	list.items[0].Tool.Status = agent.ToolSuccess
+	// cache entry, even at the same revision.
+	block := list.items[0]
+	tool := *block.Tool
+	tool.Status = agent.ToolSuccess
+	block.Tool = &tool
+	list.SetItems([]agent.Block{block})
 	if got := ansi.Strip(list.Render()); !strings.Contains(got, "✓") {
 		t.Error("settled block was served from its running animation cache entry")
 	}
@@ -782,8 +802,11 @@ func TestEveryToolExpandsToItsOutput(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			list := listWithTool(agent.ToolSuccess)
-			list.items[0].Tool.Output = tc.output
-			list.SetItems(list.items)
+			block := list.items[0]
+			tool := *block.Tool
+			tool.Output = tc.output
+			block.Tool = &tool
+			list.SetItems([]agent.Block{block})
 			id := list.view[0].id
 
 			if got := ansi.Strip(strings.Join(list.renderItem(0), "\n")); !strings.Contains(got, list.sty.Accordion.Collapsed) || strings.Contains(got, "\n") {
@@ -1224,14 +1247,19 @@ func TestServerStackKeepsIndependentDisclosureOnCompletion(t *testing.T) {
 		t.Fatal("server calls should stack tightly under a shared header")
 	}
 	list.ToggleDisclosure(first.ID)
+	// The transcript replaces a call's ToolBlock rather than change it.
+	replace := func(block *agent.Block, change func(*agent.ToolBlock)) {
+		tool := *block.Tool
+		change(&tool)
+		block.Tool = &tool
+	}
 	first.Rev++
-	first.Tool.Title = "Searched logs"
-	first.Tool.Status = agent.ToolSuccess
+	replace(&first, func(tool *agent.ToolBlock) { tool.Title, tool.Status = "Searched logs", agent.ToolSuccess })
 	list.SetItems([]agent.Block{first, second})
 	if !list.expanded(first.ID) || list.expanded(second.ID) {
 		t.Fatal("completion changed disclosure")
 	}
-	if got := strings.Join(list.renderItem(1), "\n"); !strings.Contains(got, "Searched logs") || !strings.Contains(got, "Output:") {
+	if got := ansi.Strip(strings.Join(list.renderItem(1), "\n")); !strings.Contains(got, "✓") || !strings.Contains(got, "Searched logs") || !strings.Contains(got, "Output:") {
 		t.Fatalf("completed expansion: %s", got)
 	}
 	if got := strings.Join(list.renderItem(2), "\n"); strings.Contains(got, "Output:") {
@@ -1239,8 +1267,12 @@ func TestServerStackKeepsIndependentDisclosureOnCompletion(t *testing.T) {
 	}
 	skill := disclosableToolBlock("skill")
 	skill.Tool = &agent.ToolBlock{Name: spec.Skill, Input: `{"skill_name":"logs"}`, Status: agent.ToolSuccess}
-	first.Tool.IsClientSide, second.Tool.IsClientSide = true, true
+	replace(&first, func(tool *agent.ToolBlock) { tool.IsClientSide = true })
+	replace(&second, func(tool *agent.ToolBlock) { tool.IsClientSide = true })
 	list.SetItems([]agent.Block{first, skill, second}) // Standalone client calls bound the skill.
+	if len(list.view) != 3 {
+		t.Fatalf("got %d items, want the three standalone calls", len(list.view))
+	}
 	if list.gapAfter(0) != 0 || list.gapAfter(1) != 0 {
 		t.Fatal("standalone skill loading added padding")
 	}
@@ -1350,6 +1382,10 @@ func TestClosedGroupShowsWorkInProgress(t *testing.T) {
 		thinking("t2", "Errors spike at 07:02.\nNext I will check monitors.", false),
 		server("monitors", "Searching monitors", agent.ToolRunning),
 	}
+	approved := agent.Block{ID: agent.BlockID{Scope: agent.ScopeTool, Key: "gate"}, Kind: assistant.KindToolCall, Tool: &agent.ToolBlock{
+		Name: spec.ApprovalRequest, IsClientSide: true, Status: agent.ToolSuccess,
+		Input: `{"tool_name":"search_datadog_monitors","tool_args":{},"tool_call_id":"call-1"}`,
+	}}
 	for _, tc := range []struct {
 		name         string
 		blocks       []agent.Block
@@ -1357,6 +1393,12 @@ func TestClosedGroupShowsWorkInProgress(t *testing.T) {
 		act          func(*List)
 		want, hidden []string
 	}{
+		// An approved request has not begun until the call's result replaces it.
+		{
+			name: "approved request", blocks: []agent.Block{burst[1], approved},
+			want:   []string{"Analyzed · 2 calls"},
+			hidden: []string{"✓"},
+		},
 		{
 			name: "running", blocks: burst, running: true,
 			want:   []string{"Analyzing · 2 calls · 1 running", "Errors spike at 07:02. Next I will check monitors.", "Searching monitors"},
