@@ -66,6 +66,11 @@ func terminalFor(termProgram string) string {
 // it or once bits is gone, which would only show a shell error. The -- keeps a
 // link from being read as a flag. An empty terminal means Terminal.
 //
+// Errors show in an alert, brought forward because the applet has no window:
+// macOS replaces an app's first notification with its permission banner, so
+// a fresh install would lose the first error. The alert closes itself, so the
+// applet still quits.
+//
 // NOTE: bitsInstalled counts any failure to resolve the bits path as not
 // installed. A bits in a folder macOS protects, such as Documents, Desktop,
 // Downloads, iCloud Drive or a removable volume, may make the applet ask for
@@ -89,11 +94,13 @@ func handlerScript(executable, terminal string) (string, error) {
 	try
 		set theCommand to commandFor(theURL)
 	on error
-		display notification "That link isn't a valid Bits CLI link." with title "Bits CLI"
+		activate
+		display alert "Bits CLI" message "That link isn't a valid Bits CLI link." as warning giving up after 10
 		return
 	end try
 	if not bitsInstalled() then
-		display notification "Bits CLI isn't installed anymore." with title "Bits CLI"
+		activate
+		display alert "Bits CLI" message "Bits CLI isn't installed anymore." as warning giving up after 10
 		return
 	end if
 %s
@@ -150,7 +157,7 @@ func appleScriptString(s string) string {
 
 // infoPlist replaces the one osacompile writes so the bundle claims the scheme.
 // It keeps the applet's executable, icon, type and signature. LSUIElement
-// hides the applet from the Dock while still letting it show a notification.
+// hides the applet from the Dock while still letting it show an alert.
 func infoPlist(version int) string {
 	return fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

@@ -2,11 +2,13 @@ on open location theURL
 	try
 		set theCommand to commandFor(theURL)
 	on error
-		display notification "That link isn't a valid Bits CLI link." with title "Bits CLI"
+		activate
+		display alert "Bits CLI" message "That link isn't a valid Bits CLI link." as warning giving up after 10
 		return
 	end try
 	if not bitsInstalled() then
-		display notification "Bits CLI isn't installed anymore." with title "Bits CLI"
+		activate
+		display alert "Bits CLI" message "Bits CLI isn't installed anymore." as warning giving up after 10
 		return
 	end if
 	tell application id "com.googlecode.iterm2"
