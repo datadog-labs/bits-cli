@@ -130,7 +130,7 @@ func (x *roundsExchange) follow(ctx context.Context, conversation string, emit f
 			failures++
 			var retry bool
 			if delay, retry = reconnectDelay(err, failures, replayed, refreshes); !retry {
-				return nil, false, backendError{err}
+				return nil, false, backendError{watchRefusedError{err}}
 			}
 			if !lost() {
 				return nil, false, ctx.Err()
@@ -185,19 +185,22 @@ func currentTurn(messages []assistant.Message) []assistant.Message {
 	return messages
 }
 
-// turnRunning reports whether a replayed turn is still running: it started,
-// and neither ended nor was stopped since.
-func turnRunning(turn []assistant.Message) bool {
-	running := false
-	for _, msg := range turn {
+// turnRunning reports whether a completed replay shows a main-conversation
+// turn still running. It scans backwards over non-task messages: the latest
+// turn-status or stop marker decides, and no markers means idle.
+func turnRunning(messages []assistant.Message) bool {
+	for _, msg := range slices.Backward(messages) {
+		if taskIDOf(msg) != "" {
+			continue
+		}
 		switch {
 		case msg.Content.TurnStatus != nil:
-			running = msg.Content.TurnStatus.Status == "started"
+			return msg.Content.TurnStatus.Status == "started"
 		case msg.Content.Kind() == assistant.KindStop:
-			running = false
+			return false
 		}
 	}
-	return running
+	return false
 }
 
 // turnCalls returns the client calls an ended turn left unanswered.
@@ -224,18 +227,7 @@ func (t *turn) replay(messages []assistant.Message) {
 			}
 		}
 	})
-	for i := range e.outages {
-		if after, ok := moved[e.outages[i].After]; ok {
-			e.outages[i].After = after
-		}
-	}
-	for _, task := range e.tasks {
-		for i, place := range task.Places {
-			if after, ok := moved[place.After]; ok {
-				task.Places[i].After = after
-			}
-		}
-	}
+	e.remapAnchors(moved)
 	if e.reconnecting() {
 		e.outages[len(e.outages)-1].Restored = time.Now()
 	}

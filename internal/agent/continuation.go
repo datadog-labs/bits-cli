@@ -7,12 +7,8 @@ import (
 	"github.com/datadog-labs/bits-cli/internal/assistant"
 )
 
-// CanResumeTools requires every unanswered call to opt into replay. A mixed
+// canResumeTools requires every unanswered call to opt into replay. A mixed
 // batch must not silently re-execute a file write, command, or approval gate.
-func (e *Engine) CanResumeTools(tools *ToolSet) bool {
-	return get(e, func() bool { return e.canResumeTools(tools) })
-}
-
 func (e *Engine) canResumeTools(tools *ToolSet) bool {
 	if len(e.continuation) == 0 || tools == nil {
 		return false
@@ -27,14 +23,23 @@ func (e *Engine) canResumeTools(tools *ToolSet) bool {
 
 // SettleRestoredTools marks unfinished calls that cannot resume as cancelled
 // in the local transcript, leaving conversation history unchanged, and
-// publishes the state if a block changed. It does nothing while an operation
-// is active.
-func (e *Engine) SettleRestoredTools(tools *ToolSet) {
-	_ = e.idle(func() error {
+// publishes the state if a block changed. It reports whether the loaded
+// conversation has resumable pending calls; when not, idle watching starts
+// if eligible. It does nothing while an operation is active.
+func (e *Engine) SettleRestoredTools(tools *ToolSet) bool {
+	return get(e, func() bool {
+		if e.busy {
+			return false
+		}
+		resumable := !e.readOnly && e.canResumeTools(tools)
 		if e.settleRestoredTools(tools) {
 			e.publish()
 		}
-		return nil
+		if !resumable && e.loadPending {
+			e.loadPending = false
+			e.startWatch()
+		}
+		return resumable
 	})
 }
 
@@ -45,22 +50,26 @@ func (e *Engine) settleRestoredTools(tools *ToolSet) bool {
 			resuming[call.Tool.ToolCallID] = true
 		}
 	}
-	return e.transcript.settleTools(resuming)
+	settled := e.transcript.settleTools(resuming)
+	for _, id := range settled {
+		e.settled[id] = true
+	}
+	return len(settled) > 0
 }
 
 // settleTools interrupts unfinished tools except those selected for replay.
-func (t *Transcript) settleTools(resuming map[string]bool) bool {
-	changed := false
+func (t *Transcript) settleTools(resuming map[string]bool) []BlockID {
+	var settled []BlockID
 	for _, block := range t.Blocks() {
 		tool := block.Tool
 		if tool == nil || resuming[block.ID.Key] || tool.Status.IsTerminal() {
 			continue
 		}
 		if _, updated := t.MarkToolExecuted(block.ID.Key, interruptedResult()); updated {
-			changed = true
+			settled = append(settled, block.ID)
 		}
 	}
-	return changed
+	return settled
 }
 
 // interruptedResult answers a call nobody ran or decided on.

@@ -199,10 +199,11 @@ func (m *Model) endOperation() tea.Cmd {
 		return m.startLogout()
 	case done.then == thenNewConversation:
 		return m.startNewConversation()
-	case done.kind == opRestore && done.stop != stopAll:
-		cmd := tea.Batch(notice, m.resumePendingTools())
+	case (done.kind == opRestore || done.kind == opFork) && done.completed:
+		resume := done.kind == opRestore && done.stop != stopAll
+		cmd := tea.Batch(notice, m.finishConversationLoad(resume))
 		// A resumed turn drains the queue when it completes.
-		if done.completed && !m.op.busy() && len(m.state.Queued) > 0 {
+		if resume && !m.op.busy() && len(m.state.Queued) > 0 {
 			cmd = tea.Batch(cmd, m.startTurn(m.engine.SendQueued, agent.TurnInput{}))
 		}
 		return cmd

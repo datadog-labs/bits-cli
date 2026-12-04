@@ -205,25 +205,32 @@ func (t *Transcript) appendMarkdown(msg assistant.Message) (Block, bool) {
 		return Block{}, false
 	}
 	id := BlockIDOf(msg)
+	role := assistant.RoleOf(msg.Role)
+	complete := role == assistant.RoleUser
 	if i, ok := t.index[id]; ok {
 		acc := t.accumulatorFor(id, t.blocks[i].Markdown.Content)
 		_, _ = acc.WriteString(p.Content)
 		t.blocks[i].Markdown = &assistant.MarkdownPayload{Content: acc.String()}
-		t.blocks[i].Complete = false
+		t.blocks[i].Complete = complete
 		t.revise(i)
 		return t.blocks[i], true
 	}
-	acc := t.accumulatorFor(id, "")
-	_, _ = acc.WriteString(p.Content)
+	content := p.Content
+	if !complete {
+		acc := t.accumulatorFor(id, "")
+		_, _ = acc.WriteString(p.Content)
+		content = acc.String()
+	}
 	b := Block{
 		ID:        id,
-		Role:      assistant.RoleOf(msg.Role),
+		Role:      role,
 		Kind:      assistant.KindText,
 		MessageID: msg.MessageID,
 		AgentID:   msg.AgentID,
 		CreatedAt: msg.CreatedAt,
+		Complete:  complete,
 		Error:     msg.IsError,
-		Markdown:  &assistant.MarkdownPayload{Content: acc.String()},
+		Markdown:  &assistant.MarkdownPayload{Content: content},
 	}
 	if b.Role == assistant.RoleUser {
 		var sent []assistant.ContextEntity

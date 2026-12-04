@@ -173,7 +173,7 @@ func (m *Model) applyConversationSwitchResult(msg conversationSwitchResultMsg) t
 	}
 	m.list.ScrollToBottom()
 	m.dropConversationPicker()
-	return m.resumePendingTools() // Update reconciles focus and animations after the mode change.
+	return m.finishConversationLoad(true) // Update reconciles focus and animations after the mode change.
 }
 
 func (m *Model) retryConversationOperation() tea.Cmd {
