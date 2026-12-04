@@ -112,6 +112,11 @@ func TestEnterLinkDirectory(t *testing.T) {
 		// Opening a FIFO blocks, so this row hangs, not fails, if the type
 		// check ever moves after the open.
 		{name: "FIFO", cwd: "fifo", setup: func(t *testing.T, base string) {
+			// Git Bash on Windows ships a mkfifo that succeeds without
+			// creating anything.
+			if runtime.GOOS == "windows" {
+				t.Skip("Windows has no FIFOs")
+			}
 			if out, err := exec.Command("mkfifo", filepath.Join(base, "fifo")).CombinedOutput(); err != nil {
 				t.Skipf("cannot create a FIFO: %v: %s", err, out)
 			}
