@@ -1,0 +1,195 @@
+package deeplink
+
+import (
+	"cmp"
+	"fmt"
+	"strconv"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+)
+
+// The macOS handler is an AppleScript applet: compiled from generated source,
+// it needs neither cgo nor Xcode, and receives links in its open location
+// handler.
+const (
+	appName  = "Bits CLI URL Handler.app"
+	bundleID = "com.datadoghq.bits-cli.url-handler"
+	// The applet tells terminals by bundle id, so a renamed app still works.
+	appleTerminal = "com.apple.Terminal"
+	iTerm2        = "com.googlecode.iterm2"
+	// linkChars are the only characters Build emits: url.Values escapes
+	// everything else and turns spaces into +. The applet refuses any other
+	// character before the link reaches a shell.
+	linkChars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~%+&=?/:"
+)
+
+// tellTerminal runs theCommand in a new window of each terminal. The script
+// holds only the chosen terminal's block: AppleScript loads the terminal's
+// dictionary to compile it, so a block for a terminal that is not installed
+// does not compile.
+//
+// NOTE: when Terminal is not running, do script opens its default window as
+// well as the one for the link.
+var tellTerminal = map[string]string{
+	appleTerminal: `	tell application id "com.apple.Terminal"
+		activate
+		do script theCommand
+	end tell`,
+	iTerm2: `	tell application id "com.googlecode.iterm2"
+		activate
+		set newWindow to (create window with default profile)
+		tell current session of newWindow to write text theCommand
+	end tell`,
+}
+
+// terminalFor maps TERM_PROGRAM to the terminal links open in:
+//
+//	iTerm.app      → iTerm2
+//	Apple_Terminal → Terminal
+//	anything else  → "", which keeps the previous terminal (Terminal at first)
+//
+// NOTE: a first registration from an unknown terminal stamps "", so a later
+// chat in Terminal rebuilds the same applet once.
+func terminalFor(termProgram string) string {
+	switch termProgram {
+	case "iTerm.app":
+		return iTerm2
+	case "Apple_Terminal":
+		return appleTerminal
+	}
+	return ""
+}
+
+// handlerScript is the applet's source. It never echoes a refused link, which
+// comes from outside and may be crafted to mislead, and opens no terminal for
+// it or once bits is gone, which would only show a shell error. The -- keeps a
+// link from being read as a flag. An empty terminal means Terminal.
+//
+// NOTE: bitsInstalled counts any failure to resolve the bits path as not
+// installed. A bits in a folder macOS protects, such as Documents, Desktop,
+// Downloads, iCloud Drive or a removable volume, may make the applet ask for
+// file access, and a denial reads as not installed. A package manager that
+// deletes the old version the applet points to shows the message until the
+// next chat registers the new one.
+func handlerScript(executable, terminal string) (string, error) {
+	tell, ok := tellTerminal[cmp.Or(terminal, appleTerminal)]
+	if !ok {
+		return "", fmt.Errorf("unknown terminal %q", terminal)
+	}
+	exe, err := shellQuote(executable)
+	if err != nil {
+		return "", err
+	}
+	ids := make([]string, 0, len(linkChars))
+	for _, r := range linkChars {
+		ids = append(ids, strconv.Itoa(int(r)))
+	}
+	return fmt.Sprintf(`on open location theURL
+	try
+		set theCommand to commandFor(theURL)
+	on error
+		display notification "That link isn't a valid Bits CLI link." with title "Bits CLI"
+		return
+	end try
+	if not bitsInstalled() then
+		display notification "Bits CLI isn't installed anymore." with title "Bits CLI"
+		return
+	end if
+%s
+end open location
+
+on bitsInstalled()
+	set bitsPath to %s
+	try
+		(POSIX file bitsPath) as alias
+		return true
+	on error
+		return false
+	end try
+end bitsInstalled
+
+on commandFor(theURL)
+	if not (theURL starts with %s) then error "not a Bits CLI link"
+	set codePoints to id of theURL
+	repeat with i from 1 to count of codePoints
+		if (item i of codePoints) is not in {%s} then error "unexpected character"
+	end repeat
+	return %s & quoted form of theURL
+end commandFor
+`, tell, appleScriptString(executable), appleScriptString(scheme+"://"), strings.Join(ids, ", "), appleScriptString(exe+" deep-link -- ")), nil
+}
+
+// shellQuote quotes path for the user's login shell, which may be sh, bash,
+// zsh or fish. Fish treats \\ and \' as escapes even inside single quotes, so
+// a backslash cannot be quoted for every shell; control and format characters
+// could hide what the terminal runs.
+//
+// NOTE: the command is typed into the user's shell, and this quoting covers
+// POSIX shells and fish only: csh and tcsh expand ! in the bits path, and
+// PowerShell and nushell quote differently. Links never contain ! or ', so
+// they cannot inject a command in any of them.
+func shellQuote(path string) (string, error) {
+	if !utf8.ValidString(path) {
+		return "", fmt.Errorf("bits path %q is not valid UTF-8", path)
+	}
+	if strings.IndexFunc(path, func(r rune) bool { return !unicode.IsGraphic(r) }) >= 0 {
+		return "", fmt.Errorf("bits path %q contains control characters", path)
+	}
+	if strings.Contains(path, `\`) {
+		return "", fmt.Errorf(`bits path %q contains \, which macOS terminals cannot run`, path)
+	}
+	return "'" + strings.ReplaceAll(path, "'", `'\''`) + "'", nil
+}
+
+var appleScriptQuoter = strings.NewReplacer(`\`, `\\`, `"`, `\"`)
+
+func appleScriptString(s string) string {
+	return `"` + appleScriptQuoter.Replace(s) + `"`
+}
+
+// infoPlist replaces the one osacompile writes so the bundle claims the scheme.
+// It keeps the applet's executable, icon, type and signature. LSUIElement
+// hides the applet from the Dock while still letting it show a notification.
+func infoPlist(version int) string {
+	return fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>en</string>
+	<key>CFBundleExecutable</key>
+	<string>applet</string>
+	<key>CFBundleIconFile</key>
+	<string>applet</string>
+	<key>CFBundleIdentifier</key>
+	<string>%s</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleName</key>
+	<string>Bits CLI URL Handler</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleSignature</key>
+	<string>aplt</string>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>Bits CLI link</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>%s</string>
+			</array>
+		</dict>
+	</array>
+	<key>CFBundleVersion</key>
+	<string>%d</string>
+	<key>LSUIElement</key>
+	<true/>
+	<key>NSAppleEventsUsageDescription</key>
+	<string>Bits CLI opens links from Datadog in your terminal.</string>
+</dict>
+</plist>
+`, bundleID, scheme, version)
+}
