@@ -104,6 +104,15 @@ jobs:
           security set-keychain-settings -lut 3600 "$keychain"
       - name: Test
         run: ./scripts/test.sh
+      # Registers a test link handler in the runner's Launch Services
+      # database, which developers' Macs skip, and logs what it registered.
+      - name: Test link handler
+        if: runner.os == 'macOS'
+        env:
+          # Outside the system temporary directory, where Launch Services
+          # disables apps; emptied for each job.
+          BITS_LAUNCH_SERVICES_TEST: ${{ runner.temp }}
+        run: go test -count=1 -v -run 'TestBuildApp|TestInstallHandler' ./internal/deeplink/
       # Artifacts drop file modes, so the prefixes travel as a tar.
       - name: Archive install prefixes
         env:

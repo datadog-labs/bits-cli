@@ -1,10 +1,12 @@
 package deeplink
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -20,14 +22,20 @@ const (
 )
 
 // stamp records the last registration, so a chat redoes it only when the
-// binary, the handler or where it goes changed, or when the last one was
-// incomplete.
+// binary, the terminal, the login shell, the handler or where it goes
+// changed, or when the last one was incomplete.
 //
 // NOTE: config directories that share one data directory, through
 // BITS_CONFIG_DIR, each register once, and the last one wins until another's
 // binary changes.
 type stamp struct {
-	Executable     string `json:"executable"`
+	Executable string `json:"executable"`
+	// Terminal is the terminal the handler opens links in, where the OS lets
+	// Bits choose it.
+	Terminal string `json:"terminal,omitempty"`
+	// Shell is the login shell the handler runs bits through, where it runs
+	// one.
+	Shell          string `json:"shell,omitempty"`
 	HandlerVersion int    `json:"handler_version"`
 	Scheme         string `json:"scheme"`
 	// Target is where the handler is installed, such as the desktop entry.
@@ -41,11 +49,12 @@ type stamp struct {
 }
 
 // handler is how this OS registers links. prepare checks that executable can
-// be registered without changing anything and returns where its handler goes
-// and what it holds; install puts it there and reports whether it became the
-// default.
+// be registered to open links in terminal without changing anything and
+// returns where its handler goes, what it holds and the login shell it runs
+// bits through, if any; install puts it there and reports whether it became
+// the default.
 type handler struct {
-	prepare func(executable string) (target string, entry []byte, err error)
+	prepare func(executable, terminal string) (target string, entry []byte, shell string, err error)
 	install func(ctx context.Context, target string, entry []byte) (mimeDefault bool, err error)
 }
 
@@ -84,7 +93,7 @@ func register(ctx context.Context, executable func() (string, error)) error {
 	if err != nil {
 		return err
 	}
-	return ensure(ctx, dir, exe, handler{prepare: prepareHandler, install: installHandler})
+	return ensure(ctx, dir, exe, linkTerminal(), handler{prepare: prepareHandler, install: installHandler})
 }
 
 // transient reports whether executable is a build that is deleted when it
@@ -103,9 +112,10 @@ func transient(executable, tempDir string) bool {
 	return false
 }
 
-// ensure installs the handler for executable unless the stamp in dir shows it
-// is in place. When it did not become the default, the next chat tries again.
-func ensure(ctx context.Context, dir, executable string, h handler) (err error) {
+// ensure installs the handler for executable and terminal unless the stamp in
+// dir shows it is in place. An empty terminal keeps the previous one. When it
+// did not become the default, the next chat tries again.
+func ensure(ctx context.Context, dir, executable, terminal string, h handler) (err error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
@@ -127,7 +137,7 @@ func ensure(ctx context.Context, dir, executable string, h handler) (err error) 
 
 	path := filepath.Join(dir, stampFile)
 	prev := loadStamp(path)
-	installErr := replaceHandler(ctx, path, prev, executable, h)
+	installErr := replaceHandler(ctx, path, prev, executable, terminal, h)
 	// A chat that ended and cut the install short did not fail: the stamp
 	// is unverified, so the next chat retries.
 	if installErr == nil || ctx.Err() != nil {
@@ -149,16 +159,26 @@ func ensure(ctx context.Context, dir, executable string, h handler) (err error) 
 // handler is the default, so a stamp that no longer describes the installed
 // handler never matches: a rollback to the previous binary after an
 // interrupted install registers again.
-func replaceHandler(ctx context.Context, path string, prev stamp, executable string, h handler) error {
-	target, entry, err := h.prepare(executable)
+func replaceHandler(ctx context.Context, path string, prev stamp, executable, terminal string, h handler) error {
+	terminal = cmp.Or(terminal, prev.Terminal)
+	target, entry, shell, err := h.prepare(executable, terminal)
 	if err != nil {
 		return err
 	}
-	want := stamp{Executable: executable, HandlerVersion: handlerVersion, Scheme: scheme, Target: target, MimeDefault: true}
+	want := stamp{Executable: executable, Terminal: terminal, Shell: shell, HandlerVersion: handlerVersion, Scheme: scheme, Target: target, MimeDefault: true}
 	current := prev
 	current.Failure = ""
+	// A stamp vouches only for a handler that is still there: the user may
+	// have deleted it, or a chat with another config directory may have
+	// replaced it and failed midway.
 	if current == want {
-		return nil
+		_, err := os.Stat(target)
+		if err == nil {
+			return nil
+		}
+		if !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
 	}
 	unverified := prev
 	unverified.MimeDefault = false
