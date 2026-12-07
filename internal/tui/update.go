@@ -213,7 +213,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if key, ok := msg.(tea.KeyPressMsg); ok && m.mode != ModeLogin {
 		if key.String() != "ctrl+c" {
 			m.quitConfirm.armed = false
-		} else if (m.mode != ModeChat && m.mode != ModeTermInit) || m.exitCard.open || (m.quitConfirm.armed && !m.composerHasDraft()) {
+		} else if m.ctrlCQuits() {
 			return m.quit()
 		}
 	}
@@ -249,7 +249,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case m.mode == ModeLogin:
 			cmd = m.updateLogin(msg)
 		case isCtrlC(msg):
-			cmd = m.clearDraftOrArmQuit()
+			cmd = m.handleCtrlC()
 		case m.frame.tooSmall && isUserInput(msg):
 			// Only a resize hint is visible, so input must not drive a hidden
 			// surface. System and engine messages still flow. Dismissing a
@@ -1048,30 +1048,15 @@ func (m *Model) editKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.openExitCard()
 			return m, nil
 		}
-		// Only Esc stops the turn; quitting or switching conversations leaves it running.
-		var stop tea.Cmd
-		if m.cancellable() && m.op.kind == opTurn {
-			engine, run := m.engine, m.op.run
-			stop = func() tea.Msg {
-				ctx, cancel := context.WithTimeout(context.Background(), stopTimeout)
-				defer cancel()
-				if err := engine.StopConversation(ctx, run); err != nil {
-					// A failed stop shows nothing: the turn already stopped here.
-					return nil
-				}
-				return nil
-			}
-		}
-		m.cancelOperation() // interrupt the running turn
-		return m, stop
+		return m, m.interruptOperation()
 	case "enter":
 		return m.submit()
 	case "ctrl+d":
 		// Shell convention: ctrl+d on an empty prompt is EOF and quits. With
 		// any text or attachment it falls through to the editor, which deletes
 		// the character under the cursor. While an operation runs it is ignored,
-		// so a stray press cannot drop a streaming turn: esc interrupts it and
-		// a confirmed ctrl+c still quits.
+		// so a stray press cannot drop a streaming turn: esc or ctrl+c
+		// interrupts it.
 		if m.editor.Empty() {
 			if m.op.busy() {
 				return m, nil

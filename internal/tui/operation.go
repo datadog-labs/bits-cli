@@ -232,6 +232,25 @@ func (m *Model) cancelOperation() {
 	}
 }
 
+// interruptOperation is what Esc and Ctrl+C do to a running operation: cancel
+// it here and, for a turn, ask the server to stop it too. Quitting or switching
+// conversations only cancels, leaving the server's turn running.
+func (m *Model) interruptOperation() tea.Cmd {
+	var stop tea.Cmd
+	if m.cancellable() && m.op.kind == opTurn {
+		engine, run := m.engine, m.op.run
+		stop = func() tea.Msg {
+			ctx, cancel := context.WithTimeout(context.Background(), stopTimeout)
+			defer cancel()
+			// A failed stop shows nothing: the turn already stopped here.
+			_ = engine.StopConversation(ctx, run)
+			return nil
+		}
+	}
+	m.cancelOperation()
+	return stop
+}
+
 // after queues next for when the running operation ends, and cancels the
 // operation so that happens soon.
 func (m *Model) after(next followUp) {
