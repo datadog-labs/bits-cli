@@ -168,7 +168,7 @@ func isCommandDraft(text string, attachments []editor.Attachment) bool {
 
 // startTurn starts a turn through start and shows it, or its failure.
 func (m *Model) startTurn(start func(context.Context, agent.TurnInput) (agent.RunID, error), in agent.TurnInput) tea.Cmd {
-	in.Tools, in.OnDeny = m.tools, agent.DenyContinue
+	in.Tools, in.OnDeny, in.Capabilities = m.tools, agent.DenyContinue, m.turnCapabilities()
 	ctx, cancel := context.WithCancel(context.Background())
 	if !m.begin(opTurn, cancel) {
 		return nil

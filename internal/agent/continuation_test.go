@@ -66,7 +66,7 @@ func TestResumedToolsDoNotResendTheTurnContext(t *testing.T) {
 		PermissionsMode:     ModeSkipPermissions,
 		ConversationID:      "conversation",
 		ProjectInstructions: env.NewInstructions(dir),
-		UserContext:         func(context.Context) string { return "environment" },
+		UserContext:         func(context.Context, env.Capabilities) string { return "environment" },
 	})
 	e.continuation = continuationFromHistory([]assistant.Message{user, clientCallMsg("one", "input", `{}`)})
 	collect(resumeEvents(e, t.Context(), TurnInput{Tools: set}))

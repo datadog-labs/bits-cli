@@ -1126,14 +1126,7 @@ func (m *Model) resumePendingTools() tea.Cmd {
 	if m.tools == nil || !m.engine.CanResumeTools(m.tools) {
 		return nil
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	if !m.begin(opTurn, cancel) {
-		return nil
-	}
-	run, err := m.engine.ResumePendingTools(ctx, agent.TurnInput{Tools: m.tools, OnDeny: agent.DenyContinue})
-	m.chatPhase = chat.PhaseWaiting
-	m.list.ScrollToBottom()
-	return m.watchRun(run, err)
+	return m.startTurn(m.engine.ResumePendingTools, agent.TurnInput{})
 }
 
 // applyEvent folds one engine event into the block snapshot / status. The switch

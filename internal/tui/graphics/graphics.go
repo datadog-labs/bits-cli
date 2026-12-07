@@ -53,13 +53,12 @@ func (d *Detection) Query() tea.Cmd {
 		return nil
 	}
 	d.queried = true
-	mode := os.Getenv("BITS_GRAPHICS")
-	if mode == "off" || multiplexed() {
+	disabled, force, fallback := envGraphics()
+	if disabled {
 		d.Support = Unsupported
 		return nil
 	}
-	d.force = mode == "on"
-	d.fallback = paintsPlaceholders()
+	d.force, d.fallback = force, fallback
 	return tea.Raw(ansi.KittyGraphics(
 		[]byte("AAAA"),
 		"i="+strconv.Itoa(ProbeID), "s=1", "v=1", "a=q", "t=d", "f=24",
@@ -116,6 +115,21 @@ func (s *Support) ObserveColorProfile(p colorprofile.Profile) {
 	if p < colorprofile.TrueColor {
 		*s = Unsupported
 	}
+}
+
+// LikelySupported reports whether the environment indicates inline Kitty
+// graphics support before the async terminal probe settles.
+func LikelySupported() bool {
+	disabled, force, fallback := envGraphics()
+	return !disabled && (force || fallback)
+}
+
+func envGraphics() (disabled, force, fallback bool) {
+	mode := os.Getenv("BITS_GRAPHICS")
+	if mode == "off" || multiplexed() {
+		return true, false, false
+	}
+	return false, mode == "on", paintsPlaceholders()
 }
 
 // paintsPlaceholders is the fallback when XTVERSION is ignored. Answering a=q

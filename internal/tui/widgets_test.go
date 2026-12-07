@@ -19,6 +19,7 @@ import (
 	"github.com/charmbracelet/x/ansi/kitty"
 
 	"github.com/datadog-labs/bits-cli/internal/agent"
+	"github.com/datadog-labs/bits-cli/internal/agent/env"
 	"github.com/datadog-labs/bits-cli/internal/assistant"
 	"github.com/datadog-labs/bits-cli/internal/tui/chat"
 	"github.com/datadog-labs/bits-cli/internal/tui/graphics"
@@ -613,4 +614,87 @@ func TestRemoteWidgetPreview(t *testing.T) {
 	if actions := widgetActions(m); len(actions) != 1 || actions[0] != chat.WidgetWeb || client.opens != 0 {
 		t.Fatalf("actions = %v, opens = %d", actions, client.opens)
 	}
+}
+
+func TestTurnCapabilities(t *testing.T) {
+	clearGraphicsEnv := func(t *testing.T) {
+		t.Helper()
+		for _, key := range []string{"TERM", "TERM_PROGRAM", "KITTY_WINDOW_ID", "GHOSTTY_RESOURCES_DIR", "TMUX", "STY", "ZELLIJ", "ZELLIJ_SESSION_NAME", "BITS_GRAPHICS"} {
+			t.Setenv(key, "")
+		}
+	}
+	finishTurn := func(t *testing.T, m *Model) {
+		t.Helper()
+		if m.op.run == 0 {
+			t.Fatal("turn did not start")
+		}
+		for ev := range agent.Follow(m.events, m.op.run) {
+			if ev.Err != nil {
+				t.Fatal(ev.Err)
+			}
+			m.Update(engineEventMsg{ev: ev})
+		}
+	}
+
+	t.Run("unknown graphics falls back to environment before probe settles", func(t *testing.T) {
+		clearGraphicsEnv(t)
+		t.Setenv("TERM", "xterm-ghostty")
+		backend := &skillRecordingBackend{}
+		e := agent.New(backend, agent.Config{UserContext: env.UserContext(nil, "")})
+		t.Cleanup(e.Close)
+		m := New(e, Config{Visualization: &widgetTestClient{}, InitialPrompt: "show cpu"})
+		t.Cleanup(m.Detach)
+
+		m.Init()
+		finishTurn(t, m)
+		if !strings.Contains(backend.opts.CustomUserContext, "<visualizations>supported</visualizations>") {
+			t.Fatalf("initial turn context:\n%s\nwant <visualizations>supported</visualizations>", backend.opts.CustomUserContext)
+		}
+	})
+
+	t.Run("supported when confirmed, unsupported after renderer unavailable", func(t *testing.T) {
+		clearGraphicsEnv(t)
+		backend := &skillRecordingBackend{}
+		client := &widgetTestClient{render: viz.Result{Status: viz.Status{Phase: viz.Unavailable}}}
+		e := agent.New(backend, agent.Config{UserContext: env.UserContext(nil, "")})
+		t.Cleanup(e.Close)
+		m := New(e, Config{Visualization: client})
+		t.Cleanup(m.Detach)
+
+		// Confirmed graphics sends supported even without terminal env vars (e.g. Rex over SSH).
+		m.graphics.Support = graphics.Supported
+		m.startTurn(e.StartTurn, agent.TurnInput{Message: "first"})
+		finishTurn(t, m)
+		if !strings.Contains(backend.opts.CustomUserContext, "<visualizations>supported</visualizations>") {
+			t.Fatalf("first turn context:\n%s\nwant <visualizations>supported</visualizations>", backend.opts.CustomUserContext)
+		}
+
+		// Renderer becoming unavailable downgrades the next turn to unsupported.
+		app := timeseries
+		m.state.Blocks = []agent.Block{{ID: agent.BlockID{Key: "widget"}, MessageID: "msg", Kind: assistant.KindApp, App: &app, Complete: true}}
+		m.Update(tea.WindowSizeMsg{Width: 100, Height: 40})
+		m.syncTranscript()
+		runWidgetTasks(m, m.syncWidgets())
+		m.startTurn(e.StartTurn, agent.TurnInput{Message: "second"})
+		finishTurn(t, m)
+		if !strings.Contains(backend.opts.CustomUserContext, "<visualizations>unsupported</visualizations>") {
+			t.Fatalf("second turn context:\n%s\nwant <visualizations>unsupported</visualizations>", backend.opts.CustomUserContext)
+		}
+	})
+
+	t.Run("unsupported without renderer even when graphics confirmed", func(t *testing.T) {
+		clearGraphicsEnv(t)
+		backend := &skillRecordingBackend{}
+		e := agent.New(backend, agent.Config{UserContext: env.UserContext(nil, "")})
+		t.Cleanup(e.Close)
+		m := New(e, Config{})
+		t.Cleanup(m.Detach)
+
+		m.graphics.Support = graphics.Supported
+		m.startTurn(e.StartTurn, agent.TurnInput{Message: "hi"})
+		finishTurn(t, m)
+		if !strings.Contains(backend.opts.CustomUserContext, "<visualizations>unsupported</visualizations>") {
+			t.Fatalf("turn context without renderer:\n%s\nwant <visualizations>unsupported</visualizations>", backend.opts.CustomUserContext)
+		}
+	})
 }

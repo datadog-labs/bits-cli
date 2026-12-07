@@ -359,7 +359,7 @@ type Engine struct {
 	stopped      chan struct{} // closed once the actor returns
 	instructions *env.Instructions
 	clientSkills *env.Skills
-	userContext  func(context.Context) string
+	userContext  func(context.Context, env.Capabilities) string
 }
 
 // StatusBackend is a backend that reports how it was constructed.
@@ -402,7 +402,7 @@ type Config struct {
 	// UserContext is called on each new user turn to observe current environment
 	// state. Unchanged context is suppressed after delivery. The renderer survives
 	// conversation changes; delivery tracking does not. Nil disables it.
-	UserContext func(context.Context) string
+	UserContext func(context.Context, env.Capabilities) string
 	// Reconnect follows a turn whose response stream broke after the server
 	// accepted it, through the conversation's subscription, instead of
 	// failing it. It needs a TaskBackend and applies to request rounds only.
@@ -737,6 +737,10 @@ type TurnInput struct {
 	OnDeny DenyPolicy
 	// SkillOverrides apply to this turn only.
 	SkillOverrides []assistant.SkillOverride
+	// Capabilities carries turn-time client capabilities for UserContext.
+	// NOTE: prompts queued while a run is active inherit the running turn's
+	// capabilities when drained within that run.
+	Capabilities env.Capabilities
 }
 
 // StartTurn starts one user turn and its client-tool round trips, and returns
@@ -967,7 +971,7 @@ func (e *Engine) segment(ctx context.Context, t *turn, in TurnInput, resumed []T
 		opts.Context = sentContext
 		request, err = e.prepare(ctx, in, opts, delivery, resizeNotice(imageNotices))
 	case in.Tools.needsContextOnResume(resumed):
-		request, err = e.prepare(ctx, TurnInput{}, opts, delivery, "")
+		request, err = e.prepare(ctx, TurnInput{Capabilities: in.Capabilities}, opts, delivery, "")
 	default:
 		request, err = e.prepareResume(ctx, opts, delivery)
 	}

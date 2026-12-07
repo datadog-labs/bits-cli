@@ -20,6 +20,11 @@ import (
 	"github.com/datadog-labs/bits-cli/internal/workspace"
 )
 
+// Capabilities describes turn-time client rendering capabilities.
+type Capabilities struct {
+	Visualizations bool
+}
+
 // localEnvironment is the model-facing description of the local machine. Its
 // XML encoding is the exact text sent to the assistant.
 type localEnvironment struct {
@@ -36,7 +41,10 @@ type localEnvironment struct {
 	// AppURL is the org's Datadog web origin, so links the model writes open
 	// on the user's site; it is empty when unknown.
 	AppURL string `xml:"datadog_app_url,omitempty"`
-	Note   string `xml:"note,omitempty"`
+	// Visualizations is supported or unsupported: it tells the model whether
+	// this session can render visualizations inline.
+	Visualizations string `xml:"visualizations"`
+	Note           string `xml:"note,omitempty"`
 }
 
 // noLocalAccessNote tells the model why it has no local tools and how the
@@ -51,22 +59,32 @@ type localGit struct {
 
 // UserContext returns a renderer for the local environment of ws, or for a
 // session without local access when ws is nil. Each call observes current Git
-// state without retaining delivery state.
-func UserContext(ws *workspace.Workspace, appURL string) func(context.Context) string {
-	return func(ctx context.Context) string {
-		return renderLocalEnvironment(ctx, ws, appURL)
+// state and turn capabilities without retaining delivery state.
+func UserContext(ws *workspace.Workspace, appURL string) func(context.Context, Capabilities) string {
+	return func(ctx context.Context, caps Capabilities) string {
+		return renderLocalEnvironment(ctx, ws, appURL, caps)
 	}
 }
 
-func renderLocalEnvironment(ctx context.Context, ws *workspace.Workspace, appURL string) string {
+func renderLocalEnvironment(ctx context.Context, ws *workspace.Workspace, appURL string, caps Capabilities) string {
+	viz := "unsupported"
+	if caps.Visualizations {
+		viz = "supported"
+	}
 	if ws == nil {
-		return marshalLocalEnvironment(localEnvironment{LocalAccess: "off", AppURL: appURL, Note: noLocalAccessNote})
+		return marshalLocalEnvironment(localEnvironment{
+			LocalAccess:    "off",
+			AppURL:         appURL,
+			Visualizations: viz,
+			Note:           noLocalAccessNote,
+		})
 	}
 	env := localEnvironment{
-		LocalAccess: "on",
-		CWD:         ws.Path(),
-		Platform:    runtime.GOOS + "/" + runtime.GOARCH,
-		AppURL:      appURL,
+		LocalAccess:    "on",
+		CWD:            ws.Path(),
+		Platform:       runtime.GOOS + "/" + runtime.GOARCH,
+		AppURL:         appURL,
+		Visualizations: viz,
 	}
 	if shell := ws.DefaultShellPath(); shell != "" {
 		env.Shell = filepath.Base(shell)

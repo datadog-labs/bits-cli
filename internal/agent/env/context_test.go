@@ -449,22 +449,28 @@ func TestRenderLocalEnvironment(t *testing.T) {
     <branch>feature/a&amp;b</branch>
   </git>` + shell + `
   <platform>` + runtime.GOOS + "/" + runtime.GOARCH + `</platform>
+  <visualizations>unsupported</visualizations>
 </local_environment>`
-	if got := renderLocalEnvironment(context.Background(), ws, ""); got != want {
+	if got := renderLocalEnvironment(context.Background(), ws, "", Capabilities{}); got != want {
 		t.Fatalf("rendered:\n%s\nwant:\n%s", got, want)
 	}
 	const origin = "https://acme.ap1.datadoghq.com"
 	want = strings.Replace(want, "</platform>", "</platform>\n  <datadog_app_url>"+origin+"</datadog_app_url>", 1)
-	if got := renderLocalEnvironment(context.Background(), ws, origin); got != want {
+	if got := renderLocalEnvironment(context.Background(), ws, origin, Capabilities{}); got != want {
 		t.Fatalf("rendered:\n%s\nwant:\n%s", got, want)
+	}
+	wantSupported := strings.Replace(want, "<visualizations>unsupported</visualizations>", "<visualizations>supported</visualizations>", 1)
+	if got := renderLocalEnvironment(context.Background(), ws, origin, Capabilities{Visualizations: true}); got != wantSupported {
+		t.Fatalf("rendered:\n%s\nwant:\n%s", got, wantSupported)
 	}
 	// Without local access, only what is not local remains.
 	want = `<local_environment>
   <local_access>off</local_access>
   <datadog_app_url>` + origin + `</datadog_app_url>
+  <visualizations>supported</visualizations>
   <note>` + noLocalAccessNote + `</note>
 </local_environment>`
-	if got := renderLocalEnvironment(context.Background(), nil, origin); got != want {
+	if got := renderLocalEnvironment(context.Background(), nil, origin, Capabilities{Visualizations: true}); got != want {
 		t.Fatalf("rendered:\n%s\nwant:\n%s", got, want)
 	}
 }
