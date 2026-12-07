@@ -27,10 +27,11 @@ const (
 )
 
 // terminals holds what differs per terminal: command builds the AppleScript
-// expression of theCommand from theURL, and tell runs it in a window. The
-// script holds only the chosen terminal's block: AppleScript loads the
-// terminal's dictionary to compile it, so a block for a terminal that is not
-// installed does not compile.
+// expression of theCommand from theURL, and tell runs it in a window. tell may
+// read theCommand and wasRunning, which the shared script sets before the
+// probe. The script holds only the chosen terminal's block: AppleScript loads
+// the terminal's dictionary to compile it, so a block for a terminal that is
+// not installed does not compile.
 //
 // NOTE: Terminal's default "On startup, open: New window" opens a window when
 // it launches, so a link that launches Terminal runs in that window rather
@@ -42,11 +43,12 @@ const (
 // including a launch window still busy after about 3 seconds, gets a new
 // window.
 var terminals = map[string]struct {
+	// name is the terminal as System Settings lists it under Automation.
+	name    string
 	command func(executable, shell string) (string, error)
 	tell    string
 }{
-	appleTerminal: {terminalCommand, `	set wasRunning to running of application id "com.apple.Terminal"
-	tell application id "com.apple.Terminal"
+	appleTerminal: {"Terminal", terminalCommand, `	tell application id "com.apple.Terminal"
 		activate
 		set reuse to false
 		if not wasRunning then
@@ -70,7 +72,7 @@ var terminals = map[string]struct {
 			do script theCommand
 		end if
 	end tell`},
-	iTerm2: {itermCommand, `	tell application id "com.googlecode.iterm2"
+	iTerm2: {"iTerm", itermCommand, `	tell application id "com.googlecode.iterm2"
 		activate
 		create window with default profile command theCommand
 	end tell`},
@@ -214,6 +216,29 @@ func terminalFor(termProgram string) string {
 // running a script. Every script holds it, so only one
 // script differs per terminal.
 //
+// Before the terminal's block, a probe takes the Automation prompt: macOS asks
+// for permission on the applet's first Apple Event to the terminal, and that
+// event fails or times out while the prompt is up. The probe's count windows
+// has no side effect, so it is the only event retried; retrying do script or
+// create window could run the link twice if a timed-out event was delivered
+// anyway. It counts windows because AppleScript answers running and name
+// locally, without an event. A denial shows an alert pointing to System
+// Settings, without the link. Any other failure ends the link without a
+// message: an uncaught error would show the applet's standard error dialog,
+// which never closes itself and keeps the applet running. wasRunning is read
+// before the probe, whose event launches the terminal.
+//
+// NOTE: each event has AppleScript's default 2-minute timeout, so a prompt
+// left unanswered past both attempts, about 4 minutes, ends the link silently.
+//
+// NOTE: when the probe launches the terminal, Terminal still reuses its
+// launch window, since wasRunning was read first and the probe only counts
+// windows. iTerm2 may open its own launch window, as it did when the tell
+// launched it.
+//
+// NOTE: on macOS 12 the app is called System Preferences, not System
+// Settings.
+//
 // NOTE: bitsInstalled counts any failure to resolve the bits path as not
 // installed. A bits in a folder macOS protects, such as Documents, Desktop,
 // Downloads, iCloud Drive or a removable volume, may make the applet ask for
@@ -221,7 +246,8 @@ func terminalFor(termProgram string) string {
 // deletes the old version the applet points to shows the message until the
 // next chat registers the new one.
 func handlerScript(executable, terminal, shell string) (string, error) {
-	t, ok := terminals[cmp.Or(terminal, appleTerminal)]
+	id := cmp.Or(terminal, appleTerminal)
+	t, ok := terminals[id]
 	if !ok {
 		return "", fmt.Errorf("unknown terminal %q", terminal)
 	}
@@ -246,7 +272,23 @@ func handlerScript(executable, terminal, shell string) (string, error) {
 		display alert "Bits CLI" message "Bits CLI isn't installed anymore." as warning giving up after 10
 		return
 	end if
-%s
+	set wasRunning to running of application id %[1]s
+	try
+		tell application id %[1]s to count windows
+	on error number errNum
+		if errNum is not in {-1743, -1712, -600, -609} then return
+		delay 1
+		try
+			tell application id %[1]s to count windows
+		on error number errNum
+			if errNum is -1743 then
+				activate
+				display alert "Bits CLI" message %[2]s as warning giving up after 10
+			end if
+			return
+		end try
+	end try
+%[3]s
 end open location
 
 on idleShell(procs)
@@ -266,7 +308,7 @@ on idleShell(procs)
 end idleShell
 
 on bitsInstalled()
-	set bitsPath to %s
+	set bitsPath to %[4]s
 	try
 		(POSIX file bitsPath) as alias
 		return true
@@ -276,14 +318,16 @@ on bitsInstalled()
 end bitsInstalled
 
 on commandFor(theURL)
-	if not (theURL starts with %s) then error "not a Bits CLI link"
+	if not (theURL starts with %[5]s) then error "not a Bits CLI link"
 	set codePoints to id of theURL
 	repeat with i from 1 to count of codePoints
-		if (item i of codePoints) is not in {%s} then error "unexpected character"
+		if (item i of codePoints) is not in {%[6]s} then error "unexpected character"
 	end repeat
-	return %s
+	return %[7]s
 end commandFor
-`, t.tell, appleScriptString(executable), appleScriptString(scheme+"://"), strings.Join(ids, ", "), command), nil
+`, appleScriptString(id),
+		appleScriptString("Allow Bits CLI URL Handler to control "+t.name+" in System Settings → Privacy & Security → Automation."),
+		t.tell, appleScriptString(executable), appleScriptString(scheme+"://"), strings.Join(ids, ", "), command), nil
 }
 
 // shellQuote quotes path for the user's login shell, which may be sh, bash,
