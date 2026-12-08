@@ -69,6 +69,8 @@ func TestIgnorerIgnore(t *testing.T) {
 
 		// Encoding: git drops a UTF-8 byte order mark only.
 		{"BOM before first pattern", "\ufeffbuild\r\n*.log\r\n", ".", "build", false, true},
+		{"only one leading BOM is skipped", "\ufeff\ufeffbuild", ".", "build", false, false},
+		{"second leading BOM stays in pattern", "\ufeff\ufeffbuild", ".", "\ufeffbuild", false, true},
 		{"BOM-less patterns keep U+FEFF", "x\n\ufeffbuild", ".", "build", false, false},
 	}
 
