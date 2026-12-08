@@ -10,6 +10,7 @@ github.com/alecthomas/repr,https://github.com/alecthomas/repr,MIT,Copyright (c) 
 github.com/atotto/clipboard,https://github.com/atotto/clipboard,BSD-3-Clause,Copyright (c) 2013 Ato Araki. All rights reserved.
 github.com/aymanbagabas/go-udiff,https://github.com/aymanbagabas/go-udiff,MIT AND BSD-3-Clause,Copyright (c) 2009 The Go Authors. All rights reserved.; Copyright (c) 2023 Ayman Bagabas
 github.com/aymerick/douceur,https://github.com/aymerick/douceur,MIT,Copyright (c) 2015 Aymerick JEHANNE
+github.com/bits-and-blooms/bitset,https://github.com/bits-and-blooms/bitset,BSD-3-Clause,Copyright (c) 2014 the bitset authors. All rights reserved.
 github.com/charmbracelet/colorprofile,https://github.com/charmbracelet/colorprofile,MIT,"Copyright (c) 2020-2024 Charmbracelet, Inc"
 github.com/charmbracelet/ultraviolet,https://github.com/charmbracelet/ultraviolet,MIT,"Copyright (c) 2025 Charmbracelet, Inc"
 github.com/charmbracelet/x/ansi,https://github.com/charmbracelet/x,MIT,"Copyright (c) 2023 Charmbracelet, Inc."
@@ -44,6 +45,8 @@ github.com/segmentio/asm,https://github.com/segmentio/asm,MIT,Copyright (c) 2021
 github.com/segmentio/encoding,https://github.com/segmentio/encoding,MIT,"Copyright (c) 2019 Segment.io, Inc."
 github.com/spf13/cobra,https://github.com/spf13/cobra,Apache-2.0,Copyright The Cobra Authors
 github.com/spf13/pflag,https://github.com/spf13/pflag,BSD-3-Clause,Copyright (c) 2012 Alex Ogier. All rights reserved.; Copyright (c) 2012 The Go Authors. All rights reserved.
+github.com/srwiley/oksvg,https://github.com/srwiley/oksvg,BSD-3-Clause,"Copyright (c) 2018, Steven R Wiley"
+github.com/srwiley/rasterx,https://github.com/srwiley/rasterx,BSD-3-Clause,"Copyright (c) 2018, Steven R Wiley"
 github.com/stretchr/objx,https://github.com/stretchr/objx,MIT,"Copyright (c) 2014 Stretchr, Inc.; Copyright (c) 2017-2018 objx contributors"
 github.com/stretchr/testify,https://github.com/stretchr/testify,MIT,"Copyright (c) 2012-2020 Mat Ryer, Tyler Bunnell and contributors."
 github.com/xo/terminfo,https://github.com/xo/terminfo,MIT,Copyright (c) 2016 Anmol Sethi
