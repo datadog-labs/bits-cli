@@ -1,6 +1,9 @@
 package escape
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestInlineEscapesControls(t *testing.T) {
 	if got, want := Inline("a\x00\n\x1b\x7f\u009bb"), "a␀␊␛␡\\u009Bb"; got != want {
@@ -13,6 +16,14 @@ func TestMultilinePreservesLinesAndRendersOtherControls(t *testing.T) {
 	want := "first\nM    path␍progress␈␌␋next␛[31m"
 	if got := Multiline(input); got != want {
 		t.Errorf("Multiline() = %q, want %q", got, want)
+	}
+}
+
+func TestBlankFollowsMultiline(t *testing.T) {
+	for _, value := range []string{"", " \t\n", "\r\n", " \r\n\t", "x", "\r", "done\r", "\f", "\x1b", " \u00a0"} {
+		if got, want := Blank(value), strings.TrimLeft(Multiline(value), " \n") == ""; got != want {
+			t.Errorf("Blank(%q) = %v, want %v: Multiline shows %q", value, got, want, Multiline(value))
+		}
 	}
 }
 

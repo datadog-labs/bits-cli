@@ -194,7 +194,7 @@ func TestChangeToolExpandsToTheFullDiff(t *testing.T) {
 		t.Fatalf("compact view is not the diff tail: %q", got)
 	}
 	for _, status := range []agent.ToolStatus{agent.ToolSuccess, agent.ToolRunning} {
-		block.Tool.Status = status
+		p.status = status
 		got := ansi.Strip(renderPresentedTool(block.Tool, p, renderContext{width: 80, sty: sty, disclosure: fullView}))
 		for number := 1; number <= len(lines); number++ {
 			if want := fmt.Sprintf("line%02d", number); !strings.Contains(got, want) {

@@ -221,7 +221,8 @@ func TestExecCommandDecodesEnvelopeAndBoundsOutput(t *testing.T) {
 }
 
 // A command left running reads as started, and waits and stops name the
-// command they target and what it printed since.
+// command they target and what it printed since. Output keeps its shape in
+// the compact view.
 func TestCommandToolsRenderBackgroundCommands(t *testing.T) {
 	for _, test := range []struct {
 		name, tool, input, output string
@@ -252,6 +253,31 @@ func TestCommandToolsRenderBackgroundCommands(t *testing.T) {
 		{
 			name: "waiting", tool: spec.WaitCommand, input: `{"command_id":"cmd_4f1a09c2b7e3"}`,
 			want: []string{"Waiting for command"},
+		},
+		{
+			name: "diagnostic between blank lines", tool: spec.ExecCommand, input: `{"cmd":"make"}`,
+			output: `{"status":"success","stdout":"` + strings.Repeat(`   \n`, 20) + `error: x\n` + strings.Repeat(`   \n`, 20) + `"}`,
+			want:   []string{"Ran make", "└ error: x"},
+		},
+		{
+			name: "long line counts as one", tool: spec.ExecCommand, input: `{"cmd":"make"}`,
+			output: `{"status":"success","stdout":"a\nb\n` + strings.Repeat("x", 300) + `\nc\nd"}`,
+			want:   []string{"└ a", "… +1 line\n", "d"},
+		},
+		{
+			name: "label beside its stream's first line", tool: spec.ExecCommand, input: `{"cmd":"make"}`,
+			output: `{"status":"nonzero_exit","exit_code":1,"stdout":"built\n","stderr":"\n\nerror: x\n"}`,
+			want:   []string{"stdout: built", "stderr: error: x"},
+		},
+		{
+			name: "carriage return without line feed", tool: spec.ExecCommand, input: `{"cmd":"printf 'done\\r'"}`,
+			output: `{"status":"success","stdout":"done\r"}`,
+			want:   []string{"done␍"},
+		},
+		{
+			name: "form feed alone", tool: spec.ExecCommand, input: `{"cmd":"printf '\\f'"}`,
+			output: `{"status":"success","stdout":"\f"}`,
+			want:   []string{"␌"},
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
