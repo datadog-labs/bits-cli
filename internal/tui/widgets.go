@@ -9,6 +9,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 
 	"github.com/datadog-labs/bits-cli/internal/agent"
+	"github.com/datadog-labs/bits-cli/internal/agent/env"
 	"github.com/datadog-labs/bits-cli/internal/assistant"
 	"github.com/datadog-labs/bits-cli/internal/browser"
 	"github.com/datadog-labs/bits-cli/internal/tui/chat"
@@ -48,6 +49,21 @@ func (m *Model) widgetMode() widgetMode {
 	default:
 		return widgetInline
 	}
+}
+
+func (m *Model) turnCapabilities() env.Capabilities {
+	if m.widgetMode() != widgetInline {
+		return env.Capabilities{}
+	}
+	switch m.graphics.Support {
+	case graphics.Supported:
+		return env.Capabilities{Visualizations: true}
+	case graphics.Unknown:
+		return env.Capabilities{Visualizations: graphics.LikelySupported()}
+	case graphics.Unsupported:
+		return env.Capabilities{}
+	}
+	return env.Capabilities{}
 }
 
 func (m *Model) syncWidgets() tea.Cmd {

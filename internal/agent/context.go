@@ -65,7 +65,7 @@ func (e *Engine) prepare(ctx context.Context, in TurnInput, opts assistant.SendO
 		req.opts.SkillOverrides = mergeSkillOverrides(opts.SkillOverrides, in.SkillOverrides)
 	}
 	if e.userContext != nil {
-		rendered := e.userContext(ctx)
+		rendered := e.userContext(ctx, in.Capabilities)
 		if sent := delivery.userContext; sent == nil || *sent != rendered {
 			req.userContext = rendered
 		}

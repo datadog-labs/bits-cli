@@ -52,7 +52,7 @@ func (e *Engine) Queue(in TurnInput) (QueueID, error) {
 }
 
 // SendQueued starts a turn with the prompts the queue sends first. Only in's
-// tools and policy are used.
+// tools, policy, and capabilities are used.
 func (e *Engine) SendQueued(ctx context.Context, in TurnInput) (RunID, error) {
 	var run RunID
 	err := e.idle(func() (err error) {

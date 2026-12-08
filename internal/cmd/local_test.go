@@ -98,6 +98,9 @@ func TestLocalAccessDecidesWhatTheBackendReceives(t *testing.T) {
 			if want := "<local_access>" + tc.access + "</local_access>"; !strings.Contains(sent.CustomUserContext, want) {
 				t.Errorf("context lacks %s:\n%s", want, sent.CustomUserContext)
 			}
+			if want := "<visualizations>unsupported</visualizations>"; !strings.Contains(sent.CustomUserContext, want) {
+				t.Errorf("context lacks %s:\n%s", want, sent.CustomUserContext)
+			}
 			for _, local := range []string{"Use tabs.", "deploy", dir} {
 				if got := strings.Contains(sent.CustomUserContext, local); got != tc.local {
 					t.Errorf("context has %q = %v, want %v:\n%s", local, got, tc.local, sent.CustomUserContext)

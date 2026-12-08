@@ -21,6 +21,26 @@ func terminalEnv(t *testing.T, env map[string]string) {
 	}
 }
 
+func TestLikelySupported(t *testing.T) {
+	for name, tc := range map[string]struct {
+		env  map[string]string
+		want bool
+	}{
+		"ghostty":              {env: map[string]string{"TERM": "xterm-ghostty"}, want: true},
+		"ghostty forced off":   {env: map[string]string{"TERM": "xterm-ghostty", "BITS_GRAPHICS": "off"}, want: false},
+		"unknown forced on":    {env: map[string]string{"TERM": "xterm-256color", "BITS_GRAPHICS": "on"}, want: true},
+		"forced on inside mux": {env: map[string]string{"TERM": "xterm-256color", "TMUX": "/tmp/tmux", "BITS_GRAPHICS": "on"}, want: false},
+		"unknown default":      {env: map[string]string{"TERM": "xterm-256color"}, want: false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			terminalEnv(t, tc.env)
+			if got := LikelySupported(); got != tc.want {
+				t.Fatalf("LikelySupported() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 // Answering the graphics query does not imply placeholder support, so real
 // terminal environments are pinned here. Every case is a terminal someone runs.
 func TestPaintsPlaceholders(t *testing.T) {

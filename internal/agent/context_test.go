@@ -177,7 +177,7 @@ func TestConversationInstructionsSnapshotAndReset(t *testing.T) {
 	backend := &scriptBackend{}
 	dir := t.TempDir()
 	writeInstructionTestFile(t, dir, "AGENTS.md", "original instructions")
-	engine := New(backend, Config{UserContext: func(context.Context) string { return "existing" }, ProjectInstructions: env.NewInstructions(dir)})
+	engine := New(backend, Config{UserContext: func(context.Context, env.Capabilities) string { return "existing" }, ProjectInstructions: env.NewInstructions(dir)})
 	drain(t, engine, TurnInput{Message: "visible prompt"})
 	if got := backend.opts[0].CustomUserContext; !strings.HasPrefix(got, "existing\n\n<project_instructions>\nMake sure to follow these project instructions.") || !strings.Contains(got, "original instructions") {
 		t.Fatalf("first context = %q", got)
@@ -230,7 +230,7 @@ func TestInstructionsAreNotResentOnToolContinuations(t *testing.T) {
 	}
 	dir := t.TempDir()
 	writeInstructionTestFile(t, dir, "AGENTS.md", "local instructions")
-	engine := New(backend, Config{PermissionsMode: ModeSkipPermissions, UserContext: func(context.Context) string { return "environment" }, ProjectInstructions: env.NewInstructions(dir)})
+	engine := New(backend, Config{PermissionsMode: ModeSkipPermissions, UserContext: func(context.Context, env.Capabilities) string { return "environment" }, ProjectInstructions: env.NewInstructions(dir)})
 	drain(t, engine, TurnInput{Message: "inspect", Tools: tools})
 	if len(backend.userContexts()) != 2 {
 		t.Fatalf("requests = %d", len(backend.userContexts()))
@@ -389,7 +389,7 @@ func TestClientSkillsOnlySentWithUserMessages(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	engine := New(backend, Config{PermissionsMode: ModeSkipPermissions, UserContext: func(context.Context) string { return "environment" }, ClientSkills: env.NewSkills(dir, nil)})
+	engine := New(backend, Config{PermissionsMode: ModeSkipPermissions, UserContext: func(context.Context, env.Capabilities) string { return "environment" }, ClientSkills: env.NewSkills(dir, nil)})
 	drain(t, engine, TurnInput{Message: "inspect", Tools: tools})
 	if len(backend.userContexts()) != 2 || !strings.HasPrefix(backend.userContexts()[0], "environment\n\n") || !strings.Contains(backend.userContexts()[0], "example description") || backend.userContexts()[1] != "" {
 		t.Fatalf("contexts = %q", backend.userContexts())
@@ -473,7 +473,7 @@ func TestClientSkillsDeferredUntilUserMessageAfterToolResume(t *testing.T) {
 		PermissionsMode: ModeSkipPermissions,
 		ConversationID:  "conversation",
 		ClientSkills:    skills,
-		UserContext: func(context.Context) string {
+		UserContext: func(context.Context, env.Capabilities) string {
 			renders++
 			return "environment"
 		},
@@ -512,22 +512,25 @@ func TestContextOnResumeSendsLocalContextWithToolAnswer(t *testing.T) {
 		ConversationID:      "conversation",
 		ClientSkills:        env.NewSkills(dir, nil),
 		ProjectInstructions: env.NewInstructions(dir),
-		UserContext: func(context.Context) string {
+		UserContext: func(_ context.Context, caps env.Capabilities) string {
 			renders++
+			if caps.Visualizations {
+				return "environment:viz"
+			}
 			return "environment"
 		},
 	})
 	engine.continuation = continuationFromHistory([]assistant.Message{clientCallMsg("one", "handoff", `{}`)})
-	collect(resumeEvents(engine, t.Context(), TurnInput{Tools: tools}))
+	collect(resumeEvents(engine, t.Context(), TurnInput{Tools: tools, Capabilities: env.Capabilities{Visualizations: true}}))
 	if len(backend.responses()) != 1 {
 		t.Fatalf("resumed answers = %+v", backend.responses())
 	}
 	resumed := backend.last().CustomUserContext
-	if renders != 1 || !strings.HasPrefix(resumed, "environment\n\n") || !strings.Contains(resumed, "local instructions") || !strings.Contains(resumed, "example description") {
-		t.Fatalf("resumed context = %q, want environment, project instructions, and skills catalog", resumed)
+	if renders != 1 || !strings.HasPrefix(resumed, "environment:viz\n\n") || !strings.Contains(resumed, "local instructions") || !strings.Contains(resumed, "example description") {
+		t.Fatalf("resumed context = %q, want environment:viz, project instructions, and skills catalog", resumed)
 	}
 
-	drain(t, engine, TurnInput{Message: "continue", Tools: tools})
+	drain(t, engine, TurnInput{Message: "continue", Tools: tools, Capabilities: env.Capabilities{Visualizations: true}})
 	next := backend.last().CustomUserContext
 	if renders != 2 || strings.Contains(next, "environment") || strings.Contains(next, "local instructions") || !strings.Contains(next, "example description") {
 		t.Fatalf("next turn context = %q", next)

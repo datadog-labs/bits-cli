@@ -15,6 +15,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/datadog-labs/bits-cli/internal/agent/env"
 	"github.com/datadog-labs/bits-cli/internal/assistant"
 )
 
@@ -183,8 +184,8 @@ func TestUserContextIsSentOnlyWhenTheConversationLacksIt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	env := "env-a"
-	userContext := func(context.Context) string { return env }
+	localEnv := "env-a"
+	userContext := func(context.Context, env.Capabilities) string { return localEnv }
 	engine := New(backend, Config{PermissionsMode: ModeSkipPermissions, UserContext: userContext})
 	turn := func() {
 		drain(t, engine, TurnInput{Message: "hi", Tools: tools})
@@ -192,7 +193,7 @@ func TestUserContextIsSentOnlyWhenTheConversationLacksIt(t *testing.T) {
 
 	turn() // tool call, then continuation
 	turn()
-	env = "env-b"
+	localEnv = "env-b"
 	turn()
 	if err := engine.NewConversation(); err != nil {
 		t.Fatal(err)
@@ -1065,7 +1066,7 @@ func TestStopConversationWhilePreparingHoldsThePrompt(t *testing.T) {
 		turns := 0
 		e := New(backend, Config{
 			ConversationID: "conversation",
-			UserContext: func(context.Context) string {
+			UserContext: func(context.Context, env.Capabilities) string {
 				if turns++; turns == 2 {
 					close(preparing)
 					<-prepared
