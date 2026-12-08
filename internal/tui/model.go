@@ -80,6 +80,8 @@ type Config struct {
 	Upgrade   *update.Offer // nil when this installation cannot update itself
 	// InitialPrompt is sent verbatim as the first message once chat is ready.
 	InitialPrompt string
+	// ResumeCommand constructs a terminal restart command for the active conversation.
+	ResumeCommand func(string) *tea.ProgramResume
 }
 
 // Model is the root Bubble Tea model. All state lives here and is mutated only
@@ -237,6 +239,7 @@ type Model struct {
 	// clears the engine queue, so the prompt joins it only once the restore
 	// ends, and an interrupted restore leaves it there, paused.
 	initialPrompt string
+	resumeCommand func(string) *tea.ProgramResume
 }
 
 // New builds the root model on c.Engine. When the engine is bound to a
@@ -301,6 +304,7 @@ func (m *Model) configure(c Config) {
 	m.version = c.Version
 	m.upgrade = newUpgradePrompt(c.Upgrade)
 	m.initialPrompt = c.InitialPrompt
+	m.resumeCommand = c.ResumeCommand
 	if m.openURL == nil {
 		m.openURL = browser.Open
 	}

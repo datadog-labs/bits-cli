@@ -10,6 +10,30 @@ import (
 	"github.com/datadog-labs/bits-cli/internal/agent"
 )
 
+func TestTerminalResumeFollowsConversationAndClearsOnQuit(t *testing.T) {
+	const first = "3f0d2b1c-9a4e-4f8b-b7c2-1d2e3f4a5b6c"
+	const second = "4f0d2b1c-9a4e-4f8b-b7c2-1d2e3f4a5b6c"
+	m := newBareModel(t)
+	m.configure(Config{ResumeCommand: func(id string) *tea.ProgramResume {
+		return &tea.ProgramResume{Args: []string{"bits", "--conversation", id}, Dir: "/work/project"}
+	}})
+	// Handoff from login adopts the startup terminal without losing the resume command.
+	m.adopt(newTerminal())
+	if got := m.View().ProgramResume; got != nil {
+		t.Fatalf("unbound conversation advertises a restart: %+v", got)
+	}
+	for i, id := range []string{first, second} {
+		m.Update(engineEventMsg{ev: agent.Event{Kind: agent.EventState, State: agent.State{Version: uint64(i + 1), ConversationID: id}}})
+		if got := m.View().ProgramResume; got == nil || got.Args[2] != id || got.Dir != "/work/project" {
+			t.Fatalf("restart command = %+v, want conversation %q", got, id)
+		}
+	}
+	m.quit()
+	if got := m.View().ProgramResume; got != nil {
+		t.Fatalf("closing view retained restart command: %+v", got)
+	}
+}
+
 func TestTerminalTitleAnimatesAndStops(t *testing.T) {
 	m := newBareModel(t)
 	m.mode, m.workspaceDisplayPath = ModeChat, "/work/project\x07\n"
