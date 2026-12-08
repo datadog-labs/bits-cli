@@ -31,6 +31,7 @@ var (
 	_ agent.CurrentUserBackend      = (*Fake)(nil)
 	_ agent.SkillsBackend           = (*Fake)(nil)
 	_ agent.TaskBackend             = (*Fake)(nil)
+	_ agent.AttentionBackend        = (*Fake)(nil)
 )
 
 // Fake implements agent.Backend and its optional capabilities offline.
