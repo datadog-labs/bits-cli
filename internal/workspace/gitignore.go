@@ -1,7 +1,6 @@
 package workspace
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -70,8 +69,7 @@ func (ig *Ignorer) Add(ctx context.Context, fsys fs.FS, dir string) error {
 	if ig.matcher == nil {
 		ig.matcher = gitignore.New("")
 	}
-	// Like git, drop the BOM Windows editors write, but read no other encoding.
-	ig.matcher.AddPatterns(bytes.TrimPrefix(data, []byte("\ufeff")), scope)
+	ig.matcher.AddPatterns(data, scope)
 	return nil
 }
 
