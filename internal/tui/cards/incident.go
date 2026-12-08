@@ -55,7 +55,7 @@ func incidentCard(in assistant.Incident, now time.Time) Card {
 		}
 	}
 	if !in.Created.IsZero() {
-		c.Context = append(c.Context, Span{Text: "declared " + elapsed(now.Sub(in.Created)) + " ago", Tone: Muted})
+		c.Context = append(c.Context, Span{Text: "declared " + Elapsed(now.Sub(in.Created)) + " ago", Tone: Muted})
 	}
 	c.Prompts = []string{"Summarize this incident.", "What changed before this incident started?"}
 	return c

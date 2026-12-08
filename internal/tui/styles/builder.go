@@ -194,6 +194,8 @@ func build(isDark bool, p palette) Theme {
 			OK:             feedback.Success,
 			Warn:           lipgloss.NewStyle().Foreground(lipgloss.Color(p.warning)),
 			Alert:          feedback.Error,
+			AlertPill:      lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color(p.onAccent)).Background(lipgloss.Color(p.error)).Padding(0, 1),
+			WarnPill:       lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color(p.onWarning)).Background(lipgloss.Color(p.warning)).Padding(0, 1),
 			CPU:            lipgloss.NewStyle().Foreground(lipgloss.Color(p.link)),
 			IOWait:         lipgloss.NewStyle().Foreground(lipgloss.Color(p.hostIOWait)),
 			Load:           lipgloss.NewStyle().Foreground(lipgloss.Color(p.hostLoad)),

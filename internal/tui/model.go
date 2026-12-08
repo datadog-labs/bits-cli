@@ -230,6 +230,10 @@ type Model struct {
 	// tray lists the background work running apart from the turn.
 	tray tray
 
+	// attention lists live incidents and recently alerting monitors below the
+	// resume offer, read alongside it.
+	attention attention
+
 	// version is injected so the TUI stays independent of the command layer.
 	version string
 
@@ -343,6 +347,7 @@ func newShell() *Model {
 		preview:           entityPreview{found: newExpiringCache[cards.Ref, cards.Card](entityPreviewTTL, entityPreviewMax)},
 		approvals:         make(map[string]*approvalAsk),
 		resume:            resume{now: time.Now},
+		attention:         attention{now: time.Now},
 		chatMouseMode:     chatMouseMode(),
 	}
 	m.editor.SetMenuSide(editor.MenuSide{Width: entityPreviewWidth, Shows: entityPreviewShows, Draw: m.drawEntityPreview})

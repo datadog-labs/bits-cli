@@ -33,7 +33,7 @@ func monitorCard(m assistant.Monitor, now time.Time) Card {
 		}
 		text := m.State
 		if !m.Since.IsZero() {
-			text += " for " + elapsed(now.Sub(m.Since))
+			text += " for " + Elapsed(now.Sub(m.Since))
 		}
 		c.Status = &Status{Text: text, Tone: tone}
 	}

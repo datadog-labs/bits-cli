@@ -25,7 +25,7 @@ func lookupHost(ctx context.Context, engine *agent.Engine, r Ref) (Card, error) 
 		c.Signals = []Span{{Text: "muted", Tone: Muted}}
 	}
 	if h.LastReported > 0 {
-		c.Context = []Span{{Text: "last reported " + elapsed(time.Since(time.Unix(h.LastReported, 0))) + " ago", Tone: Muted}}
+		c.Context = []Span{{Text: "last reported " + Elapsed(time.Since(time.Unix(h.LastReported, 0))) + " ago", Tone: Muted}}
 	}
 	for _, metric := range []struct {
 		kind  metricKind
