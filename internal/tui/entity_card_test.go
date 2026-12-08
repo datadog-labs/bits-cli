@@ -77,7 +77,7 @@ func TestEntityCard(t *testing.T) {
 		// What the card says is the cards package's to test; here, that the
 		// lookups reach it and the host adds its buttons.
 		{name: "a click shows the service", shows: []string{
-			"Checkout API service:checkout-api  ● critical", "! 2 monitors alerting", "team:checkout ›", " Add to message ", " Open in browser ",
+			"Checkout API service:checkout-api  ● critical", "! 2 monitors alerting", "team:checkout ›", " Add to prompt ", " Open in browser ",
 		}, focus: focusPrompt},
 		{name: "a click on the same tag closes it", then: func(t *testing.T, m *Model) {
 			if cmd := clickTag(t, m, "service:checkout-api"); m.entityCard.open() {
@@ -107,7 +107,7 @@ func TestEntityCard(t *testing.T) {
 		}, shows: []string{"host:i-0a4f  ● reporting", "CPU 62% [######....]", "I/O wait 24% [##........]", "Load 0.75", "last reported", "linux · Agent 7.58.1", "Open in browser"}, focus: focusPrompt},
 		{name: "an unknown team says so", then: func(t *testing.T, m *Model) {
 			m.Update(msgOf[entityCardMsg](t, clickTag(t, m, "team:nobody")))
-		}, shows: []string{"team:nobody  not a Datadog team"}, hides: []string{"Add to message", "Open in browser"}, focus: focusPrompt},
+		}, shows: []string{"team:nobody  not a Datadog team"}, hides: []string{"Add to prompt", "Open in browser"}, focus: focusPrompt},
 		{name: "enter on a card with nothing to press keeps the draft", then: func(t *testing.T, m *Model) {
 			m.editor.SetValue("half a thought")
 			clickTag(t, m, "team:nobody") // still looking up: no buttons
@@ -143,7 +143,7 @@ func TestEntityCard(t *testing.T) {
 			m.Update(tea.KeyPressMsg{Code: tea.KeyPgUp})
 		}, shows: []string{"Checkout API"}, focus: focusEditor},
 		{name: "a refit that hides the selection highlights where it went", then: func(_ *testing.T, m *Model) {
-			for range 3 { // from Add to message back to the link, past both prompts
+			for range 3 { // from Add to prompt back to the link, past both prompts
 				m.Update(tea.KeyPressMsg{Code: tea.KeyTab, Mod: tea.ModShift})
 				m.View()
 			}
@@ -249,18 +249,16 @@ func TestEntityCardActions(t *testing.T) {
 
 	// Until it is looked up, the entity is not added: a team's id is unknown.
 	lookup := clickTag(t, m, "service:checkout-api")
-	if text := viewText(m); !strings.Contains(text, "service:checkout-api  looking up…") || strings.Contains(text, "Add to message") {
+	if text := viewText(m); !strings.Contains(text, "service:checkout-api  looking up…") || strings.Contains(text, "Add to prompt") {
 		t.Fatalf("no loading card:\n%s", text)
 	}
 	m.Update(msgOf[entityCardMsg](t, lookup))
 	m.View()
 
-	// Open in browser is selected first; tab then enter adds the entity to
-	// the composer, which takes the keyboard for the message.
-	for _, k := range []rune{tea.KeyTab, tea.KeyEnter} {
-		m.Update(tea.KeyPressMsg{Code: k})
-		m.View()
-	}
+	// Add to prompt is selected first; enter adds the entity to the composer,
+	// which takes the keyboard for the prompt.
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m.View()
 	want := []editor.Attachment{{Type: "service", ID: "checkout-api", Label: "checkout-api"}}
 	if got := m.editor.Attachments(); !reflect.DeepEqual(got, want) || m.entityCard.open() || m.editor.Value() != "" {
 		t.Errorf("attachments = %+v, card open %v, draft %q; want %+v in an empty composer", got, m.entityCard.open(), m.editor.Value(), want)
@@ -409,7 +407,7 @@ func TestEntityCardPrompts(t *testing.T) {
 		openService(t, m)
 		m.state.Queued = append(m.state.Queued, agent.QueuedPrompt{Message: "later"})
 		m.relayout()
-		if text := viewText(m); strings.Contains(text, "› What changed") || !strings.Contains(text, " Add to message ") {
+		if text := viewText(m); strings.Contains(text, "› What changed") || !strings.Contains(text, " Add to prompt ") {
 			t.Fatalf("prompts drawn while a message would queue:\n%s", text)
 		}
 	})
@@ -492,11 +490,11 @@ func TestEntityCardLayout(t *testing.T) {
 		width, height int
 		shows, hides  []string
 	}{
-		{80, 30, []string{"ESC x", " Add to message "}, nil},                                         // the panel
-		{80, 10, []string{" Add to message "}, []string{"ESC x"}},                                    // the body without the frame
+		{80, 30, []string{"ESC x", " Add to prompt "}, nil},                                          // the panel
+		{80, 10, []string{" Add to prompt "}, []string{"ESC x"}},                                     // the body without the frame
 		{50, 30, []string{"Checkout API  ● critical", "ESC x"}, []string{"service:checkout-api  ●"}}, // a narrow title keeps the status
 		// Its title alone, which the jump-to-latest label covers here.
-		{30, 30, nil, []string{" Add to message ", "ESC x"}},
+		{30, 30, nil, []string{" Add to prompt ", "ESC x"}},
 	} {
 		t.Run(strconv.Itoa(tc.width)+"x"+strconv.Itoa(tc.height), func(t *testing.T) {
 			m := newFollowUpsModel(t, `say("`+filler+"Slow `service:checkout-api`.\\n\\n"+filler+`")`)
