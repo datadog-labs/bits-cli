@@ -86,7 +86,7 @@ func keepHTTPS(req *http.Request, via []*http.Request) error {
 }
 
 func detectStandalone(executable, buildVersion string) (backend, error) {
-	resolved, err := resolveExecutable(executable)
+	resolved, err := ResolveExecutable(executable)
 	if err != nil {
 		return nil, fmt.Errorf("%w: resolve executable: %w", ErrUnsupportedInstallation, err)
 	}
