@@ -95,7 +95,7 @@ func TestStartupExplicitAPIKeyModeDoesNotFallThroughToFakeBackend(t *testing.T) 
 		context.Background(),
 		ChatOptions{AuthMode: auth.ModeAPIKey, Site: "api.datadoghq.com", PermissionsMode: agent.ModeManual},
 		stubCredentialStore{session: validOAuthSession()},
-		localResources{workspace: testWorkspace(t), commands: exectool.NewExecService("")},
+		&localResources{workspace: testWorkspace(t), commands: exectool.NewExecService("")},
 		nil,
 		forbidDeepLinks(t),
 	)
@@ -111,7 +111,7 @@ func TestStartupMissingOAuthSelectsInteractiveLogin(t *testing.T) {
 		context.Background(),
 		ChatOptions{AuthMode: auth.ModeAuto, PermissionsMode: agent.ModeManual},
 		stubCredentialStore{err: auth.ErrNoSession},
-		localResources{workspace: testWorkspace(t), commands: exectool.NewExecService("")},
+		&localResources{workspace: testWorkspace(t), commands: exectool.NewExecService("")},
 		nil,
 		forbidDeepLinks(t),
 	)
@@ -132,7 +132,7 @@ func TestStartupCredentialStoreFailureDoesNotSelectLogin(t *testing.T) {
 		context.Background(),
 		ChatOptions{AuthMode: auth.ModeAuto, PermissionsMode: agent.ModeManual},
 		stubCredentialStore{err: storeErr},
-		localResources{workspace: testWorkspace(t), commands: exectool.NewExecService("")},
+		&localResources{workspace: testWorkspace(t), commands: exectool.NewExecService("")},
 		nil,
 		forbidDeepLinks(t),
 	)
@@ -166,7 +166,7 @@ func TestStartupStagingConfigFailureDoesNotEnterLoginPicker(t *testing.T) {
 				context.Background(),
 				ChatOptions{AuthMode: auth.ModeAuto, PermissionsMode: agent.ModeManual},
 				store,
-				localResources{workspace: workspace, commands: exectool.NewExecService("")},
+				&localResources{workspace: workspace, commands: exectool.NewExecService("")},
 				nil,
 				forbidDeepLinks(t),
 			)
@@ -204,7 +204,7 @@ func TestStartupStoredOAuthEntersChatWithConversation(t *testing.T) {
 		context.Background(),
 		ChatOptions{AuthMode: auth.ModeAuto, ConversationID: "conversation-1", PermissionsMode: agent.ModeManual},
 		&recordingCredentialStore{session: validOAuthSession()},
-		localResources{workspace: testWorkspace(t), commands: exectool.NewExecService("")},
+		&localResources{workspace: testWorkspace(t), commands: exectool.NewExecService("")},
 		nil,
 		forbidDeepLinks(t),
 	)
@@ -227,12 +227,22 @@ func TestPrintResumeHintOnlyForValidConversationID(t *testing.T) {
 		true:  " --disable-local-access",
 	} {
 		out.Reset()
-		if err := printResumeHint(&out, ChatOptions{ConversationID: valid, DisableLocalAccess: disabled}); err != nil {
+		if err := printResumeHint(&out, ChatOptions{ConversationID: valid, DisableLocalAccess: disabled}, ""); err != nil {
 			t.Fatal(err)
 		}
 		if want := "Resume this conversation with: bits --conversation " + valid + flags + "\n"; out.String() != want {
 			t.Fatalf("disabled=%v: hint = %q, want %q", disabled, out.String(), want)
 		}
+	}
+
+	// After /cd it changes into the final directory, quoted so spaces, quotes,
+	// and control characters stay inert.
+	out.Reset()
+	if err := printResumeHint(&out, ChatOptions{ConversationID: valid}, "/tmp/it's a dir\x1b[2J"); err != nil {
+		t.Fatal(err)
+	}
+	if want := `Resume this conversation with: cd '/tmp/it'\''s a dir?[2J' && bits --conversation ` + valid + "\n"; out.String() != want {
+		t.Fatalf("hint after /cd = %q, want %q", out.String(), want)
 	}
 
 	for name, id := range map[string]string{
@@ -242,7 +252,7 @@ func TestPrintResumeHintOnlyForValidConversationID(t *testing.T) {
 		"not a uuid":      "conversation-1",
 	} {
 		out.Reset()
-		if err := printResumeHint(&out, ChatOptions{ConversationID: id}); err != nil {
+		if err := printResumeHint(&out, ChatOptions{ConversationID: id}, "/tmp/elsewhere"); err != nil {
 			t.Fatal(err)
 		}
 		if out.Len() != 0 {

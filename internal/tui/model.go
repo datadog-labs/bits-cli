@@ -58,13 +58,17 @@ type Config struct {
 	ToolUI        *tools.UI
 	// Commands runs the commands the assistant leaves in the background; nil
 	// when it cannot run commands.
-	Commands       Commands
-	Version        string
-	Workspace      *workspace.Workspace
-	EntitySearcher EntitySearcher
-	OpenURL        func(context.Context, string) error
-	Logout         LogoutFunc
-	Upgrade        *update.Offer // nil when this installation cannot update itself
+	Commands  Commands
+	Version   string
+	Workspace *workspace.Workspace
+	// ChangeDirectory makes dir the session's workspace for engine's later
+	// turns and returns it with the tools rebuilt on it; nothing changes on
+	// error. Nil when the session cannot change directory.
+	ChangeDirectory func(engine *agent.Engine, dir string) (*workspace.Workspace, *agent.ToolSet, error)
+	EntitySearcher  EntitySearcher
+	OpenURL         func(context.Context, string) error
+	Logout          LogoutFunc
+	Upgrade         *update.Offer // nil when this installation cannot update itself
 	// InitialPrompt is sent verbatim as the first message once chat is ready.
 	InitialPrompt string
 }
@@ -84,6 +88,7 @@ type Model struct {
 	status               statusview.Model
 	workspace            *workspace.Workspace
 	workspaceDisplayPath string
+	changeDirectory      func(*agent.Engine, string) (*workspace.Workspace, *agent.ToolSet, error)
 	fileSearchSession    *workspace.FileSearchSession
 	fileSearchQuery      string
 	fileSearchGeneration uint64
@@ -309,6 +314,7 @@ func (m *Model) configure(configs []Config) {
 		m.toolUI = configs[0].ToolUI
 		m.backgroundCommands.source = configs[0].Commands
 		m.workspace = configs[0].Workspace
+		m.changeDirectory = configs[0].ChangeDirectory
 		if m.workspace != nil {
 			m.workspaceDisplayPath = m.workspace.DisplayPath()
 		}

@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 	"sync"
+	"unicode"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/datadog-labs/bits-cli/internal/agent"
@@ -17,6 +19,7 @@ import (
 	loginui "github.com/datadog-labs/bits-cli/internal/tui/login"
 	"github.com/datadog-labs/bits-cli/internal/update"
 	"github.com/datadog-labs/bits-cli/internal/version"
+	"github.com/datadog-labs/bits-cli/internal/workspace"
 )
 
 func printLoggedOut(w io.Writer) error {
@@ -35,7 +38,8 @@ func runChat(parent context.Context, opts ChatOptions, stdout, stderr io.Writer)
 	// Commands may outlive the turn that started them, never the chat.
 	defer func() { err = errors.Join(err, local.Close()) }()
 	links := newDeepLinks(ctx, opts.NoDeepLinkRegistration, version.Build(), deeplink.Register)
-	root, err := startupModel(ctx, opts, local, checker.Offer(ctx, !opts.NoUpdateCheck), links)
+	start := local.workspace
+	root, err := startupModel(ctx, opts, &local, checker.Offer(ctx, !opts.NoUpdateCheck), links)
 	if err != nil {
 		return err
 	}
@@ -78,7 +82,12 @@ func runChat(parent context.Context, opts ChatOptions, stdout, stderr io.Writer)
 	// The conversation id is the server-side handle the Assistant API restores via
 	// --conversation; there is no local session store yet.
 	opts.ConversationID = m.ConversationID()
-	if err := printResumeHint(stdout, opts); err != nil {
+	// After /cd the conversation resumes where it left off, not where it began.
+	resumeDir := ""
+	if local.workspace != start {
+		resumeDir = local.workspace.Path()
+	}
+	if err := printResumeHint(stdout, opts, resumeDir); err != nil {
 		return err
 	}
 	return upgradeErr
@@ -87,17 +96,33 @@ func runChat(parent context.Context, opts ChatOptions, stdout, stderr io.Writer)
 // printResumeHint prints the command that resumes opts.ConversationID, only for
 // a backend-shaped id. The command keeps the options the conversation must not
 // lose: resuming with local access on would open the workspace in a
-// conversation the user meant to keep Datadog only.
-func printResumeHint(w io.Writer, opts ChatOptions) error {
+// conversation the user meant to keep Datadog only. A non-empty dir, the
+// directory the chat ended in, is changed into first.
+func printResumeHint(w io.Writer, opts ChatOptions, dir string) error {
 	if !agent.ValidConversationID(opts.ConversationID) {
 		return nil
 	}
 	command := "bits --conversation " + opts.ConversationID
+	if dir != "" {
+		command = "cd " + shellQuote(dir) + " && " + command
+	}
 	if opts.DisableLocalAccess {
 		command += " --" + disableLocalAccessFlag
 	}
 	_, err := fmt.Fprintf(w, "Resume this conversation with: %s\n", command)
 	return err
+}
+
+// shellQuote single-quotes s for POSIX shells. Control characters become ?,
+// so a directory name cannot write terminal escapes into the hint.
+func shellQuote(s string) string {
+	s = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return '?'
+		}
+		return r
+	}, s)
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 // deepLinks registers the link handler once a chat has sent to the backend,
@@ -167,16 +192,20 @@ func (d *deepLinks) report(w io.Writer) error {
 	}
 }
 
-func startupModel(ctx context.Context, opts ChatOptions, local localResources, upgrade *update.Offer, links *deepLinks) (*tui.Model, error) {
+func startupModel(ctx context.Context, opts ChatOptions, local *localResources, upgrade *update.Offer, links *deepLinks) (*tui.Model, error) {
 	return startupModelWithStore(ctx, opts, auth.DefaultStore(), local, upgrade, links)
 }
 
 // startupModelWithStore watches every engine it builds with links, unless
 // links is nil.
-func startupModelWithStore(ctx context.Context, opts ChatOptions, store auth.CredentialStore, local localResources, upgrade *update.Offer, links *deepLinks) (*tui.Model, error) {
+// /cd changes local to the new directory, so the caller closes the workspace
+// the chat ended in.
+func startupModelWithStore(ctx context.Context, opts ChatOptions, store auth.CredentialStore, local *localResources, upgrade *update.Offer, links *deepLinks) (*tui.Model, error) {
 	toolUI := tools.NewUI()
-	clientTools := append(local.tools(), tools.NewAskUserQuestionTool(toolUI), tools.NewHandoffTool())
-	toolSet, err := agent.NewToolSet(clientTools...)
+	toolSetOn := func(l localResources) (*agent.ToolSet, error) {
+		return agent.NewToolSet(append(l.tools(), tools.NewAskUserQuestionTool(toolUI), tools.NewHandoffTool())...)
+	}
+	toolSet, err := toolSetOn(*local)
 	if err != nil {
 		return nil, err
 	}
@@ -191,6 +220,9 @@ func startupModelWithStore(ctx context.Context, opts ChatOptions, store auth.Cre
 		Commands:      local.backgroundCommands(),
 		Version:       version.Build(),
 		Workspace:     local.workspace,
+		ChangeDirectory: func(engine *agent.Engine, dir string) (*workspace.Workspace, *agent.ToolSet, error) {
+			return local.changeDirectory(engine, dir, toolSetOn)
+		},
 		Upgrade:       upgrade,
 		InitialPrompt: opts.InitialPrompt,
 		Logout: func(logoutCtx context.Context) (bool, error, error) {

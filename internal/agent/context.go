@@ -117,6 +117,17 @@ func (e *Engine) prepareResume(ctx context.Context, opts assistant.SendOptions, 
 	return req, nil
 }
 
+// SetUserContext replaces the environment renderer of later turns, such as
+// after the session changes its working directory. The next user turn sends
+// the new context, since it differs from the one delivered. It fails while an
+// operation holds the engine, so one turn never mixes two environments.
+func (e *Engine) SetUserContext(render func(context.Context, env.Capabilities) string) error {
+	return e.idle(func() error {
+		e.userContext = render
+		return nil
+	})
+}
+
 // pendingInstructions returns the project instructions update the
 // conversation still needs, or nil once delivered.
 func (e *Engine) pendingInstructions(ctx context.Context, resumed bool, delivery contextDelivery) (*string, error) {

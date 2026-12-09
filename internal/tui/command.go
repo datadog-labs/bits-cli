@@ -42,6 +42,7 @@ const (
 	commandUpdate
 	commandSkillsLibrary
 	commandStopCommands
+	commandCd
 )
 
 type commandDefinition struct {
@@ -75,6 +76,12 @@ var commandDefinitions = []commandDefinition{
 		name:                  "resume",
 		activeOperationPolicy: commandRejectedDuringOperation,
 		description:           "resume a conversation",
+	},
+	{
+		id:                    commandCd,
+		name:                  "cd",
+		activeOperationPolicy: commandRejectedDuringOperation,
+		description:           "change the working directory",
 	},
 	{
 		id:                    commandStatus,
@@ -219,7 +226,7 @@ func (m *Model) dispatchCommand(name, argument string) (tea.Model, tea.Cmd) {
 	if m.op.busy() {
 		switch definition.activeOperationPolicy {
 		case commandRejectedDuringOperation:
-			if definition.id == commandCopy || definition.id == commandExport {
+			if definition.id == commandCopy || definition.id == commandExport || definition.id == commandCd {
 				return m, m.postNotice(notice(chat.NoticeWarn, nil, "Wait for the current operation to finish before using /%s.", definition.name))
 			}
 			return m, m.postNotice(notice(chat.NoticeWarn, nil, "Command unavailable during an active operation: /%s", name))
@@ -274,6 +281,8 @@ func (m *Model) dispatchCommand(name, argument string) (tea.Model, tea.Cmd) {
 		return m, tea.Batch(m.stopCompletionSearches(), m.switchTurbo(strings.ToLower(argument)))
 	case commandUpdate:
 		return m.requestUpgrade()
+	case commandCd:
+		return m, m.cd(argument)
 	case commandStopCommands:
 		return m, m.postNotice(notice(chat.NoticeInfo, nil, "%s", stopCommandsNotice(m.backgroundCommands.stopAll())))
 	default:
