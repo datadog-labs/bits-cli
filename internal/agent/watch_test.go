@@ -27,6 +27,7 @@ type watchBackend struct {
 	eofStep      int
 	refreshes    bool
 	rejectErr    error
+	onSend       func(context.Context, any, assistant.SendOptions) (string, error)
 	subs, active atomic.Int32
 	mu           sync.Mutex
 	watched      []string
@@ -77,6 +78,9 @@ func (b *watchBackend) Subscribe(ctx context.Context, id string, _ assistant.Sub
 }
 
 func (b *watchBackend) Send(ctx context.Context, msg any, o assistant.SendOptions, fn func(assistant.AssistantResponse) error) (string, error) {
+	if b.onSend != nil {
+		return b.onSend(ctx, msg, o)
+	}
 	if b.rejectErr != nil {
 		return o.ConversationID, b.rejectErr
 	}
@@ -297,6 +301,212 @@ func TestWatchPreservesStateAcrossReplay(t *testing.T) {
 			}
 		})
 	}
+
+	for _, tc := range []struct {
+		name    string
+		history []assistant.Message
+		prompts []string
+		cancel  bool // cancel first prompt before any response byte
+		replay  []assistant.Message
+		want    []string
+	}{
+		{
+			name:    "saved before cancel",
+			history: rejectHist,
+			prompts: []string{"interrupted"},
+			cancel:  true,
+			replay:  append(slices.Clone(rejectHist), wUser("u-saved", "interrupted"), textMsg("a-saved", "saved reply")),
+			want:    []string{"previous", "interrupted"},
+		},
+		{
+			name:    "same text as earlier saved",
+			history: rejectHist,
+			prompts: []string{"previous"},
+			replay:  rejectHist,
+			want:    []string{"previous", "previous"},
+		},
+		{
+			name:    "two identical one saved",
+			history: rejectHist,
+			prompts: []string{"repeat", "repeat"},
+			replay:  append(slices.Clone(rejectHist), wUser("u-saved", "repeat")),
+			want:    []string{"previous", "repeat", "repeat"},
+		},
+		{
+			name:    "two identical retired keep tail anchor",
+			history: rejectHist,
+			prompts: []string{"retry", "retry", "after both"},
+			replay:  append(slices.Clone(rejectHist), wUser("u-s1", "retry"), wUser("u-s2", "retry")),
+			want:    []string{"previous", "retry", "retry", "after both"},
+		},
+	} {
+		syncRun(t, "rejected/"+tc.name, func(t *testing.T) {
+			replays := [][]assistant.Message{tc.history}
+			for range len(tc.prompts) - 1 {
+				replays = append(replays, tc.history)
+			}
+			replays = append(replays, tc.replay, tc.replay)
+			b := &watchBackend{history: tc.history, replays: replays, rejectErr: errors.New("rejected"), eofStep: len(tc.prompts) + 1}
+			e := wEngine(t, b, Config{Reconnect: true})
+			mustInstall(t, e, watchConvA, false, true)
+			synctest.Wait()
+			for i, p := range tc.prompts {
+				if tc.cancel && i == 0 {
+					sent := make(chan struct{})
+					b.onSend = func(ctx context.Context, _ any, o assistant.SendOptions) (string, error) {
+						close(sent)
+						<-ctx.Done()
+						return o.ConversationID, ctx.Err()
+					}
+					events, unsub := e.Subscribe()
+					turnCtx, cancel := context.WithCancel(context.Background())
+					run, err := e.StartTurn(turnCtx, TurnInput{Message: p})
+					if err != nil {
+						t.Fatalf("StartTurn: %v", err)
+					}
+					<-sent
+					cancel()
+					for ev := range events {
+						if ev.Run == run && ev.Kind == EventCanceled {
+							break
+						}
+					}
+					unsub()
+					b.onSend = nil
+				} else {
+					drain(t, e, TurnInput{Message: p})
+				}
+				synctest.Wait()
+			}
+			for pass := range 2 {
+				if pass == 1 {
+					time.Sleep(reconnectBase)
+					synctest.Wait()
+				}
+				blocks := e.State().Blocks
+				var got []string
+				for _, blk := range blocks {
+					if blk.Role == assistant.RoleUser && blk.Markdown != nil {
+						got = append(got, blk.Markdown.Content)
+					}
+				}
+				if !slices.Equal(got, tc.want) {
+					t.Fatalf("pass %d: prompts=%q, want %q", pass, got, tc.want)
+				}
+				if tc.name == "same text as earlier saved" {
+					if last := blocks[len(blocks)-1]; last.ID.Scope != ScopeLocal || last.Markdown == nil || last.Markdown.Content != "previous" {
+						t.Fatalf("pass %d: unsaved same-text prompt lost position: last=%+v", pass, last)
+					}
+				}
+			}
+		})
+	}
+
+	syncRun(t, "rejected/after unreplayed acknowledged", func(t *testing.T) {
+		replay := []assistant.Message{wUser("u1", "retry"), textMsg("a1", "first reply")}
+		b := &watchBackend{
+			scriptBackend: scriptBackend{rounds: [][]assistant.Message{{textMsg("a1", "first reply")}}},
+			replays:       [][]assistant.Message{replay},
+			gate:          make(chan struct{}),
+			eofStep:       2,
+		}
+		e := wEngine(t, b, Config{Reconnect: true, ConversationID: watchConvA})
+		drain(t, e, TurnInput{Message: "retry"})
+		synctest.Wait()
+		b.rejectErr = errors.New("rejected")
+		drain(t, e, TurnInput{Message: "retry"})
+		synctest.Wait()
+		for pass := range 2 {
+			if pass == 1 {
+				time.Sleep(reconnectBase)
+				synctest.Wait()
+			}
+			blocks := e.State().Blocks
+			var got []string
+			for _, blk := range blocks {
+				if blk.Role == assistant.RoleUser && blk.Markdown != nil {
+					got = append(got, blk.Markdown.Content)
+				}
+			}
+			if !slices.Equal(got, []string{"retry", "retry"}) {
+				t.Fatalf("pass %d: prompts=%q, want [retry retry]", pass, got)
+			}
+			if last := blocks[len(blocks)-1]; last.ID.Scope != ScopeLocal || last.Markdown == nil || last.Markdown.Content != "retry" {
+				t.Fatalf("pass %d: failed retry lost local block: last=%+v", pass, last)
+			}
+		}
+	})
+
+	syncRun(t, "stopped turn shows saved follow-up on replay", func(t *testing.T) {
+		replay := []assistant.Message{
+			wUser("u1", "go"),
+			clientCallMsg("tc-1", "read_file", "{}"),
+			wResp("tr-1", "tc-1", "read_file", "cancelled"),
+			textMsg("f1", "saved follow-up"),
+		}
+		b := &watchBackend{
+			scriptBackend: scriptBackend{rounds: [][]assistant.Message{
+				{clientCallMsg("tc-1", "read_file", "{}")},
+				{textMsg("f1", "saved follow-up")},
+			}},
+			replays: [][]assistant.Message{replay},
+		}
+		tools := mustTools(t, Tool{
+			Definition: assistant.ClientTool{Name: "read_file"},
+			Approval: func(ToolCall) (ApprovalRequirement, bool) {
+				return ApprovalRequirement{Key: ApprovalKey{Tool: "read_file"}}, true
+			},
+			Handler: func(context.Context, ToolCall) (ToolResult, error) { return ToolResult{Output: "ran"}, nil },
+		})
+		e := wEngine(t, b, Config{Reconnect: true, ConversationID: watchConvA, PermissionsMode: ModeManual})
+		events, unsub := e.Subscribe()
+		t.Cleanup(unsub)
+		run, err := e.StartTurn(context.Background(), TurnInput{Message: "go", Tools: tools})
+		if err != nil {
+			t.Fatalf("StartTurn: %v", err)
+		}
+		synctest.Wait()
+		if err := e.StopTools(); err != nil {
+			t.Fatalf("StopTools: %v", err)
+		}
+		for ev := range events {
+			if ev.Run == run && ev.Kind == EventDone {
+				break
+			}
+		}
+		synctest.Wait()
+		if blk := wBlock(e, "f1"); blk.Markdown == nil || blk.Markdown.Content != "saved follow-up" {
+			t.Fatalf("replay did not show saved follow-up: %+v", blk)
+		}
+	})
+
+	syncRun(t, "usage updated on unchanged blocks", func(t *testing.T) {
+		withUsage := func(used, in int) []assistant.Message {
+			m := textMsg("a1", "done")
+			inVal := in
+			m.Results = &assistant.Results{Usage: &assistant.Usage{TokensUsed: used, MaxTokens: 1000, InputTokens: &inVal}}
+			return []assistant.Message{wUser("u1", "hi"), m}
+		}
+		base := []assistant.Message{wUser("u1", "hi"), textMsg("a1", "done")}
+		b := &watchBackend{
+			history: base,
+			replays: [][]assistant.Message{withUsage(500, 300), withUsage(500, 300)},
+			eofStep: 1,
+		}
+		e := wEngine(t, b, Config{Reconnect: true})
+		mustInstall(t, e, watchConvA, false, true)
+		synctest.Wait()
+		got := e.State().Usage
+		if got == nil || got.TokensUsed != 500 || got.InputTokens == nil || *got.InputTokens != 300 {
+			t.Fatalf("after usage-only replay: usage=%+v, want 500/300", got)
+		}
+		ver := e.State().Version
+		time.Sleep(reconnectBase)
+		synctest.Wait()
+		if b.subs.Load() != 2 || e.State().Version != ver {
+			t.Fatalf("identical usage replay published: subs=%d ver=%d->%d", b.subs.Load(), ver, e.State().Version)
+		}
+	})
 
 	errMsg := func(id, s string) assistant.Message { m := textMsg(id, s); m.IsError = true; return m }
 	for _, tc := range []struct {

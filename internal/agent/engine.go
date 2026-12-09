@@ -964,6 +964,7 @@ func (e *Engine) segment(ctx context.Context, t *turn, in TurnInput, resumed []T
 				sent = sentContext.Entities
 			}
 			t.promptAfter = lastBlockID(e.transcript)
+			t.promptNeed = userPromptCount(e.transcript.Blocks(), in.Message) + 1
 			t.prompt = e.transcript.AppendUser(in.Message, sent).ID
 			e.emit(run, Event{Kind: EventState, State: e.state()})
 		}
@@ -1021,7 +1022,7 @@ func (t *turn) conclude(err error) Event {
 	e.discoverTasks()
 	if t.prompt != (BlockID{}) {
 		if i, ok := e.transcript.index[t.prompt]; ok {
-			e.rejected = append(e.rejected, rejectedPrompt{block: e.transcript.blocks[i], after: t.promptAfter})
+			e.rejected = append(e.rejected, rejectedPrompt{block: e.transcript.blocks[i], after: t.promptAfter, need: t.promptNeed})
 		}
 		t.prompt = BlockID{}
 	}
@@ -1347,6 +1348,7 @@ type turn struct {
 	// further content until the exchange ends.
 	stopRequested       bool
 	prompt, promptAfter BlockID // local user block until the backend accepts the turn
+	promptNeed          int     // saved copies of the prompt text needed to retire it
 }
 
 // drive runs the exchange on the actor and executes its calls, serving
