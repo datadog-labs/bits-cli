@@ -20,11 +20,19 @@ import (
 
 func TestPrintLoggedOutUsesOneSuccessMessage(t *testing.T) {
 	var out bytes.Buffer
-	if err := printLoggedOut(&out); err != nil {
+	if err := printLoggedOut(&out, ""); err != nil {
 		t.Fatal(err)
 	}
 	if got, want := out.String(), "Logged out of Bits.\n"; got != want {
 		t.Fatalf("logout output = %q, want %q", got, want)
+	}
+
+	out.Reset()
+	if err := printLoggedOut(&out, "staging"); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := out.String(), "Logged out of Bits (org \"staging\").\n"; got != want {
+		t.Fatalf("named logout output = %q, want %q", got, want)
 	}
 }
 
@@ -379,4 +387,55 @@ func TestDeepLinksReportWithoutRegistration(t *testing.T) {
 		t.Fatalf("report = %q, %v; want nothing", out.String(), err)
 	}
 	links.once.Do(func() { t.Fatal("registration could still start after report") })
+}
+
+func TestPrintResumeHintPreservesOrg(t *testing.T) {
+	const id = "3fa85f64-5717-4562-b3fc-2c963f66afa6"
+	tests := []struct {
+		name string
+		opts ChatOptions
+		want string
+	}{
+		{
+			name: "default org omitted when not pinned",
+			opts: ChatOptions{AuthMode: auth.ModeAuto, Org: auth.DefaultOrg, ConversationID: id},
+			want: "Resume this conversation with: bits --conversation " + id + "\n",
+		},
+		{
+			name: "default org preserved when pinned",
+			opts: ChatOptions{AuthMode: auth.ModeAuto, Org: auth.DefaultOrg, PinDefaultOrg: true, ConversationID: id},
+			want: "Resume this conversation with: bits --org default --conversation " + id + "\n",
+		},
+		{
+			name: "named org preserved",
+			opts: ChatOptions{AuthMode: auth.ModeAuto, Org: "staging", ConversationID: id},
+			want: "Resume this conversation with: bits --org staging --conversation " + id + "\n",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var out bytes.Buffer
+			if err := printResumeHint(&out, tt.opts); err != nil {
+				t.Fatal(err)
+			}
+			if out.String() != tt.want {
+				t.Fatalf("got %q, want %q", out.String(), tt.want)
+			}
+		})
+	}
+}
+
+func TestStartupModelExplicitMissingNamedOrgFailsFast(t *testing.T) {
+	clearStagingEnv(t)
+	t.Setenv("BITS_FAKE_BACKEND", "")
+	t.Setenv("BITS_VIZ", "off")
+	store := stubCredentialStore{err: auth.ErrNoSession}
+	_, err := startupModelWithStore(context.Background(), ChatOptions{
+		AuthMode:    auth.ModeAuto,
+		Org:         "typo",
+		OrgExplicit: true,
+	}, store, localResources{}, nil, nil)
+	if err == nil || !strings.Contains(err.Error(), `no saved login named "typo"`) || !strings.Contains(err.Error(), "bits login --org typo") {
+		t.Fatalf("startupModelWithStore missing explicit org err = %v", err)
+	}
 }

@@ -48,11 +48,13 @@ var ErrLoginRequired = errors.New("OAuth login is required")
 
 // ClientOptions selects and configures one authentication path.
 type ClientOptions struct {
-	Mode    auth.Mode
-	Store   auth.CredentialStore
-	APIKey  string
-	AppKey  string
-	APISite string
+	Mode          auth.Mode
+	Store         auth.CredentialStore
+	Org           string
+	PinDefaultOrg bool
+	APIKey        string
+	AppKey        string
+	APISite       string
 }
 
 // conversationFromArg reads --conversation, which takes an ID or a link whose
@@ -70,15 +72,24 @@ func conversationFromArg(arg string) string {
 // Its configuration is checked first, before authenticating, as
 // NewAuthenticatedClient checks its own.
 func newEngine(ctx context.Context, opts ChatOptions, workspace *workspace.Workspace, store auth.CredentialStore) (*agent.Engine, error) {
+	engine, _, err := newEngineWithClient(ctx, opts, workspace, store)
+	return engine, err
+}
+
+func newEngineWithClient(ctx context.Context, opts ChatOptions, workspace *workspace.Workspace, store auth.CredentialStore) (*agent.Engine, *assistant.Client, error) {
 	config, err := engineConfig(opts, workspace)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	b, err := newBackend(ctx, opts, store)
+	b, client, err := newBackendWithClient(ctx, opts, store)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return newEngineOn(ctx, b, config, workspace)
+	engine, err := newEngineOn(ctx, b, config, workspace)
+	if err != nil {
+		return nil, nil, err
+	}
+	return engine, client, nil
 }
 
 // engineConfig is the engine configuration opts and workspace select, apart
@@ -106,27 +117,36 @@ func engineConfig(opts ChatOptions, workspace *workspace.Workspace) (agent.Confi
 // backend so an invalid automation invocation cannot silently become a demo
 // session.
 func newBackend(ctx context.Context, opts ChatOptions, store auth.CredentialStore) (agent.Backend, error) {
+	b, _, err := newBackendWithClient(ctx, opts, store)
+	return b, err
+}
+
+func newBackendWithClient(ctx context.Context, opts ChatOptions, store auth.CredentialStore) (agent.Backend, *assistant.Client, error) {
 	switch opts.AuthMode {
 	case auth.ModeAuto:
 		if os.Getenv("BITS_FAKE_BACKEND") == "1" {
-			return fake.New(), nil
+			f := fake.New()
+			if !auth.IsDefaultOrg(opts.Org) {
+				f.Org = opts.Org
+			}
+			return f, nil, nil
 		}
 	case auth.ModeAPIKey:
 		// Continue below; API-key mode must validate its explicit credentials.
 	default:
-		return nil, fmt.Errorf("unsupported authentication mode %q", opts.AuthMode)
+		return nil, nil, fmt.Errorf("unsupported authentication mode %q", opts.AuthMode)
 	}
 	client, err := NewAuthenticatedClient(ctx, clientOptions(opts, store))
 	if err != nil {
 		if opts.AuthMode == auth.ModeAPIKey {
-			return nil, fmt.Errorf("authenticate with API/app keys: %w", err)
+			return nil, nil, fmt.Errorf("authenticate with API/app keys: %w", err)
 		}
-		return nil, err
+		return nil, nil, err
 	}
 	if useSubagents() {
-		return assistant.NewMultiAgentClient(client), nil
+		return assistant.NewMultiAgentClient(client), client, nil
 	}
-	return client, nil
+	return client, client, nil
 }
 
 // newEngineOn constructs an engine for workspace on b, from config.
@@ -203,11 +223,13 @@ func validExecEnvName(name string) bool {
 // chat authenticates.
 func clientOptions(opts ChatOptions, store auth.CredentialStore) ClientOptions {
 	return ClientOptions{
-		Mode:    opts.AuthMode,
-		Store:   store,
-		APIKey:  os.Getenv("DD_API_KEY"),
-		AppKey:  os.Getenv("DD_APP_KEY"),
-		APISite: opts.Site,
+		Mode:          opts.AuthMode,
+		Store:         store,
+		Org:           opts.Org,
+		PinDefaultOrg: opts.PinDefaultOrg,
+		APIKey:        os.Getenv("DD_API_KEY"),
+		AppKey:        os.Getenv("DD_APP_KEY"),
+		APISite:       opts.Site,
 	}
 }
 
@@ -254,6 +276,10 @@ func newClientForMode(ctx context.Context, opts ClientOptions) (*assistant.Clien
 		return assistant.NewAPIKeyClient(normalizedSite, opts.APIKey, opts.AppKey)
 
 	case auth.ModeAuto:
+		org := opts.Org
+		if builtIn, ok := opts.Store.(auth.Store); ok && org == "" {
+			org = builtIn.Org()
+		}
 		source, err := auth.NewSource(ctx, opts.Store, nil)
 		if err != nil {
 			// A site-configuration failure (for example a staging login whose
@@ -261,21 +287,24 @@ func newClientForMode(ctx context.Context, opts ClientOptions) (*assistant.Clien
 			// actionable as written, so it surfaces without the login hint; a
 			// caller must not replace it with the production login picker.
 			if errors.Is(err, auth.ErrSiteConfiguration) {
-				return nil, fmt.Errorf("cannot use stored OAuth session; restore the matching site configuration or run `bits login`: %w", err)
+				return nil, fmt.Errorf("cannot use stored OAuth session; restore the matching site configuration or run `%s`: %w", auth.LoginCommand(org, opts.PinDefaultOrg), err)
 			}
-			return nil, classifyOAuthError(err)
+			return nil, classifyOAuthErrorForOrg(err, org, opts.PinDefaultOrg)
 		}
+		source.SetPinDefaultOrg(opts.PinDefaultOrg)
 		// Validate the grant before handing the client to a surface. This is a
 		// local check for a fresh token and performs the existing safe refresh
 		// transaction only when the token is near expiry.
 		if _, err = source.AccessToken(ctx); err != nil {
-			return nil, classifyOAuthError(err)
+			return nil, classifyOAuthErrorForOrg(err, source.Org(), opts.PinDefaultOrg)
 		}
 		client, err := assistant.NewOAuthClient(source.Site(), source)
 		if err != nil {
 			return nil, err
 		}
 		client.WebOrigin = source.WebOrigin()
+		client.Org = source.Org()
+		client.PinOrg = opts.PinDefaultOrg
 		return client, nil
 
 	default:
@@ -284,13 +313,18 @@ func newClientForMode(ctx context.Context, opts ClientOptions) (*assistant.Clien
 }
 
 func classifyOAuthError(err error) error {
+	return classifyOAuthErrorForOrg(err, auth.DefaultOrg, false)
+}
+
+func classifyOAuthErrorForOrg(err error, org string, pinDefault bool) error {
+	loginCmd := auth.LoginCommand(org, pinDefault)
 	switch {
 	case errors.Is(err, auth.ErrNoSession):
-		return fmt.Errorf("%w: no OAuth session; run `bits login`: %w", ErrLoginRequired, err)
+		return fmt.Errorf("%w: no OAuth session; run `%s`: %w", ErrLoginRequired, loginCmd, err)
 	case errors.Is(err, auth.ErrSessionCorrupt):
-		return fmt.Errorf("%w: stored Bits login is unreadable; run `bits logout`, then `bits login`: %w", ErrLoginRequired, err)
+		return fmt.Errorf("%w: stored Bits login is unreadable; run `%s`, then `%s`: %w", ErrLoginRequired, auth.LogoutCommand(org, true), auth.LoginCommand(org, true), err)
 	case errors.Is(err, auth.ErrReauthRequired):
-		return fmt.Errorf("%w: run `bits login`: %w", ErrLoginRequired, err)
+		return fmt.Errorf("%w: run `%s`: %w", ErrLoginRequired, loginCmd, err)
 	default:
 		return err
 	}

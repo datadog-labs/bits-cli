@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/datadog-labs/bits-cli/internal/auth"
+	"github.com/datadog-labs/bits-cli/internal/tui/escape"
 	"github.com/spf13/cobra"
 )
 
@@ -18,6 +19,13 @@ import (
 type LoginOptions struct {
 	Site     string
 	ClientID string
+	Org      string
+}
+
+// LogoutOptions carries the user-supplied logout flags resolved by the command
+// tree before dispatch.
+type LogoutOptions struct {
+	Org string
 }
 
 func newLoginCommand(invoked *bool, stderr io.Writer) *cobra.Command {
@@ -27,28 +35,48 @@ func newLoginCommand(invoked *bool, stderr io.Writer) *cobra.Command {
 		Short: "Sign in to Datadog",
 		Args:  cobra.NoArgs,
 		RunE: func(command *cobra.Command, _ []string) error {
+			org, _, _, err := resolveOrgFlag(opts.Org, command.Flags().Changed("org"))
+			if err != nil {
+				return err
+			}
+			opts.Org = org
 			*invoked = true
 			return runLogin(command.Context(), opts, stderr)
 		},
 	}
 	command.Flags().StringVar(&opts.Site, "site", opts.Site, "Datadog site URL or hostname")
 	command.Flags().StringVar(&opts.ClientID, "client-id", opts.ClientID, "OAuth client ID override")
+	command.Flags().StringVar(&opts.Org, "org", "", orgFlagUsage)
 	return command
 }
 
 func newLogoutCommand(invoked *bool, stderr io.Writer) *cobra.Command {
-	return &cobra.Command{
+	var opts LogoutOptions
+	command := &cobra.Command{
 		Use:   "logout",
 		Short: "Sign out of Datadog",
 		Args:  cobra.NoArgs,
 		RunE: func(command *cobra.Command, _ []string) error {
+			org, _, _, err := resolveOrgFlag(opts.Org, command.Flags().Changed("org"))
+			if err != nil {
+				return err
+			}
+			opts.Org = org
 			*invoked = true
-			return runLogout(command.Context(), stderr)
+			return runLogout(command.Context(), opts, stderr)
 		},
 	}
+	command.Flags().StringVar(&opts.Org, "org", "", orgFlagUsage)
+	return command
 }
 
 func runLogin(ctx context.Context, opts LoginOptions, stderr io.Writer) error {
+	store, err := auth.StoreFor(opts.Org)
+	if err != nil {
+		return err
+	}
+	org := store.Org()
+
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	callbacks := make(chan string)
@@ -63,36 +91,63 @@ func runLogin(ctx context.Context, opts LoginOptions, stderr io.Writer) error {
 			}
 			_, _ = fmt.Fprintln(stderr, "\nOpen the sign-in link above in a browser on your computer.\nAfter signing in, if the final page can’t open, copy its full address\nfrom your browser’s address bar and paste it here, then press Enter:")
 		},
-		Store: auth.DefaultStore(),
+		Store: store,
 		Out:   stderr,
 	})
 	if err != nil {
 		return err
 	}
+
 	origin := session.WebOrigin
 	if origin == "" {
 		origin = session.Site
+	}
+	origin = escape.SingleLine(origin)
+	if !auth.IsDefaultOrg(org) {
+		_, err = fmt.Fprintf(stderr, "Logged in to %s (org: %s).\n", origin, org)
+		return err
 	}
 	_, err = fmt.Fprintf(stderr, "Logged in to %s.\n", origin)
 	return err
 }
 
-func runLogout(ctx context.Context, stderr io.Writer) error {
+func runLogout(ctx context.Context, opts LogoutOptions, stderr io.Writer) error {
 	logoutCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
-	hadSession, revokeErr, err := auth.Logout(logoutCtx, auth.DefaultStore(), nil)
-	cancel()
+	defer cancel()
+	store, err := auth.StoreFor(opts.Org)
+	if err != nil {
+		return err
+	}
+	return runLogoutStore(logoutCtx, store, stderr)
+}
+
+func runLogoutStore(ctx context.Context, store auth.Store, stderr io.Writer) error {
+	org := store.Org()
+	hadSession, revokeErr, err := auth.Logout(ctx, store, nil)
 	if err != nil {
 		return err
 	}
 	if !hadSession {
-		_, err = fmt.Fprintln(stderr, "No Bits CLI OAuth session is stored.")
+		if auth.IsDefaultOrg(org) {
+			_, err = fmt.Fprintln(stderr, "No Bits CLI OAuth session is stored.")
+			return err
+		}
+		_, err = fmt.Fprintf(stderr, "No Bits CLI OAuth session is stored for org %q.\n", org)
 		return err
 	}
 	if revokeErr != nil {
-		_, err = fmt.Fprintf(stderr, "Logged out locally; remote token revocation failed: %v\n", revokeErr)
+		if auth.IsDefaultOrg(org) {
+			_, err = fmt.Fprintf(stderr, "Logged out locally; remote token revocation failed: %v\n", revokeErr)
+			return err
+		}
+		_, err = fmt.Fprintf(stderr, "Logged out of org %q locally; remote token revocation failed: %v\n", org, revokeErr)
 		return err
 	}
-	_, err = fmt.Fprintln(stderr, "Logged out.")
+	if auth.IsDefaultOrg(org) {
+		_, err = fmt.Fprintln(stderr, "Logged out.")
+		return err
+	}
+	_, err = fmt.Fprintf(stderr, "Logged out of org %q.\n", org)
 	return err
 }
 

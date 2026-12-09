@@ -23,6 +23,9 @@ type ChatOptions struct {
 	Model           string
 	InferenceMode   string
 	AuthMode        auth.Mode
+	Org             string
+	OrgExplicit     bool
+	PinDefaultOrg   bool
 	Site            string
 	PermissionsMode agent.PermissionsMode
 	// DisableLocalAccess opens no workspace, so the session reaches only Datadog.
@@ -78,13 +81,20 @@ func newRootCommand(invoked *bool, stdout, stderr io.Writer) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if err := validateSiteSelection(mode, opts.Site, command.Flags().Changed("site")); err != nil {
+			org, orgExplicit, pinDefault, err := validateOrgSelection(mode, opts.Org, command.Flags().Changed("org"))
+			if err != nil {
+				return err
+			}
+			if err := validateSiteSelection(mode, opts.Site, command.Flags().Changed("site"), org, pinDefault); err != nil {
 				return err
 			}
 			if err := validateLocalAccess(opts); err != nil {
 				return err
 			}
 			opts.AuthMode = mode
+			opts.Org = org
+			opts.OrgExplicit = orgExplicit
+			opts.PinDefaultOrg = pinDefault
 			opts.PermissionsMode = permissions
 			opts = withEnvironment(opts)
 			if turbo {
@@ -100,6 +110,7 @@ func newRootCommand(invoked *bool, stdout, stderr io.Writer) *cobra.Command {
 	})
 	root.Flags().StringArrayVar(&opts.SkillPaths, "skill", nil, "additional skill directory to discover (repeatable)")
 	root.Flags().StringVar(&authMode, "auth", string(auth.ModeAuto), "authentication mode: auto or api-key")
+	root.Flags().StringVar(&opts.Org, "org", "", orgFlagUsage)
 	root.Flags().StringVar(&permissionsMode, "permissions", string(agent.ModeManual), "permissions mode: manual or skip-permissions")
 	root.Flags().BoolVar(&opts.DisableLocalAccess, disableLocalAccessFlag, false, disableLocalAccessUsage)
 	root.Flags().BoolVar(&turbo, "turbo", false, "start in turbo mode: faster responses that cost more")
@@ -110,7 +121,7 @@ func newRootCommand(invoked *bool, stdout, stderr io.Writer) *cobra.Command {
 		"",
 		"resume an existing conversation by ID or Datadog link",
 	)
-	root.AddCommand(newRunCommand(invoked, stdout), newACPCommand(invoked, stdout, stderr), newLoginCommand(invoked, stderr), newLogoutCommand(invoked, stderr), newUpdateCommand(invoked, stdout, stderr), newDeepLinkCommand(invoked, stdout, stderr))
+	root.AddCommand(newRunCommand(invoked, stdout), newACPCommand(invoked, stdout, stderr), newLoginCommand(invoked, stderr), newLogoutCommand(invoked, stderr), newAuthCommand(invoked, stdout), newUpdateCommand(invoked, stdout, stderr), newDeepLinkCommand(invoked, stdout, stderr))
 	return root
 }
 
@@ -138,13 +149,13 @@ func promptArgs(_ *cobra.Command, args []string) error {
 	return nil
 }
 
-func validateSiteSelection(mode auth.Mode, site string, siteChanged bool) error {
+func validateSiteSelection(mode auth.Mode, site string, siteChanged bool, org string, pinDefault bool) error {
 	siteSet := siteChanged && strings.TrimSpace(site) != ""
 	switch {
 	case mode == auth.ModeAPIKey && !siteSet:
 		return fmt.Errorf("--auth %s requires --site", auth.ModeAPIKey)
 	case mode == auth.ModeAuto && siteChanged:
-		return fmt.Errorf("--site requires --auth %s; use `bits login --site` for OAuth", auth.ModeAPIKey)
+		return fmt.Errorf("--site requires --auth %s; use `%s --site` for OAuth", auth.ModeAPIKey, auth.LoginCommand(org, pinDefault))
 	}
 	return nil
 }
