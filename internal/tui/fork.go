@@ -88,7 +88,7 @@ func (m *Model) applyForkPoints(msg forkPointsMsg) tea.Cmd {
 	if err != nil {
 		cmd := m.endOperation()
 		if !errors.Is(err, context.Canceled) {
-			m.postNotice(conversationErrorNotice("could not read the conversation to fork", err))
+			m.postNotice(m.conversationErrorNotice("could not read the conversation to fork", err))
 		}
 		return cmd
 	}
@@ -275,10 +275,10 @@ func (m *Model) applyForkResult(msg forkResultMsg) tea.Cmd {
 	cmd := m.endOperation()
 	if err != nil {
 		if msg.targetID != "" {
-			m.postNotice(conversationErrorNotice("could not load fork", err))
+			m.postNotice(m.conversationErrorNotice("could not load fork", err))
 			m.postNotice(notice(chat.NoticeWarn, nil, "Fork %s was created. Open it through /resume; running /fork again creates another copy.", msg.targetID))
 		} else if definitiveForkFailure(err) {
-			m.postNotice(conversationErrorNotice("could not create fork", err))
+			m.postNotice(m.conversationErrorNotice("could not create fork", err))
 		} else {
 			m.postNotice(notice(chat.NoticeWarn, err, "The fork was not confirmed. Check /resume before retrying; a copy may have been created."))
 		}

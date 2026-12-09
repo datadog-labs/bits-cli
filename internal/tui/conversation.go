@@ -42,7 +42,7 @@ func (m *Model) startNewConversation() tea.Cmd {
 		return m.requestNewConversation()
 	}
 	if err := m.engine.NewConversation(); err != nil {
-		m.postNotice(noticeForError("could not start a new conversation", err))
+		m.postNotice(m.errorNotice("could not start a new conversation", err))
 		m.list.ScrollToBottom()
 		return nil
 	}
@@ -106,7 +106,7 @@ func (m *Model) applyConversationListResult(msg conversationListResultMsg) tea.C
 	}
 	m.conversationTask.done()
 	if msg.result.Err != nil {
-		n := conversationErrorNotice("could not load conversations", msg.result.Err)
+		n := m.conversationErrorNotice("could not load conversations", msg.result.Err)
 		m.picker.SetError(n.Text, msg.result.Err)
 		return nil
 	}
@@ -158,7 +158,7 @@ func (m *Model) applyConversationSwitchResult(msg conversationSwitchResultMsg) t
 		err = m.engine.InstallConversation(msg.ctx, msg.conversation)
 	}
 	if err != nil {
-		n := conversationErrorNotice("resume failed", err)
+		n := m.conversationErrorNotice("resume failed", err)
 		m.picker.SetError(n.Text, err)
 		return m.postNotice(n)
 	}
@@ -217,8 +217,8 @@ func (m *Model) updateConversationPicker(msg tea.Msg) tea.Cmd {
 	return cmd
 }
 
-func conversationErrorNotice(operation string, err error) chat.Notice {
-	n := noticeForError(operation, err)
+func (m *Model) conversationErrorNotice(operation string, err error) chat.Notice {
+	n := m.errorNotice(operation, err)
 	n.Text = ansi.Truncate(escape.SingleLine(n.Text), 240, "…")
 	n.Err = nil // picker messages are kept as curated text
 	return n

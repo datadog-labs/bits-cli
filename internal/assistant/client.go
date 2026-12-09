@@ -67,6 +67,8 @@ type accessTokenRejector interface {
 type Client struct {
 	BaseURL     string
 	WebOrigin   string
+	Org         string
+	PinOrg      bool
 	APIKey      string
 	AppKey      string
 	TokenSource AccessTokenSource
@@ -108,6 +110,8 @@ type Client struct {
 type BackendStatus struct {
 	Site                string
 	WebOrigin           string
+	Org                 string
+	PinOrg              bool
 	AuthenticationMode  string
 	AuthenticationState string
 	// HasCredentials means a successful request proves these credentials.
@@ -138,6 +142,8 @@ func (c *Client) BackendStatus() BackendStatus {
 	return BackendStatus{
 		Site:                c.BaseURL,
 		WebOrigin:           c.WebOrigin,
+		Org:                 c.Org,
+		PinOrg:              c.PinOrg,
 		AuthenticationMode:  mode,
 		AuthenticationState: "configured, not verified",
 		HasCredentials:      true,
