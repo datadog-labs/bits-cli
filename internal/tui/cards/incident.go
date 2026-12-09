@@ -4,17 +4,33 @@ import (
 	"context"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/datadog-labs/bits-cli/internal/assistant"
 )
 
 func lookupIncident(ctx context.Context, catalog Catalog, r Ref) (Card, error) {
+	optCtx, cancel := context.WithTimeout(ctx, optionalInvestigationTimeout)
+	defer cancel()
+	var (
+		wg   sync.WaitGroup
+		invs []assistant.InvestigationSummary
+	)
+	wg.Go(func() {
+		if found, err := catalog.IncidentInvestigations(optCtx, r.Key); err == nil {
+			invs = found
+		}
+	})
 	in, err := catalog.LookupIncident(ctx, r.Key)
+	if err != nil {
+		cancel()
+	}
+	wg.Wait()
 	if err != nil {
 		return Card{}, err
 	}
-	return incidentCard(in, time.Now()), nil
+	return incidentCard(in, invs, time.Now()), nil
 }
 
 // incidentTones maps the incident state categories; an incident without
@@ -22,7 +38,7 @@ func lookupIncident(ctx context.Context, catalog Catalog, r Ref) (Card, error) {
 var incidentTones = map[string]Tone{"live": Alert, "resolved": OK, "completed": OK}
 
 // incidentCard builds the card of in as of now.
-func incidentCard(in assistant.Incident, now time.Time) Card {
+func incidentCard(in assistant.Incident, invs []assistant.InvestigationSummary, now time.Time) Card {
 	ref := Ref{Kind: Incident, Key: strconv.FormatInt(in.PublicID, 10)}
 	c := Card{Ref: ref, Name: in.Title, Page: ref.Page(), Links: in.Channels}
 	var status []string
@@ -53,6 +69,7 @@ func incidentCard(in assistant.Incident, now time.Time) Card {
 			c.Context = append(c.Context, Span{Ref: r})
 		}
 	}
+	c.Investigation = linkedInvestigation(invs, 0)
 	if !in.Created.IsZero() {
 		c.Context = append(c.Context, Span{Text: "declared " + Elapsed(now.Sub(in.Created)) + " ago", Tone: Muted})
 	}

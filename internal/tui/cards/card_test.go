@@ -21,6 +21,7 @@ func TestFailed(t *testing.T) {
 		{Ref{Kind: Team, ID: "u1"}, notFound, Status{"not a Datadog team", Muted}},
 		{Ref{Kind: Monitor, Key: "1"}, notFound, Status{"no monitor has this id", Muted}},
 		{Ref{Kind: Incident, Key: "1"}, notFound, Status{"no incident has this id", Muted}},
+		{Ref{Kind: Investigation, Key: "11111111-1111-4111-8111-111111111111"}, notFound, Status{"no investigation has this id", Muted}},
 		{Ref{Kind: Host, Key: "x"}, assistant.ErrAmbiguousHost, Status{"could not identify a unique host", Warn}},
 		{Ref{Kind: Host, Key: "x"}, notFound, Status{"host not found in inventory", Muted}},
 		{Ref{Kind: Service, Key: "x"}, errors.New("timeout"), Status{"could not look up", Warn}},

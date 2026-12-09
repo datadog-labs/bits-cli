@@ -19,7 +19,10 @@ func TestParseTag(t *testing.T) {
 		{"host:a:b&c", Ref{Kind: Host, Key: "a:b&c"}, true, "/infrastructure/hosts?sp=" + url.QueryEscape(`[{"i":"resource-catalog-main-panel","p":{"resourceType":"host","resourceId":"na","hostname":"a:b\u0026c"}}]`)},
 		{"monitor:12345", Ref{Kind: Monitor, Key: "12345"}, true, "/monitors/12345"},
 		{"incident:42", Ref{Kind: Incident, Key: "42"}, true, "/incidents/42"},
-		{"monitor:latency", Ref{}, false, ""}, // a monitor is keyed by its number
+		{"investigation:11111111-1111-4111-8111-111111111111", Ref{Kind: Investigation, Key: "11111111-1111-4111-8111-111111111111"}, true, "/bits-ai/investigations/11111111-1111-4111-8111-111111111111"},
+		{"investigation:pending", Ref{}, false, ""},
+		{"investigation:11111111111141118111111111111111", Ref{}, false, ""}, // unhyphenated
+		{"monitor:latency", Ref{}, false, ""},                                // a monitor is keyed by its number
 		{"incident:-1", Ref{}, false, ""},
 		{"monitor:007", Ref{}, false, ""}, // monitor:7 is the one tag of that monitor
 		{"monitor:0", Ref{}, false, ""},
@@ -55,6 +58,12 @@ func TestParseLink(t *testing.T) {
 		{"https://app.datadoghq.com/monitors/12345?from_ts=1&to_ts=2", Ref{Kind: Monitor, Key: "12345"}},
 		{"/monitors/12345/", Ref{Kind: Monitor, Key: "12345"}},
 		{"/incidents/42", Ref{Kind: Incident, Key: "42"}},
+		{"https://app.datadoghq.com/bits-ai/investigations/11111111-1111-4111-8111-111111111111?bits_ref=chat", Ref{Kind: Investigation, Key: "11111111-1111-4111-8111-111111111111"}},
+		{"/bits/investigations/11111111-1111-4111-8111-111111111111", Ref{Kind: Investigation, Key: "11111111-1111-4111-8111-111111111111"}},
+		{"/bits-ai/investigations/11111111-1111-4111-8111-ABCDEF123456", Ref{Kind: Investigation, Key: "11111111-1111-4111-8111-abcdef123456"}},
+		{"/bits-ai/investigations/new", Ref{}},
+		{"/bits/investigations/list", Ref{}},
+		{"/bits-ai/investigations/11111111-1111-4111-8111-111111111111/settings", Ref{}},
 		{"/apm/entity/service%3Acheckout-api?env=prod", Ref{Kind: Service, Key: "checkout-api"}},
 		{"/apm/entity/env:prod,service:checkout-api", Ref{Kind: Service, Key: "checkout-api"}},
 		{"/apm/services/checkout-api", Ref{Kind: Service, Key: "checkout-api"}},
@@ -92,6 +101,8 @@ func TestSearchRef(t *testing.T) {
 	}{
 		{"service", "checkout-api", Ref{Kind: Service, Key: "checkout-api"}},
 		{"incident", "42", Ref{Kind: Incident, Key: "42"}},
+		{"investigation", "11111111-1111-4111-8111-111111111111", Ref{Kind: Investigation, Key: "11111111-1111-4111-8111-111111111111"}},
+		{"investigation", "not-a-uuid", Ref{}},
 		// Search names a team by its UUID: no handle.
 		{"team", "3564eeaa-b3d9", Ref{Kind: Team, ID: "3564eeaa-b3d9"}},
 		{"monitor", "latency", Ref{}},
