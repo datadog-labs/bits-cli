@@ -389,8 +389,7 @@ func TestDeepLinksReportWithoutRegistration(t *testing.T) {
 
 func TestRememberCheckout(t *testing.T) {
 	cases := []struct {
-		name        string
-		noDeepLinks bool
+		name string
 		// folder is where the chat starts, relative to base; empty means no
 		// workspace.
 		folder string
@@ -399,7 +398,6 @@ func TestRememberCheckout(t *testing.T) {
 		// want are the clones of acme/widgets recorded, relative to base.
 		want []string
 	}{
-		{name: "opted out", noDeepLinks: true, folder: "widgets"},
 		{name: "no workspace"},
 		{name: "clone", folder: "widgets", want: []string{"widgets"}},
 		{name: "not a clone", folder: "plain"},
@@ -446,7 +444,7 @@ func TestRememberCheckout(t *testing.T) {
 				})
 			}
 
-			done := rememberCheckout(ChatOptions{NoDeepLinks: tc.noDeepLinks}, ws)
+			done := rememberCheckout(ws)
 			if err := awaitRemember(done, nil); err != nil {
 				t.Fatal(err)
 			}

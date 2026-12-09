@@ -42,7 +42,7 @@ func runChat(parent context.Context, opts ChatOptions, stdout, stderr io.Writer)
 		return err
 	}
 	defer root.Detach()
-	remembered := rememberCheckout(opts, local.workspace)
+	remembered := rememberCheckout(local.workspace)
 	defer func() {
 		if rememberErr := awaitRemember(remembered, time.After(rememberWait)); rememberErr != nil {
 			if _, printErr := fmt.Fprintf(stderr, "Could not remember this folder for repo links: %v\n", rememberErr); printErr != nil {
@@ -101,8 +101,8 @@ const rememberWait = 500 * time.Millisecond
 // rememberCheckout records the workspace's clone in the background so a link
 // naming its repository can open it later. It returns nil when nothing is
 // recorded.
-func rememberCheckout(opts ChatOptions, ws *workspace.Workspace) <-chan error {
-	if opts.NoDeepLinks || ws == nil {
+func rememberCheckout(ws *workspace.Workspace) <-chan error {
+	if ws == nil {
 		return nil
 	}
 	done := make(chan error, 1)
