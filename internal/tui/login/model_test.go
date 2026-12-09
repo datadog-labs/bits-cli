@@ -518,3 +518,15 @@ func TestLoginStatusDeliveryAndCancellation(t *testing.T) {
 		})
 	}
 }
+
+func TestSetOrgLabelsNamedLoginOnly(t *testing.T) {
+	m := newModel(func(context.Context, string) error { return nil })
+	m.SetOrg("staging")
+	if got := m.title(); got != "Choose your Datadog site (staging)" {
+		t.Fatalf("named title = %q", got)
+	}
+	m.SetOrg("default")
+	if got := m.title(); got != "Choose your Datadog site" {
+		t.Fatalf("default title = %q", got)
+	}
+}

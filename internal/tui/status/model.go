@@ -31,6 +31,7 @@ const (
 
 // Runtime is the non-secret live state owned by the root TUI model.
 type Runtime struct {
+	Org                 string
 	Site                string
 	Shell               string
 	AuthenticationMode  string
@@ -177,11 +178,15 @@ func (m *Model) rebuild() {
 	if m.runtime.Turbo {
 		turbo = "on"
 	}
-	datadog := []statusRow{
-		{label: "Site", value: available(m.runtime.Site, "no remote Datadog site is configured")},
-		{label: "Authentication", value: authentication(m.runtime)},
-		{label: "User / org", value: available(m.runtime.Identity, "authenticated identity is not exposed by this client")},
+	datadog := make([]statusRow, 0, 4)
+	if m.runtime.Org != "" {
+		datadog = append(datadog, statusRow{label: "Login", value: m.runtime.Org})
 	}
+	datadog = append(datadog,
+		statusRow{label: "Site", value: available(m.runtime.Site, "no remote Datadog site is configured")},
+		statusRow{label: "Authentication", value: authentication(m.runtime)},
+		statusRow{label: "User / org", value: available(m.runtime.Identity, "authenticated identity is not exposed by this client")},
+	)
 	assistantRows := []statusRow{
 		{label: "Conversation", value: available(m.runtime.ConversationID, "no conversation has been created")},
 		{label: "Sharing", value: available(m.runtime.Sharing, "no conversation has been created")},

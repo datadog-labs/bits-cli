@@ -1142,13 +1142,13 @@ func (m *Model) applyEvent(ev agent.Event) tea.Cmd {
 		if m.op.kind == opRestore {
 			m.chatPhase = chat.PhaseIdle
 			if ev.Err != nil {
-				return m.postNotice(noticeForError("restore failed", ev.Err))
+				return m.postNotice(m.errorNotice("restore failed", ev.Err))
 			}
 		} else {
 			m.chatPhase = chat.PhaseError
 			// The transcript already shows the error the server reported.
 			if _, shown := errors.AsType[*assistant.TurnError](ev.Err); ev.Err != nil && !shown {
-				return m.postNotice(noticeForError("", ev.Err))
+				return m.postNotice(m.errorNotice("", ev.Err))
 			}
 		}
 	}

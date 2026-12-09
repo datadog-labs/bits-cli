@@ -31,7 +31,7 @@ func TestNoticeForError(t *testing.T) {
 			name:      "corrupt session is actionable",
 			err:       fmt.Errorf("token: %w", auth.ErrSessionCorrupt),
 			wantLevel: chat.NoticeError,
-			wantText:  "The stored Datadog login is unreadable. Run `bits logout`, then `bits login`.",
+			wantText:  "The stored Datadog login is unreadable. Run `bits logout --org default`, then `bits login --org default`.",
 		},
 		{
 			name:      "unlock failure asks for restart",
@@ -249,7 +249,7 @@ func TestNoticeForErrorPrioritizesJoinedAuthFailure(t *testing.T) {
 			name:      "corrupt session",
 			sentinel:  auth.ErrSessionCorrupt,
 			wantLevel: chat.NoticeError,
-			wantText:  "The stored Datadog login is unreadable. Run `bits logout`, then `bits login`.",
+			wantText:  "The stored Datadog login is unreadable. Run `bits logout --org default`, then `bits login --org default`.",
 		},
 		{
 			name:      "unlock failure",
@@ -303,7 +303,7 @@ func TestNoticeForErrorPrioritizesAuthOutcomeOverUnlock(t *testing.T) {
 			name:      "corrupt session",
 			outcome:   auth.ErrSessionCorrupt,
 			wantLevel: chat.NoticeError,
-			wantText:  "The stored Datadog login is unreadable. Run `bits logout`, then `bits login`.",
+			wantText:  "The stored Datadog login is unreadable. Run `bits logout --org default`, then `bits login --org default`.",
 		},
 		{
 			name:      "reauth required",
@@ -347,5 +347,49 @@ func TestNoticeForErrorPrioritizesAuthOutcomeOverUnlock(t *testing.T) {
 func TestNoticeForErrorNil(t *testing.T) {
 	if n := noticeForError("op", nil); !n.Empty() {
 		t.Errorf("noticeForError(nil) = %+v, want empty", n)
+	}
+}
+
+func TestNoticeForErrorWithOrgIncludesNamedOrgFlag(t *testing.T) {
+	tests := []struct {
+		name       string
+		org        string
+		pinDefault bool
+		err        error
+		want       string
+	}{
+		{
+			name: "reauth required",
+			org:  "staging",
+			err:  auth.ErrReauthRequired,
+			want: "bits login --org staging",
+		},
+		{
+			name:       "pinned default reauth required",
+			org:        auth.DefaultOrg,
+			pinDefault: true,
+			err:        auth.ErrReauthRequired,
+			want:       "bits login --org default",
+		},
+		{
+			name: "corrupt session",
+			org:  "staging",
+			err:  auth.ErrSessionCorrupt,
+			want: "Run `bits logout --org staging`, then `bits login --org staging`.",
+		},
+		{
+			name: "unauthorized API error",
+			org:  "staging",
+			err:  &assistant.APIError{StatusCode: 401},
+			want: "bits login --org staging",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := noticeForErrorWithOrg("", tt.org, tt.pinDefault, tt.err)
+			if !strings.Contains(got.Text, tt.want) {
+				t.Fatalf("notice text = %q, want substring %q", got.Text, tt.want)
+			}
+		})
 	}
 }

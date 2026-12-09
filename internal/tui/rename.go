@@ -85,7 +85,7 @@ func (m *Model) applyRenameResult(msg renameResultMsg) tea.Cmd {
 		return cmd
 	}
 	if msg.err != nil {
-		m.postNotice(noticeForError("could not rename conversation", msg.err))
+		m.postNotice(m.errorNotice("could not rename conversation", msg.err))
 	} else {
 		m.postNotice(notice(chat.NoticeInfo, nil, "Renamed conversation to “%s”.", escape.SingleLine(msg.title)))
 	}

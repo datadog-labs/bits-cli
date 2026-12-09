@@ -128,6 +128,7 @@ func (m *Model) statusRuntime() statusview.Runtime {
 		permissionsMode = string(m.engine.PermissionsMode())
 	}
 	return statusview.Runtime{
+		Org:                 runtime.Backend.Org,
 		Site:                runtime.Backend.Site,
 		Shell:               defaultShellPath(m.workspace),
 		AuthenticationMode:  runtime.Backend.AuthenticationMode,
