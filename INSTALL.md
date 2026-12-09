@@ -67,30 +67,6 @@ installation root; `XDG_DATA_HOME`, `LOCALAPPDATA`, and `BITS_VERSION` do not
 move or pin it. Homebrew installations update with `brew upgrade`, once the
 formula has the release.
 
-## Links from Datadog
-
-A `datadog-bits-cli://` link from Datadog can name a GitHub repository. To open
-it in your local clone, each interactive chat with local access started inside
-a git checkout records the checkout's top folder in `~/.bits-cli/repos.json`
-under every GitHub `owner/name` its remotes fetch from. Bits reads the
-checkout's git files (`.git`, `commondir`, and `config`) for this and runs no
-git command. Remotes on `github.com` over HTTPS, SSH, or git, and SSH host
-aliases of the form `<name>.github.com`, are recognized. Remotes on other
-hosts, `insteadOf` rewrites, and host aliases from `~/.ssh/config` are not.
-`bits run` and `bits acp` record nothing.
-
-When a link names a folder, Bits opens it. Otherwise, or when that folder
-cannot be opened, Bits opens a recorded clone of the repository, preferring a
-main clone to a worktree and then the most recently used. It skips a folder
-that is gone or no longer has that remote, and falls back to your home folder
-when none is left. The chat says which folder a link chose, or why it fell
-back.
-
-The file keeps at most 256 folders, dropping the least recently used, and
-forgets folders that no longer exist. Set `BITS_NO_DEEP_LINKS=1` to stop
-recording; links still use the folders already recorded. Delete
-`~/.bits-cli/repos.json` to forget them.
-
 ## Verify the installer
 
 The commands run the scripts in
@@ -112,8 +88,6 @@ release workflow, run `gh attestation verify` on it, as
 ```sh
 rm ~/.local/bin/bits
 rm -rf "${XDG_DATA_HOME:-$HOME/.local/share}/bits"
-rm -f ~/.bits-cli/repos.json ~/.bits-cli/repos.json.lock
-find ~/.bits-cli -maxdepth 1 -name '.repos-*.tmp' -delete
 ```
 
 If that `bits` directory is a symlink, also remove its target.
