@@ -88,6 +88,7 @@ type CompletedMsg struct{}
 type Model struct {
 	ctx   context.Context
 	login LoginFunc
+	org   string
 
 	phase        phase
 	custom       textinput.Model
@@ -149,6 +150,15 @@ func New(ctx context.Context, login LoginFunc) *Model {
 		panel:    components.NewPanel(theme.Panel),
 		theme:    theme,
 	}
+}
+
+// SetOrg labels the login flow with a named login alias when non-default.
+func (m *Model) SetOrg(org string) {
+	if auth.IsDefaultOrg(org) {
+		m.org = ""
+		return
+	}
+	m.org = org
 }
 
 // Completed reports whether OAuth completed successfully.
@@ -545,18 +555,23 @@ func (m *Model) linkAt(x, y int) bool {
 }
 
 func (m *Model) title() string {
+	var base string
 	switch m.phase {
 	case phaseWaiting:
-		return "Sign in to Datadog"
+		base = "Sign in to Datadog"
 	case phaseError:
-		return "Login failed"
+		base = "Login failed"
 	case phaseComplete:
-		return "Signed in"
+		base = "Signed in"
 	case phaseCustom:
-		return "Enter your Datadog domain"
+		base = "Enter your Datadog domain"
 	default:
-		return "Choose your Datadog site"
+		base = "Choose your Datadog site"
 	}
+	if m.org != "" {
+		return fmt.Sprintf("%s (%s)", base, m.org)
+	}
+	return base
 }
 
 func (m *Model) bodyView(width, _ int) string {

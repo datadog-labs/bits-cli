@@ -946,3 +946,22 @@ func TestSplashPanelCacheInvalidatesOnInputs(t *testing.T) {
 		t.Fatal("splash cache did not invalidate on workspace change")
 	}
 }
+
+func TestWelcomeFactsShowsNamedOrgAliasOnly(t *testing.T) {
+	f := fake.New()
+	f.Org = "staging"
+	m := welcomeModel(120, 30)
+	m.engine = agent.New(f, agent.Config{})
+	m.currentUser = assistant.CurrentUser{Name: "Alice", Organization: "Acme Staging"}
+	view := ansi.Strip(m.splashPanelView())
+	if !strings.Contains(view, "staging · Alice · Acme Staging") {
+		t.Fatalf("named org missing from splash panel:\n%s", view)
+	}
+
+	f.Org = "default"
+	m.engine = agent.New(f, agent.Config{})
+	view = ansi.Strip(m.splashPanelView())
+	if strings.Contains(view, "default · Alice") {
+		t.Fatalf("default org should not prefix splash identity:\n%s", view)
+	}
+}

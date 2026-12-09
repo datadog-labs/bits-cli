@@ -127,7 +127,7 @@ func (m *Model) applyShareResult(msg shareResultMsg) tea.Cmd {
 	}
 	switch {
 	case msg.err != nil:
-		m.postNotice(noticeForError("could not change sharing", msg.err))
+		m.postNotice(m.errorNotice("could not change sharing", msg.err))
 	case msg.until != nil:
 		cmd = tea.Batch(cmd, m.copyShareLink(msg.conversationID, *msg.until))
 	default:
