@@ -60,12 +60,16 @@ func TestDeepLinkChangesToHomeOnlyAfterValidLink(t *testing.T) {
 	home := filepath.Join(start, "missing-home")
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
-	_, _, err := executeForTest(t, []string{"deep-link", "datadog-bits-cli://open?conversation=0b1c2d3e-4f50-6172-8394-a5b6c7d8e9f0"})
-	if err == nil || !strings.Contains(err.Error(), home) {
-		t.Fatalf("error = %v, want it to name %q", err, home)
-	}
-	var exit *ExitError
-	if errors.As(err, &exit) && exit.Code == ExitUsage {
-		t.Fatalf("error = %v, want a runtime failure, not a usage error", err)
+	const link = "datadog-bits-cli://open?conversation=0b1c2d3e-4f50-6172-8394-a5b6c7d8e9f0"
+	// The Windows handler passes the link after --.
+	for _, args := range [][]string{{"deep-link", link}, {"deep-link", "--", link}} {
+		_, _, err := executeForTest(t, args)
+		if err == nil || !strings.Contains(err.Error(), home) {
+			t.Fatalf("%q: error = %v, want it to name %q", args, err, home)
+		}
+		var exit *ExitError
+		if errors.As(err, &exit) && exit.Code == ExitUsage {
+			t.Fatalf("%q: error = %v, want a runtime failure, not a usage error", args, err)
+		}
 	}
 }

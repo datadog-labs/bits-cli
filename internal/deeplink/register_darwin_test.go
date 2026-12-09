@@ -260,7 +260,7 @@ func TestInstallHandler(t *testing.T) {
 	// An applet deleted after it registered is built again, even though the
 	// stamp still matches.
 	cfg := filepath.Join(home, "cfg")
-	h := handler{prepare: prepareHandler, install: installHandler}
+	h := handler{prepare: prepareHandler, install: installHandler, present: handlerPresent}
 	for i := range 2 {
 		if i > 0 {
 			if err := os.RemoveAll(app); err != nil {

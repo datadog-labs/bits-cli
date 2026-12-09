@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/datadog-labs/bits-cli/internal/config"
+	"github.com/datadog-labs/bits-cli/internal/update"
 	"github.com/gofrs/flock"
 )
 
@@ -25,9 +26,9 @@ const (
 // binary, the terminal, the login shell, the handler or where it goes
 // changed, or when the last one was incomplete.
 //
-// NOTE: config directories that share one data directory, through
-// BITS_CONFIG_DIR, each register once, and the last one wins until another's
-// binary changes.
+// NOTE: config directories, through BITS_CONFIG_DIR, that register different
+// binaries take the handler from each other: on Windows each chat rewrites it,
+// elsewhere the last to register keeps it until another's binary changes.
 type stamp struct {
 	Executable string `json:"executable"`
 	// Terminal is the terminal the handler opens links in, where the OS lets
@@ -52,31 +53,23 @@ type stamp struct {
 // be registered to open links in terminal without changing anything and
 // returns where its handler goes, what it holds and the login shell it runs
 // bits through, if any; install puts it there and reports whether it became
-// the default.
+// the default; present reports whether it is still there, with an error
+// wrapping fs.ErrNotExist when it is not.
 type handler struct {
 	prepare func(executable, terminal string) (target string, entry []byte, shell string, err error)
 	install func(ctx context.Context, target string, entry []byte) (mimeDefault bool, err error)
+	present func(target string, entry []byte) error
 }
 
 // Register makes the running binary the handler of datadog-bits-cli:// links
 // unless it already is. It returns an error only the first time a given
 // failure happens.
 func Register(ctx context.Context) error {
-	return register(ctx, os.Executable)
-}
-
-// register locates the binary with executable, which tests replace.
-func register(ctx context.Context, executable func() (string, error)) error {
-	// This OS has no handler yet: write nothing, not even a stamp, and do not
-	// locate the binary, which can fail where links are not supported.
-	if handlerVersion == 0 {
-		return nil
-	}
-	exe, err := executable()
+	exe, err := os.Executable()
 	if err != nil {
 		return fmt.Errorf("locate bits: %w", err)
 	}
-	exe, err = filepath.EvalSymlinks(exe)
+	exe, err = update.ResolveExecutable(exe)
 	if err != nil {
 		return fmt.Errorf("locate bits: %w", err)
 	}
@@ -93,7 +86,7 @@ func register(ctx context.Context, executable func() (string, error)) error {
 	if err != nil {
 		return err
 	}
-	return ensure(ctx, dir, exe, linkTerminal(), handler{prepare: prepareHandler, install: installHandler})
+	return ensure(ctx, dir, exe, linkTerminal(), handler{prepare: prepareHandler, install: installHandler, present: handlerPresent})
 }
 
 // transient reports whether executable is a build that is deleted when it
@@ -172,7 +165,7 @@ func replaceHandler(ctx context.Context, path string, prev stamp, executable, te
 	// have deleted it, or a chat with another config directory may have
 	// replaced it and failed midway.
 	if current == want {
-		_, err := os.Stat(target)
+		err := h.present(target, entry)
 		if err == nil {
 			return nil
 		}

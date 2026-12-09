@@ -17,13 +17,18 @@ import (
 
 const testTarget = "/apps/bits.desktop"
 
-// fakeHandler installs nothing; install counts its calls into calls.
+// fakeHandler installs nothing; install counts its calls into calls. Its
+// handler is present while a file is at the target, on every OS.
 func fakeHandler(calls *int, mimeDefault bool, installErr error) handler {
 	return handler{
 		prepare: func(string, string) (string, []byte, string, error) { return testTarget, nil, "", nil },
 		install: func(context.Context, string, []byte) (bool, error) {
 			*calls++
 			return mimeDefault, installErr
+		},
+		present: func(target string, _ []byte) error {
+			_, err := os.Stat(target)
+			return err
 		},
 	}
 }
@@ -304,24 +309,5 @@ func TestTransient(t *testing.T) {
 		if got := transient(filepath.FromSlash(tc.path), tmp); got != tc.want {
 			t.Errorf("transient(%q, %q) = %v, want %v", tc.path, tmp, got, tc.want)
 		}
-	}
-}
-
-// Without a handler on this OS, an opted-in chat writes nothing at all.
-func TestRegisterWithoutHandlerWritesNothing(t *testing.T) {
-	if handlerVersion != 0 {
-		t.Skip("this OS registers a handler")
-	}
-	dir := filepath.Join(t.TempDir(), "cfg")
-	t.Setenv("BITS_CONFIG_DIR", dir)
-	executable := func() (string, error) {
-		t.Error("located the binary")
-		return "/usr/local/bin/bits", nil
-	}
-	if err := register(context.Background(), executable); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("config directory: %v, want nothing written", err)
 	}
 }

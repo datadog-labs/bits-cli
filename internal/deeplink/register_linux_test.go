@@ -191,7 +191,7 @@ func TestInstallHandler(t *testing.T) {
 func TestEnsureReinstallsWhenDataDirectoryChanges(t *testing.T) {
 	installTools(t, workingTools)
 	dir := filepath.Join(t.TempDir(), "cfg")
-	h := handler{prepare: prepareHandler, install: installHandler}
+	h := handler{prepare: prepareHandler, install: installHandler, present: handlerPresent}
 	for _, data := range []string{t.TempDir(), t.TempDir()} {
 		t.Setenv("XDG_DATA_HOME", data)
 		if err := ensure(context.Background(), dir, "/usr/local/bin/bits", "", h); err != nil {
@@ -214,7 +214,7 @@ func TestEnsureRewritesDeletedEntry(t *testing.T) {
 	data := t.TempDir()
 	t.Setenv("XDG_DATA_HOME", data)
 	dir := filepath.Join(t.TempDir(), "cfg")
-	h := handler{prepare: prepareHandler, install: installHandler}
+	h := handler{prepare: prepareHandler, install: installHandler, present: handlerPresent}
 	target := filepath.Join(data, "applications", desktopFile)
 	for range 2 {
 		if err := ensure(context.Background(), dir, "/usr/local/bin/bits", "", h); err != nil {
@@ -238,7 +238,7 @@ func TestEnsureIgnoresToolWarnings(t *testing.T) {
 	})
 	t.Setenv("XDG_DATA_HOME", t.TempDir())
 	dir := filepath.Join(t.TempDir(), "cfg")
-	h := handler{prepare: prepareHandler, install: installHandler}
+	h := handler{prepare: prepareHandler, install: installHandler, present: handlerPresent}
 	if err := ensure(context.Background(), dir, "/usr/local/bin/bits", "", h); err != nil {
 		t.Fatal(err)
 	}
@@ -269,7 +269,7 @@ func TestEnsureUnregistrablePathKeepsEntry(t *testing.T) {
 	data := t.TempDir()
 	t.Setenv("XDG_DATA_HOME", data)
 	dir := filepath.Join(t.TempDir(), "cfg")
-	h := handler{prepare: prepareHandler, install: installHandler}
+	h := handler{prepare: prepareHandler, install: installHandler, present: handlerPresent}
 	if err := ensure(context.Background(), dir, "/usr/local/bin/bits", "", h); err != nil {
 		t.Fatal(err)
 	}
