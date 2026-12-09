@@ -20,6 +20,7 @@ func (e watchRefusedError) Unwrap() error { return e.error }
 type rejectedPrompt struct {
 	block Block
 	after BlockID
+	need  int // saved copies of block text needed in a replay to retire it
 }
 
 // canWatch gates idle watching to interactive, regular, confirmed, writable, non-empty conversations.
@@ -154,13 +155,17 @@ func (e *Engine) applyWatchReplay(seq uint64, messages []assistant.Message) bool
 			}
 		}
 		moved := movedBlocks(prevBlocks, rebuilt)
-		preserveRejected(rebuilt, e.rejected, moved)
+		e.rejected = preserveRejected(rebuilt, e.rejected, moved)
 		preserveErrors(rebuilt, prevBlocks, running)
 		e.continuation = nil
 		if !running {
 			e.continuation = continuationFromHistory(messages[split:])
 		}
 		if blocksEqual(rebuilt.blocks, prevBlocks) {
+			if usage != nil && !reflect.DeepEqual(usage, e.usage) {
+				e.usage = usage
+				e.publish()
+			}
 			return true
 		}
 		rebuilt.supersede(prev)
@@ -195,9 +200,43 @@ func (e *Engine) applyWatchMessage(seq uint64, msg assistant.Message) bool {
 	})
 }
 
-// preserveRejected keeps rejected local prompts at their submission position.
-func preserveRejected(rebuilt *Transcript, rejected []rejectedPrompt, moved map[BlockID]BlockID) {
+func isUserTextPrompt(b Block) bool {
+	return b.Role == assistant.RoleUser && b.Kind == assistant.KindText && b.Markdown != nil
+}
+
+func userPromptCount(blocks []Block, text string) (n int) {
+	for _, b := range blocks {
+		if isUserTextPrompt(b) && b.Markdown.Content == text {
+			n++
+		}
+	}
+	return n
+}
+
+// preserveRejected keeps unsaved local prompts at their submission position and
+// retires any whose text now has enough saved copies in the replay.
+//
+// NOTE: identical prompt text cannot be told apart, so a later same-text prompt
+// from another session also satisfies the count.
+func preserveRejected(rebuilt *Transcript, rejected []rejectedPrompt, moved map[BlockID]BlockID) []rejectedPrompt {
+	if len(rejected) == 0 {
+		return nil
+	}
+	saved := map[string][]BlockID{}
+	for _, b := range rebuilt.blocks {
+		if b.ID.Scope != ScopeLocal && isUserTextPrompt(b) {
+			saved[b.Markdown.Content] = append(saved[b.Markdown.Content], b.ID)
+		}
+	}
+	remaining := make([]rejectedPrompt, 0, len(rejected))
 	for _, p := range rejected {
+		if p.block.Markdown != nil {
+			if ids := saved[p.block.Markdown.Content]; len(ids) >= p.need {
+				moved[p.block.ID] = ids[p.need-1]
+				continue
+			}
+		}
+		remaining = append(remaining, p)
 		if _, ok := rebuilt.index[p.block.ID]; ok {
 			continue
 		}
@@ -208,11 +247,12 @@ func preserveRejected(rebuilt *Transcript, rejected []rejectedPrompt, moved map[
 		idx := len(rebuilt.blocks)
 		if after == (BlockID{}) {
 			idx = 0
-		} else if i, ok := rebuilt.index[after]; ok {
-			idx = i + 1
+		} else if j, ok := rebuilt.index[after]; ok {
+			idx = j + 1
 		}
 		insertBlock(rebuilt, idx, p.block)
 	}
+	return remaining
 }
 
 func insertBlock(t *Transcript, idx int, b Block) {
