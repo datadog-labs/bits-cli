@@ -25,11 +25,12 @@ var tones = [...]struct {
 	style func(styles.Card) lipgloss.Style
 	dot   string
 }{
-	Plain: {style: func(s styles.Card) lipgloss.Style { return s.Plain }},
-	Muted: {style: func(s styles.Card) lipgloss.Style { return s.Muted }},
-	OK:    {style: func(s styles.Card) lipgloss.Style { return s.OK }, dot: "● "},
-	Warn:  {style: func(s styles.Card) lipgloss.Style { return s.Warn }, dot: "● "},
-	Alert: {style: func(s styles.Card) lipgloss.Style { return s.Alert }, dot: "● "},
+	Plain:   {style: func(s styles.Card) lipgloss.Style { return s.Plain }},
+	Muted:   {style: func(s styles.Card) lipgloss.Style { return s.Muted }},
+	Running: {style: func(s styles.Card) lipgloss.Style { return s.Running }, dot: "● "},
+	OK:      {style: func(s styles.Card) lipgloss.Style { return s.OK }, dot: "● "},
+	Warn:    {style: func(s styles.Card) lipgloss.Style { return s.Warn }, dot: "● "},
+	Alert:   {style: func(s styles.Card) lipgloss.Style { return s.Alert }, dot: "● "},
 }
 
 // Title draws the card's identity once, then its status, in width cells:
@@ -42,12 +43,7 @@ func Title(c Card, width int, sty styles.Card) string {
 		t := tones[st.Tone]
 		status = t.style(sty).Render(t.dot + escape.SingleLine(st.Text))
 	}
-	var identity string
-	if c.Ref.Key == "" {
-		identity = sty.Key.Render(tagText(c.Ref))
-	} else {
-		identity = sty.Key.Render(c.Ref.Kind.Key()+":") + sty.Value.Render(escape.SingleLine(c.Ref.Key))
-	}
+	identity := renderTag(c.Ref, sty)
 	cut := textwrap.CutRight
 	if c.Name != "" {
 		name := sty.Plain.Bold(true).Render(escape.SingleLine(c.Name))
@@ -79,18 +75,20 @@ type MonitorList struct {
 }
 
 // blocks group the roles a blank row separates, in reading order.
-var blocks = [...][]Role{{Signals, Metrics}, {Context, About}, {Links}, {Prompts}, {Buttons}}
+var blocks = [...][]Role{{Signals, Metrics}, {Context, About}, {Links}, {Investigations}, {Prompts}, {Buttons}}
+
+type fitStep struct {
+	role Role
+	keep int
+	air  bool
+}
 
 // fitSteps say what a card gives up, in order, when it is taller than its
 // room: each keeps at most that many rows of its role, or drops the blank
 // rows between blocks. The blank rows go only once the card has given up
 // its extras, so a card that fits reads in blocks. Signals then shrink down
 // to one, and buttons stay.
-var fitSteps = [...]struct {
-	role Role
-	keep int
-	air  bool
-}{
+var fitSteps = []fitStep{
 	{role: Links},
 	{role: About},
 	{role: Prompts, keep: 1},
@@ -99,7 +97,29 @@ var fitSteps = [...]struct {
 	{role: Metrics, keep: 1},
 	{role: Context},
 	{role: Metrics},
+	{role: Investigations},
 	{role: Prompts},
+}
+
+// proseFitSteps is the fit order for cards whose main content is taller prose
+// (c.aboutRows > 0), such as an investigation's conclusion: it trims prose
+// down to aboutRows, then reclaims blank rows, extra prompts, and metadata
+// before dropping the conclusion headline.
+var proseFitSteps = []fitStep{
+	{role: Links},
+	{role: About, keep: aboutRows},
+	{air: true},
+	{role: Prompts, keep: 1},
+	{role: About, keep: 1},
+	{role: Context, keep: 1},
+	{role: Metrics, keep: 1},
+	{role: Context},
+	{role: Metrics},
+	{role: Investigations},
+	{role: Signals, keep: 1},
+	{role: Prompts},
+	{role: About},
+	{role: Signals},
 }
 
 // linkRows is as many rows of links as a card shows: the web page lists
@@ -117,14 +137,16 @@ func Render(c Card, o Options, sty styles.Card) (string, []components.PlacedButt
 		d.selected = &o.Selected
 	}
 	rows := [roles][]line{
-		Signals: d.signals(c.Signals, o),
-		Metrics: d.metrics(c, false),
-		Context: d.context(c.Context),
-		About:   d.about(c.About),
-		Links:   d.links(c.Links),
-		Prompts: d.prompts(c.Prompts),
-		Buttons: d.buttons(o.Buttons),
+		Signals:        d.signals(c.Signals, o),
+		Metrics:        d.metrics(c, false),
+		Context:        d.context(c.Context),
+		About:          d.about(c.AboutTitle, c.About, max(c.aboutRows, aboutRows)),
+		Links:          d.links(c.Links),
+		Investigations: d.investigation(c.Investigation, o),
+		Prompts:        d.prompts(c.Prompts),
+		Buttons:        d.buttons(o.Buttons),
 	}
+	aboutGap := c.AboutTitle != ""
 	var keep [roles]int
 	for role := range rows {
 		keep[role] = len(rows[role])
@@ -134,7 +156,7 @@ func Render(c Card, o Options, sty styles.Card) (string, []components.PlacedButt
 		compact := rows[Metrics]
 		rows[Metrics] = d.metrics(c, true)
 		keep[Metrics] = len(rows[Metrics])
-		if len(stack(rows, keep, true)) > o.Height {
+		if len(stack(rows, keep, true, aboutGap)) > o.Height {
 			rows[Metrics], keep[Metrics] = compact, len(compact)
 		}
 	}
@@ -144,16 +166,40 @@ func Render(c Card, o Options, sty styles.Card) (string, []components.PlacedButt
 	if alert >= 0 && o.Monitors != nil {
 		list = d.monitorRows(o.Monitors)
 	}
-	fits := func() bool { return len(stack(rows, keep, air))+len(list) <= o.Height }
-	for _, step := range fitSteps {
+	fits := func() bool { return len(stack(rows, keep, air, aboutGap))+len(list) <= o.Height }
+	steps := fitSteps
+	if c.aboutRows > 0 {
+		steps = proseFitSteps
+	}
+	for _, step := range steps {
 		if fits() {
 			break
 		}
 		if step.air {
 			air = false
+			// Reclaiming blank separators can free rows for prose that the
+			// preceding step trimmed down to aboutRows.
+			if c.aboutRows > 0 && keep[About] > 0 && keep[About] < len(rows[About]) {
+				if slack := o.Height - len(stack(rows, keep, air, aboutGap)) - len(list); slack > 0 {
+					keep[About] = min(len(rows[About]), keep[About]+slack)
+				}
+			}
 			continue
 		}
-		keep[step.role] = min(keep[step.role], step.keep)
+		if cur := keep[step.role]; cur > step.keep {
+			if step.keep > 0 {
+				// Trim by just the overflow when lowering a non-zero cap so
+				// available dock rows stay filled instead of overshooting.
+				overflow := len(stack(rows, keep, air, aboutGap)) + len(list) - o.Height
+				keep[step.role] = max(step.keep, cur-overflow)
+			} else {
+				keep[step.role] = 0
+			}
+		}
+	}
+	if keep[About] > 0 && keep[About] < len(rows[About]) {
+		rows[About] = d.about(c.AboutTitle, c.About, keep[About])
+		keep[About] = len(rows[About])
 	}
 	for !fits() && keep[Signals] > 1 {
 		keep[Signals]--
@@ -165,7 +211,7 @@ func Render(c Card, o Options, sty styles.Card) (string, []components.PlacedButt
 	}
 	if len(list) > 0 {
 		// If even one entry cannot fit, let the host try the unframed card.
-		room := max(1, o.Height-len(stack(rows, keep, air)))
+		room := max(1, o.Height-len(stack(rows, keep, air, aboutGap)))
 		visible := min(len(list), room)
 		start := 0
 		if o.Selected.Role == Monitors {
@@ -174,7 +220,7 @@ func Render(c Card, o Options, sty styles.Card) (string, []components.PlacedButt
 		rows[Signals] = slices.Insert(rows[Signals][:keep[Signals]], alert+1, list[start:start+visible]...)
 		keep[Signals] += visible
 	}
-	lines := stack(rows, keep, air)
+	lines := stack(rows, keep, air, aboutGap)
 	text := make([]string, len(lines))
 	var placed []components.PlacedButton[Control]
 	for y, l := range lines {
@@ -188,11 +234,14 @@ func Render(c Card, o Options, sty styles.Card) (string, []components.PlacedButt
 
 // stack lays the kept rows of each role out in blocks, with a blank row
 // between blocks when air is set.
-func stack(rows [roles][]line, keep [roles]int, air bool) []line {
+func stack(rows [roles][]line, keep [roles]int, air, aboutGap bool) []line {
 	var out []line
 	for _, block := range blocks {
 		var lines []line
 		for _, role := range block {
+			if role == About && aboutGap && air && len(lines) > 0 && keep[About] > 0 {
+				lines = append(lines, line{})
+			}
 			lines = append(lines, rows[role][:keep[role]]...)
 		}
 		if len(lines) > 0 && len(out) > 0 && air {
@@ -248,13 +297,22 @@ func (d drawer) pressable(ctl Control, text string, style lipgloss.Style) string
 	return style.Render(text)
 }
 
-// tagText is the entity's tag, or its kind alone when its key is unknown,
-// such as a team search named by its UUID.
+// tagText is the entity's tag, or its kind alone when its key is unknown
+// (such as a team search named by its UUID) or opaque (such as an investigation
+// UUID).
 func tagText(r Ref) string {
-	if r.Key == "" {
+	if r.Key == "" || kinds[r.Kind].uuid {
 		return r.Kind.Key()
 	}
 	return r.Kind.Key() + ":" + escape.SingleLine(r.Key)
+}
+
+// renderTag styles r's tag, or its kind alone when its key is empty or opaque.
+func renderTag(r Ref, sty styles.Card) string {
+	if r.Key == "" || kinds[r.Kind].uuid {
+		return sty.Key.Render(tagText(r))
+	}
+	return sty.Key.Render(r.Kind.Key()+":") + sty.Value.Render(escape.SingleLine(r.Key))
 }
 
 // span draws s: its text, then its entity's tag.
@@ -264,7 +322,7 @@ func (d drawer) span(s Span) string {
 	if s.Ref == (Ref{}) {
 		return text
 	}
-	tag := d.sty.Key.Render(s.Ref.Kind.Key()+":") + d.sty.Value.Render(escape.SingleLine(s.Ref.Key))
+	tag := renderTag(s.Ref, d.sty)
 	if s.Text == "" {
 		return tag
 	}
@@ -381,23 +439,91 @@ func (d drawer) context(context []Span) []line {
 	return d.flow(items, " · ")
 }
 
-// aboutRows is as much prose as a card shows.
+// aboutRows is as much prose as a card shows by default.
 const aboutRows = 2
 
-func (d drawer) about(about string) []line {
-	if about == "" {
+func (d drawer) wrapCapped(text string, style lipgloss.Style, limit int) ([]string, bool) {
+	if limit <= 0 {
+		return nil, text != ""
+	}
+	wrapped := textwrap.WrapProse(d.width, escape.SingleLine(text), style)
+	if len(wrapped) <= limit {
+		return wrapped, false
+	}
+	wrapped = wrapped[:limit]
+	wrapped[limit-1] = ansi.Truncate(wrapped[limit-1], d.width-1, "") + style.Render("…")
+	return wrapped, true
+}
+
+func (d drawer) about(title, about string, maxRows int) []line {
+	if title == "" && about == "" {
 		return nil
 	}
-	rows := textwrap.WrapProse(d.width, escape.SingleLine(about), d.sty.Plain)
-	if len(rows) > aboutRows {
-		rows = rows[:aboutRows]
-		rows[aboutRows-1] = ansi.Truncate(rows[aboutRows-1], d.width-1, "") + d.sty.Plain.Render("…")
+	var rows []string
+	var titleTruncated bool
+	if title != "" {
+		rows, titleTruncated = d.wrapCapped(title, d.sty.Plain.Bold(true), min(aboutRows, maxRows))
+	}
+	if about != "" && about != title {
+		if rem := maxRows - len(rows); rem > 0 {
+			body, _ := d.wrapCapped(about, d.sty.Plain, rem)
+			rows = append(rows, body...)
+		} else if !titleTruncated && len(rows) > 0 {
+			last := len(rows) - 1
+			rows[last] = ansi.Truncate(rows[last], d.width-1, "") + d.sty.Plain.Bold(true).Render("…")
+		}
 	}
 	lines := make([]line, len(rows))
 	for i, r := range rows {
 		lines[i] = line{text: r}
 	}
 	return lines
+}
+
+// investigation draws the linked Bits AI investigation on its own row,
+// pressable on docked cards and plain status text in read-only previews.
+func (d drawer) investigation(inv *LinkedInvestigation, o Options) []line {
+	if inv == nil {
+		return nil
+	}
+	ctl := Control{Investigations, 0}
+	interactive := len(o.Buttons) > 0
+	type segment struct {
+		text  string
+		style lipgloss.Style
+	}
+	labelStyle := d.sty.Plain
+	if interactive {
+		labelStyle = d.sty.Control
+	}
+	segs := []segment{{"Bits investigation", labelStyle}}
+	if inv.Status != "" {
+		segs = append(segs, segment{tones[inv.Tone].dot + escape.SingleLine(inv.Status), tones[inv.Tone].style(d.sty)})
+	}
+	if inv.Count > 1 {
+		segs = append(segs, segment{fmt.Sprintf("(+%d)", inv.Count-1), d.sty.Muted})
+	}
+	selected := interactive && d.isSelected(ctl)
+	rendered := make([]string, len(segs))
+	for i, s := range segs {
+		if selected {
+			rendered[i] = s.text
+		} else {
+			rendered[i] = s.style.Render(s.text)
+		}
+	}
+	text := strings.Join(rendered, "  ")
+	switch {
+	case selected:
+		text = d.sty.Selected.Render(text + " ›")
+	case interactive:
+		text += d.sty.Muted.Render(" ›")
+	}
+	l := line{text: text}
+	if interactive {
+		l.hits = []hit{{ctl: ctl, from: 0, to: ansi.StringWidth(text)}}
+	}
+	return []line{l.fit(d.width)}
 }
 
 // links draws links as a flow. Only https links press: others name what the
@@ -417,11 +543,11 @@ func (d drawer) links(links []assistant.Link) []line {
 	return lines[:min(len(lines), linkRows)]
 }
 
-func (d drawer) prompts(prompts []string) []line {
+func (d drawer) prompts(prompts []Prompt) []line {
 	lines := make([]line, len(prompts))
 	for i, p := range prompts {
 		ctl := Control{Prompts, i}
-		text := d.pressable(ctl, "› "+escape.SingleLine(p), d.sty.Control)
+		text := d.pressable(ctl, "› "+escape.SingleLine(cmp.Or(p.Label, p.Text)), d.sty.Control)
 		lines[i] = line{text: text, hits: []hit{{ctl: ctl, from: 0, to: ansi.StringWidth(text)}}}.fit(d.width)
 	}
 	return lines

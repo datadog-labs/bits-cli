@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"image"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -64,6 +65,8 @@ type entityPage struct {
 	// messages show in place of the card; nil shows the card.
 	messages *incidentMessages
 	monitors *cards.MonitorList
+	// notice is shown on the card when an in-card action cannot complete.
+	notice string
 }
 
 // shown is the card the page shows: the looked-up one, or a card that says
@@ -206,10 +209,20 @@ func (m *Model) updateEntityCard(msg tea.Msg) (tea.Cmd, bool) {
 	return cmd, used
 }
 
+// shownCard returns the card as drawn, keeping only draft prompts while a new
+// turn cannot start so control indices match what Layout placed.
+func (c *entityCard) shownCard() cards.Card {
+	card := c.page.shown()
+	if !c.sendable {
+		card.Prompts = slices.DeleteFunc(slices.Clone(card.Prompts), func(p cards.Prompt) bool { return !p.Draft })
+	}
+	return card
+}
+
 // pressEntityControl carries out a press on ctl of the shown card.
 func (m *Model) pressEntityControl(ctl cards.Control) tea.Cmd {
 	p := m.entityCard.page
-	card := p.shown()
+	card := m.entityCard.shownCard()
 	switch ctl.Role {
 	case cards.Signals:
 		return m.toggleAlertingMonitors()
@@ -223,10 +236,37 @@ func (m *Model) pressEntityControl(ctl cards.Control) tea.Cmd {
 	case cards.Links:
 		// The notice appends the URL, so the user sees where the link went.
 		return m.openBrowser(card.Links[ctl.Index].URL, "Opened link in your browser")
+	case cards.Investigations:
+		if card.Investigation != nil {
+			return m.showEntity(card.Investigation.Ref)
+		}
 	case cards.Prompts:
+		if ctl.Index < 0 || ctl.Index >= len(card.Prompts) {
+			return nil
+		}
+		prompt := card.Prompts[ctl.Index]
+		if prompt.Draft {
+			att := cardAttachment(card)
+			attachments := append(m.editor.Attachments(), att)
+			existing := m.editor.Value()
+			candidate := strings.TrimSpace(prompt.Text)
+			if strings.TrimSpace(existing) != "" {
+				candidate = strings.TrimRight(existing, "\n") + "\n" + candidate
+			}
+			if isCommandDraft(candidate, attachments) {
+				p.notice = "Cannot add this direction while the draft starts with a slash command."
+				return nil
+			}
+			if !m.editor.AppendDraft(prompt.Text, att) {
+				p.notice = "Draft is too long to add this direction."
+				return nil
+			}
+			m.closeEntityCard()
+			return nil
+		}
 		m.closeEntityCard()
 		in := agent.TurnInput{
-			Message: card.Prompts[ctl.Index],
+			Message: prompt.Text,
 			Context: contextFromAttachments([]editor.Attachment{cardAttachment(card)}),
 		}
 		return m.startTurn(m.engine.StartTurn, in)
@@ -410,10 +450,7 @@ func (c *entityCard) Layout(slot components.Slot) (string, bool) {
 // and reports where its controls landed.
 func (c *entityCard) draw(slot components.Slot) (string, []components.PlacedButton[cards.Control]) {
 	c.focused, c.dismiss = slot.Focused, image.Rectangle{}
-	card := c.page.shown()
-	if !c.sendable {
-		card.Prompts = nil
-	}
+	card := c.shownCard()
 	o := cards.Options{Monitors: c.page.monitors, Selected: c.controls.Selected, Focused: c.focused}
 	for _, a := range c.page.actions() {
 		o.Buttons = append(o.Buttons, entityActionLabels[a])
@@ -424,9 +461,10 @@ func (c *entityCard) draw(slot components.Slot) (string, []components.PlacedButt
 	buttonsWidth := cards.ButtonsWidth(o.Buttons, sty)
 	var placed []components.PlacedButton[cards.Control]
 	content := components.PanelContent{
-		// The header keeps a cell between the title and "ESC x".
-		Title:        cards.Title(card, bodyWidth-ansi.StringWidth(dismiss)-1, sty),
+		// The header keeps two cells between the title and "ESC x".
+		Title:        cards.Title(card, max(1, bodyWidth-ansi.StringWidth(dismiss)-2), sty),
 		Dismiss:      dismiss,
+		FooterLeft:   c.page.notice,
 		MinBodyWidth: buttonsWidth,
 	}
 	messages := c.page.messages
@@ -470,7 +508,12 @@ func (c *entityCard) draw(slot components.Slot) (string, []components.PlacedButt
 		}
 		view = lipgloss.PlaceHorizontal(slot.Width, lipgloss.Left, lipgloss.NewStyle().MarginLeft(offset.X).Render(layout.View))
 	case messages == nil && slot.Height >= 2 && (width >= buttonsWidth || o.Monitors != nil):
+		noticeRow := ""
 		o.Width, o.Height = width, slot.Height-1
+		if c.page.notice != "" && o.Height >= 2 {
+			noticeRow = sty.Warn.Render(ansi.Truncate(c.page.notice, width, "…"))
+			o.Height--
+		}
 		if o.Monitors != nil && (o.Height < 3 || width < buttonsWidth) {
 			// Keep the open count and a monitor row reachable in a short dock.
 			o.Buttons = nil
@@ -482,6 +525,9 @@ func (c *entityCard) draw(slot components.Slot) (string, []components.PlacedButt
 			lines = append(lines, body)
 		} else {
 			placed = nil
+		}
+		if noticeRow != "" {
+			lines = append(lines, noticeRow)
 		}
 		origin = image.Pt(dockedListPadding, 1)
 		view = lipgloss.NewStyle().Padding(0, dockedListPadding).Render(strings.Join(lines, "\n"))

@@ -16,6 +16,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/datadog-labs/bits-cli/internal/tui/components"
+	"github.com/datadog-labs/bits-cli/internal/tui/escape"
 	"github.com/datadog-labs/bits-cli/internal/tui/styles"
 )
 
@@ -380,8 +381,57 @@ func (e *Editor) Empty() bool { return e.ta.Value() == "" && len(e.attachments) 
 
 // SetValue replaces the prompt text and leaves history mode.
 func (e *Editor) SetValue(s string) {
+	e.focus = focusText
+	e.completedMentions = nil
+	e.dismissedValue = ""
 	e.history.end()
+	e.closeMenu()
 	e.ta.SetValue(s)
+	// SetValue neither refreshes the textarea's viewport content nor scrolls
+	// it, so a value taller than the visible rows would render stale. An empty
+	// update refreshes content, height, and scroll to the cursor.
+	e.ta, _ = e.ta.Update(nil)
+	e.invalidateBody()
+}
+
+// AppendDraft stages text (on a new line when the composer already holds text)
+// along with any attachments. Existing accepted mentions stay tracked, and
+// neither text nor attachments change when the combined draft would exceed the
+// composer's limits.
+func (e *Editor) AppendDraft(text string, attachments ...Attachment) bool {
+	// The textarea sanitizer drops U+FFFD, which would make fits() reject an
+	// otherwise short direction containing a replacement rune.
+	text = strings.TrimSpace(strings.ReplaceAll(escape.Multiline(text), "\uFFFD", "?"))
+	if text == "" {
+		return false
+	}
+	existing := e.ta.Value()
+	next := text
+	var mentions []trackedMention
+	if strings.TrimSpace(existing) != "" {
+		next = strings.TrimRight(existing, "\n") + "\n" + text
+		runes := []rune(next)
+		for _, m := range e.completedMentions {
+			if m.start >= 0 && m.end <= len(runes) && string(runes[m.start:m.end]) == m.text {
+				mentions = append(mentions, m)
+			}
+		}
+	}
+	if !e.fits(next) {
+		return false
+	}
+	for _, a := range attachments {
+		e.AddAttachment(a)
+	}
+	e.focus = focusText
+	e.completedMentions = mentions
+	e.dismissedValue = next
+	e.history.end()
+	e.closeMenu()
+	e.ta.SetValue(next)
+	e.ta, _ = e.ta.Update(nil)
+	e.invalidateBody()
+	return true
 }
 
 // Reset clears the input and its attachments, closes the menu, and leaves

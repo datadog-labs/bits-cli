@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+	"uuid"
 
 	"github.com/datadog-labs/bits-cli/internal/assistant"
 )
@@ -24,6 +25,9 @@ type Catalog interface {
 	LookupMonitor(ctx context.Context, id string) (assistant.Monitor, error)
 	LookupIncident(ctx context.Context, id string) (assistant.Incident, error)
 	IncidentMessages(ctx context.Context, id string) ([]assistant.IncidentMessage, error)
+	LookupInvestigation(ctx context.Context, id string) (assistant.Investigation, error)
+	IncidentInvestigations(ctx context.Context, id string) ([]assistant.InvestigationSummary, error)
+	MonitorInvestigations(ctx context.Context, id string, limit int) ([]assistant.InvestigationSummary, int, error)
 }
 
 // Kind is a kind of Datadog entity the assistant tags in its answers.
@@ -35,6 +39,7 @@ const (
 	Host
 	Monitor
 	Incident
+	Investigation
 )
 
 // kinds is indexed by Kind. The server's prompt asks the model to write
@@ -42,16 +47,18 @@ const (
 // key. page is the entity's web route built from the tag alone, nil when the
 // route needs a lookup. missing says what a lookup that found nothing means:
 // a tag can name a service the catalog lacks, and a catalog owner can be text
-// that is no team. numeric kinds are keyed by a number. route is the page
-// of a kind whose page is the route and the key, such as /monitors/12345,
-// which ParseLink reads back. byID kinds are named by their ID, not their
-// key, in search results and message context.
+// that is no team. numeric kinds are keyed by a number, uuid kinds by a
+// canonical hyphenated UUID. route is the page of a kind whose page is the
+// route and the key, such as /monitors/12345, which ParseLink reads back.
+// byID kinds are named by their ID, not their key, in search results and
+// message context.
 var kinds = [...]struct {
 	key     string
 	page    func(key string) string
 	route   string
 	missing string
 	numeric bool
+	uuid    bool
 	byID    bool
 }{
 	Service: {key: "service", missing: "not in the Software Catalog", page: func(name string) string {
@@ -72,6 +79,9 @@ var kinds = [...]struct {
 	}},
 	Monitor:  {key: "monitor", route: "/monitors/", missing: "no monitor has this id", numeric: true},
 	Incident: {key: "incident", route: "/incidents/", missing: "no incident has this id", numeric: true},
+	Investigation: {key: "investigation", missing: "no investigation has this id", uuid: true, page: func(id string) string {
+		return "/bits-ai/investigations/" + id
+	}},
 }
 
 // Key returns the tag key of the kind, such as "service".
@@ -113,12 +123,20 @@ func parseKey(kind Kind, key string) (Ref, bool) {
 			return Ref{}, false
 		}
 	}
+	if kinds[kind].uuid {
+		u, err := uuid.Parse(key)
+		if err != nil || !strings.EqualFold(u.String(), key) {
+			return Ref{}, false
+		}
+		key = u.String()
+	}
 	return Ref{Kind: kind, Key: key}, true
 }
 
 // ParseLink reads the entity the Datadog web page u shows: a monitor
-// (/monitors/{id}), an incident (/incidents/{id}), or a service
-// (/apm/entity/service:{name}, /apm/services/{name}, or the legacy
+// (/monitors/{id}), an incident (/incidents/{id}), an investigation
+// (/bits-ai/investigations/{uuid} or /bits/investigations/{uuid}), or a
+// service (/apm/entity/service:{name}, /apm/services/{name}, or the legacy
 // /apm/service/{name}). Pages within one, such as a monitor's editor, and
 // other routes are no entity. It reads the path alone: browser.Links.Route
 // says whether a link is a route of the org.
@@ -137,6 +155,8 @@ func ParseLink(u *url.URL) (Ref, bool) {
 		}
 	}
 	switch {
+	case len(segments) == 3 && (segments[0] == "bits-ai" || segments[0] == "bits") && segments[1] == "investigations":
+		return parseKey(Investigation, segments[2])
 	case len(segments) == 3 && segments[0] == "apm" && (segments[1] == "services" || segments[1] == "service"):
 		return parseKey(Service, segments[2])
 	case len(segments) == 3 && segments[0] == "apm" && segments[1] == "entity":
@@ -198,6 +218,8 @@ func Lookup(ctx context.Context, catalog Catalog, r Ref) (Card, error) {
 		return lookupMonitor(ctx, catalog, r)
 	case Incident:
 		return lookupIncident(ctx, catalog, r)
+	case Investigation:
+		return lookupInvestigation(ctx, catalog, r)
 	case Host:
 		return lookupHost(ctx, catalog, r)
 	}

@@ -35,7 +35,7 @@ func TestServiceCard(t *testing.T) {
 		signals  []Span
 		metrics  []Metric
 		context  []Span
-		prompts  []string
+		prompts  []Prompt
 		cardName string
 	}{
 		{
@@ -45,32 +45,32 @@ func TestServiceCard(t *testing.T) {
 			signals: []Span{{Text: "2 alerting · 7 warning service health monitors", Tone: Alert}, {Text: "3 monitors alerting", Tone: Alert, AlertingMonitors: true}, {Text: "1 new issue", Tone: Warn}, {Text: "12% of requests erroring", Tone: Warn}, {Text: "3 brand new signal", Tone: Warn}, {Text: "2 query regressions", Tone: Warn}, {Text: "1 monitor warning", Tone: Warn}},
 			metrics: []Metric{{Value: "1234", Unit: "req/s"}, {Value: "<0.01%", Unit: "errors"}, {Value: "812ms", Unit: "p95"}},
 			context: []Span{{Ref: Ref{Kind: Team, Key: "checkout"}}, {Text: "web", Tone: Muted}, {Text: "tier 1", Tone: Muted}, {Text: "go", Tone: Muted}, {Text: "#checkout", Tone: Muted}},
-			prompts: []string{"Why is checkout-api critical?", "What changed in checkout-api in the last hour?"},
+			prompts: []Prompt{{Text: "Why is checkout-api critical?"}, {Text: "What changed in checkout-api in the last hour?"}},
 		},
 		{
 			name:     "ok without owner",
 			data:     ServiceData{Service: assistant.Service{Name: "cart", DisplayName: "Cart", Tier: "tier2"}, Health: assistant.ServiceHealth{Status: "ok"}},
 			status:   &Status{"ok", OK},
 			context:  []Span{{Text: "tier2", Tone: Muted}},
-			prompts:  []string{"What changed in cart in the last hour?", "Who owns cart?"},
+			prompts:  []Prompt{{Text: "What changed in cart in the last hour?"}, {Text: "Who owns cart?"}},
 			cardName: "Cart",
 		},
 		{
 			name:    "unknown to APM",
 			data:    ServiceData{Service: assistant.Service{Name: "cart"}, HealthErr: assistant.ErrNotFound},
-			prompts: []string{"What changed in cart in the last hour?", "Who owns cart?"},
+			prompts: []Prompt{{Text: "What changed in cart in the last hour?"}, {Text: "Who owns cart?"}},
 		},
 		{
 			name:    "lookups failed",
 			data:    ServiceData{Service: assistant.Service{Name: "cart"}, HealthErr: errors.New("boom"), MonitorsErr: errors.New("boom")},
 			signals: []Span{{Text: "health could not load", Tone: Muted}, {Text: "monitors could not load", Tone: Muted}},
-			prompts: []string{"What changed in cart in the last hour?", "Who owns cart?"},
+			prompts: []Prompt{{Text: "What changed in cart in the last hour?"}, {Text: "Who owns cart?"}},
 		},
 		{
 			name:    "no status, slow traffic",
 			data:    ServiceData{Service: assistant.Service{Name: "cart"}, Health: assistant.ServiceHealth{Traffic: &assistant.ServiceTraffic{RequestsPerSecond: 0.00001, LatencyP95: 250 * time.Microsecond}}},
 			metrics: []Metric{{Value: "<0.01", Unit: "req/s"}, {Value: "0%", Unit: "errors"}, {Value: "250µs", Unit: "p95"}},
-			prompts: []string{"What changed in cart in the last hour?", "Who owns cart?"},
+			prompts: []Prompt{{Text: "What changed in cart in the last hour?"}, {Text: "Who owns cart?"}},
 		},
 		{
 			name: "a warning service health monitor",
@@ -79,13 +79,13 @@ func TestServiceCard(t *testing.T) {
 			}}},
 			status:  &Status{"warning", Warn},
 			signals: []Span{{Text: "1 warning service health monitor", Tone: Warn}},
-			prompts: []string{"Why is cart warning?", "What changed in cart in the last hour?", "Who owns cart?"},
+			prompts: []Prompt{{Text: "Why is cart warning?"}, {Text: "What changed in cart in the last hour?"}, {Text: "Who owns cart?"}},
 		},
 		{
 			name:    "unknown status",
 			data:    ServiceData{Service: assistant.Service{Name: "cart"}, Health: assistant.ServiceHealth{Status: "no_data"}},
 			status:  &Status{"no_data", Muted},
-			prompts: []string{"What changed in cart in the last hour?", "Who owns cart?"},
+			prompts: []Prompt{{Text: "What changed in cart in the last hour?"}, {Text: "Who owns cart?"}},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -106,7 +106,7 @@ func TestServiceCard(t *testing.T) {
 				t.Errorf("context = %+v, want %+v", c.Context, tc.context)
 			}
 			if !slices.Equal(c.Prompts, tc.prompts) {
-				t.Errorf("prompts = %q, want %q", c.Prompts, tc.prompts)
+				t.Errorf("prompts = %+v, want %+v", c.Prompts, tc.prompts)
 			}
 		})
 	}

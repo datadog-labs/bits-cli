@@ -119,11 +119,11 @@ func (d ServiceData) Card() Card {
 		}
 	}
 	if c.Status != nil && (c.Status.Tone == Warn || c.Status.Tone == Alert) {
-		c.Prompts = append(c.Prompts, fmt.Sprintf("Why is %s %s?", s.Name, d.Health.Status))
+		c.Prompts = append(c.Prompts, Prompt{Text: fmt.Sprintf("Why is %s %s?", s.Name, d.Health.Status)})
 	}
-	c.Prompts = append(c.Prompts, fmt.Sprintf("What changed in %s in the last hour?", s.Name))
+	c.Prompts = append(c.Prompts, Prompt{Text: fmt.Sprintf("What changed in %s in the last hour?", s.Name)})
 	if s.Owner == "" {
-		c.Prompts = append(c.Prompts, fmt.Sprintf("Who owns %s?", s.Name))
+		c.Prompts = append(c.Prompts, Prompt{Text: fmt.Sprintf("Who owns %s?", s.Name)})
 	}
 	return c
 }

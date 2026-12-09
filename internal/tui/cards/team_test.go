@@ -45,8 +45,8 @@ func TestTeamCard(t *testing.T) {
 				t.Errorf("signals %+v, context %+v; want %+v, %+v", c.Signals, c.Context, tc.want.Signals, tc.want.Context)
 			}
 			handle := tc.data.Team.Handle
-			if want := []string{"What is alerting for " + handle + "?", "What does " + handle + " own?"}; !slices.Equal(c.Prompts, want) {
-				t.Errorf("prompts = %q, want %q", c.Prompts, want)
+			if want := []Prompt{{Text: "What is alerting for " + handle + "?"}, {Text: "What does " + handle + " own?"}}; !slices.Equal(c.Prompts, want) {
+				t.Errorf("prompts = %+v, want %+v", c.Prompts, want)
 			}
 		})
 	}
