@@ -223,28 +223,63 @@ func deleteWithRetry(ctx context.Context, store CredentialStore) error {
 	return firstErr
 }
 
-// DefaultStore returns the credential store for this host. The OS keyring is
-// authoritative whenever it is reachable. The file is a Linux fallback only:
-// while holding the session lock, a file-only session is promoted to the
-// keyring when it returns, and a duplicate file is removed.
+// DefaultStore returns the credential store for the default login slot. The OS
+// keyring is authoritative whenever it is reachable. The file is a Linux
+// fallback only: while holding the session lock, a file-only session is
+// promoted to the keyring when it returns, and a duplicate file is removed.
 func DefaultStore() Store {
-	return Store{}
+	return Store{org: DefaultOrg}
 }
 
-// Store is the single Bits CLI credential store. It persists the active session
-// in the native OS credential manager (Keychain, Secret Service, or Windows
-// Credential Manager) when one is available, and otherwise (Linux hosts with no
-// Secret Service) in a mode-0600 JSON file under the config directory.
+// StoreFor returns the credential store scoped to org. An empty org or
+// DefaultOrg addresses the default login slot; any other value must be a valid
+// org alias.
+func StoreFor(org string) (Store, error) {
+	if IsDefaultOrg(org) {
+		return DefaultStore(), nil
+	}
+	validated, err := ValidateOrg(org)
+	if err != nil {
+		return Store{}, err
+	}
+	return Store{org: validated}, nil
+}
+
+// Store is the Bits CLI credential store scoped to one login slot. It persists
+// the slot's session in the native OS credential manager (Keychain, Secret
+// Service, or Windows Credential Manager) when one is available, and otherwise
+// (Linux hosts with no Secret Service) in a mode-0600 JSON file under the
+// config directory.
 type Store struct {
+	// org is the canonical login alias; empty and DefaultOrg share the legacy
+	// default credential slot.
+	org string
+	// configDir overrides config.Dir() (tests). Empty uses config.Dir().
+	configDir string
 	// lockPath overrides the cross-process flock path (tests). Empty uses the
 	// default in the user's config directory; the lock holds no credential.
 	lockPath string
 	// filePath overrides the fallback credential file (tests). Empty uses the
-	// default ~/.bits-cli/oauth-session.json.
+	// default ~/.bits-cli/oauth-session.json (or oauth-sessions/session-<org>.json).
 	filePath string
 	// available overrides the keyring probe (tests). nil uses the cached
 	// KeyringAvailable result for this process.
 	available func() bool
+}
+
+// Org returns the canonical login alias for this store.
+func (s Store) Org() string {
+	if IsDefaultOrg(s.org) {
+		return DefaultOrg
+	}
+	return s.org
+}
+
+func (s Store) keyringAccount() string {
+	if IsDefaultOrg(s.org) {
+		return keyringAccount
+	}
+	return keyringAccount + ":" + s.org
 }
 
 func (s Store) keyringAvailable() bool {
@@ -254,14 +289,46 @@ func (s Store) keyringAvailable() bool {
 	return keyringAvailableCached()
 }
 
-// resolveFilePath returns the fallback credential path and whether it is the
-// default location that warrants symlink and permission hardening.
-func (s Store) resolveFilePath() (path string, secure bool, err error) {
-	if s.filePath != "" {
-		return s.filePath, false, nil
+func (s Store) resolveConfigDir() (dir string, secure bool, err error) {
+	if s.configDir != "" {
+		return s.configDir, false, nil
 	}
-	path, err = defaultSessionFilePath()
-	return path, true, err
+	dir, err = config.Dir()
+	return dir, true, err
+}
+
+// resolveFilePath returns the fallback credential path, its config root, and
+// whether it is the default location that warrants symlink and permission
+// hardening.
+func (s Store) resolveFilePath() (path, root string, secure bool, err error) {
+	if s.filePath != "" {
+		return s.filePath, "", false, nil
+	}
+	root, secure, err = s.resolveConfigDir()
+	if err != nil {
+		return "", "", false, err
+	}
+	if IsDefaultOrg(s.org) {
+		return filepath.Join(root, sessionFileName), root, secure, nil
+	}
+	return filepath.Join(root, sessionsDirName, sessionFilePrefix+s.org+".json"), root, secure, nil
+}
+
+// NOTE: Each org alias owns an independent credential slot and lock. If an
+// OAuth issuer reuses the same refresh token across separate login aliases,
+// refreshing or logging out one alias can invalidate the other.
+func (s Store) resolveLockPath() (path, root string, secure bool, err error) {
+	if s.lockPath != "" {
+		return s.lockPath, "", false, nil
+	}
+	root, secure, err = s.resolveConfigDir()
+	if err != nil {
+		return "", "", false, err
+	}
+	if IsDefaultOrg(s.org) {
+		return filepath.Join(root, sessionLockFileName), root, secure, nil
+	}
+	return filepath.Join(root, sessionsDirName, sessionFilePrefix+s.org+".lock"), root, secure, nil
 }
 
 // Load returns the active session. With a keyring present it reads the keyring
@@ -270,21 +337,42 @@ func (s Store) resolveFilePath() (path string, secure bool, err error) {
 // holding the session lock; Load itself remains read-only so it cannot race a
 // concurrent login or refresh.
 func (s Store) Load() (Session, error) {
-	if s.keyringAvailable() {
-		session, err := keyringLoad()
+	session, _, err := s.LoadWithLocation()
+	return session, err
+}
+
+// LoadWithLocation loads the active session and reports which backend supplied
+// it ("OS credential store" or "file fallback").
+func (s Store) LoadWithLocation() (Session, string, error) {
+	keyringUp := s.keyringAvailable()
+	if keyringUp {
+		session, err := keyringLoadAccount(s.keyringAccount())
 		if err == nil {
-			return session, nil
+			return session, "OS credential store", nil
 		}
 		if !errors.Is(err, ErrNoSession) {
-			return Session{}, err
+			return Session{}, "", err
 		}
 		// Keyring reachable but empty: adopt a pre-availability file session.
 	}
-	path, secure, err := s.resolveFilePath()
+	path, root, secure, err := s.resolveFilePath()
 	if err != nil {
-		return Session{}, err
+		return Session{}, "", err
 	}
-	return loadSessionFile(path, secure)
+	session, err := loadSessionFileInRoot(path, root, secure)
+	if err == nil {
+		return session, "file fallback", nil
+	}
+	if keyringUp && errors.Is(err, ErrNoSession) {
+		// Another process may have promoted the fallback file into the keyring
+		// and deleted the file between our keyring and file reads.
+		if session, keyringErr := keyringLoadAccount(s.keyringAccount()); keyringErr == nil {
+			return session, "OS credential store", nil
+		} else if !errors.Is(keyringErr, ErrNoSession) {
+			return Session{}, "", keyringErr
+		}
+	}
+	return Session{}, "", err
 }
 
 // Save writes session to the keyring when one is available, removing any
@@ -294,12 +382,12 @@ func (s Store) Save(session Session) error {
 	if err := session.validate(); err != nil {
 		return err
 	}
-	path, secure, err := s.resolveFilePath()
+	path, root, secure, err := s.resolveFilePath()
 	if err != nil {
 		return err
 	}
 	if s.keyringAvailable() {
-		if err := keyringSave(session); err != nil {
+		if err := keyringSaveAccount(s.keyringAccount(), session); err != nil {
 			return err
 		}
 		// Best-effort: the keyring copy is authoritative, so a lingering plaintext
@@ -307,7 +395,7 @@ func (s Store) Save(session Session) error {
 		_ = deleteSessionFile(path)
 		return nil
 	}
-	return saveSessionFile(path, secure, session)
+	return saveSessionFileInRoot(path, root, secure, session)
 }
 
 // Delete removes the session from both backends so a change in keyring
@@ -317,12 +405,12 @@ func (s Store) Delete() error {
 	// Always attempt the keyring delete, even when this invocation's probe
 	// reports the keyring unavailable: a credential saved during an earlier
 	// available invocation must not be left behind to reactivate once the
-	// keyring is reachable again. keyringDelete treats a missing entry as
+	// keyring is reachable again. keyringDeleteAccount treats a missing entry as
 	// success, so this is a no-op when no keyring session exists.
-	if err := keyringDelete(); err != nil {
+	if err := keyringDeleteAccount(s.keyringAccount()); err != nil {
 		errs = append(errs, err)
 	}
-	if path, _, err := s.resolveFilePath(); err != nil {
+	if path, _, _, err := s.resolveFilePath(); err != nil {
 		errs = append(errs, err)
 	} else if err := deleteSessionFile(path); err != nil {
 		errs = append(errs, err)
@@ -338,12 +426,13 @@ func (s Store) reconcileLocked() error {
 		return nil
 	}
 
-	_, keyringErr := keyringLoad()
+	account := s.keyringAccount()
+	_, keyringErr := keyringLoadAccount(account)
 	if keyringErr == nil {
 		// A reachable keyring wins over an older fallback. Ignore cleanup errors:
 		// the keyring session is durable and plaintext removal can be retried by a
 		// later transition.
-		if path, _, err := s.resolveFilePath(); err == nil {
+		if path, _, _, err := s.resolveFilePath(); err == nil {
 			_ = deleteSessionFile(path)
 		}
 		return nil
@@ -357,11 +446,11 @@ func (s Store) reconcileLocked() error {
 		return keyringErr
 	}
 
-	path, secure, err := s.resolveFilePath()
+	path, root, secure, err := s.resolveFilePath()
 	if err != nil {
 		return err
 	}
-	fileSession, err := loadSessionFile(path, secure)
+	fileSession, err := loadSessionFileInRoot(path, root, secure)
 	if errors.Is(err, ErrNoSession) {
 		return nil
 	}
@@ -372,7 +461,7 @@ func (s Store) reconcileLocked() error {
 	if err != nil {
 		return err
 	}
-	if err := keyringSave(fileSession); err != nil {
+	if err := keyringSaveAccount(account, fileSession); err != nil {
 		return err
 	}
 	_ = deleteSessionFile(path)
@@ -395,7 +484,7 @@ func (s Store) loadSessionsLocked() ([]Session, error) {
 	}
 
 	if s.keyringAvailable() {
-		session, err := keyringLoad()
+		session, err := keyringLoadAccount(s.keyringAccount())
 		if err == nil {
 			appendSession(session)
 		} else if errors.Is(err, ErrNoSession) {
@@ -408,11 +497,11 @@ func (s Store) loadSessionsLocked() ([]Session, error) {
 		}
 	}
 
-	path, secure, err := s.resolveFilePath()
+	path, root, secure, err := s.resolveFilePath()
 	if err != nil {
 		return nil, err
 	}
-	session, err := loadSessionFile(path, secure)
+	session, err := loadSessionFileInRoot(path, root, secure)
 	if err == nil {
 		appendSession(session)
 	} else if errors.Is(err, ErrNoSession) {
@@ -430,7 +519,11 @@ func (s Store) loadSessionsLocked() ([]Session, error) {
 }
 
 func keyringLoad() (Session, error) {
-	raw, err := keyring.Get(keyringService, keyringAccount)
+	return keyringLoadAccount(keyringAccount)
+}
+
+func keyringLoadAccount(account string) (Session, error) {
+	raw, err := keyring.Get(keyringService, account)
 	if errors.Is(err, keyring.ErrNotFound) {
 		return Session{}, ErrNoSession
 	}
@@ -448,7 +541,11 @@ func keyringLoad() (Session, error) {
 }
 
 func keyringSave(session Session) error {
-	return saveKeyringSession(keyringService, keyringAccount, session)
+	return keyringSaveAccount(keyringAccount, session)
+}
+
+func keyringSaveAccount(account string, session Session) error {
+	return saveKeyringSession(keyringService, account, session)
 }
 
 func saveKeyringSession(service, account string, session Session) error {
@@ -467,8 +564,8 @@ func saveKeyringSession(service, account string, session Session) error {
 	return nil
 }
 
-func keyringDelete() error {
-	err := keyring.Delete(keyringService, keyringAccount)
+func keyringDeleteAccount(account string) error {
+	err := keyring.Delete(keyringService, account)
 	if errors.Is(err, keyring.ErrNotFound) {
 		return nil
 	}
@@ -483,45 +580,49 @@ func keyringDelete() error {
 // the store's backend choice stable and avoids repeated D-Bus round trips.
 var keyringAvailableCached = sync.OnceValue(KeyringAvailable)
 
-func defaultSessionLockPath() (string, error) {
-	dir, err := config.Dir()
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(dir, sessionLockFileName), nil
-}
-
 func (s Store) WithSessionLock(ctx context.Context, fn func() error) error {
-	path := s.lockPath
-	usingDefaultPath := path == ""
-	if usingDefaultPath {
-		var pathErr error
-		path, pathErr = defaultSessionLockPath()
-		if pathErr != nil {
-			return pathErr
-		}
+	path, root, secure, err := s.resolveLockPath()
+	if err != nil {
+		return err
 	}
-	return withFileLock(ctx, path, usingDefaultPath, fn)
+	return withFileLock(ctx, path, root, secure, fn)
 }
 
-// withFileLock runs fn while holding the cross-process flock at lockPath. When
+// ensureSecureDir creates dir with mode 0700. When secure is true it also
+// checks root (if distinct from dir) and dir itself for symlinks and enforces
+// owner-only directory permissions on both.
+func ensureSecureDir(dir, root string, secure bool, label string) error {
+	dirs := []string{dir}
+	if root != "" && filepath.Clean(root) != filepath.Clean(dir) {
+		dirs = []string{root, dir}
+	}
+	for _, d := range dirs {
+		if secure {
+			if info, statErr := os.Lstat(d); statErr == nil && info.Mode()&os.ModeSymlink != 0 {
+				return fmt.Errorf("create %s directory: refusing symlink %s", label, d)
+			} else if statErr != nil && !errors.Is(statErr, os.ErrNotExist) {
+				return fmt.Errorf("inspect %s directory: %w", label, statErr)
+			}
+		}
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			return fmt.Errorf("create %s directory: %w", label, err)
+		}
+		if secure {
+			if err := os.Chmod(d, 0o700); err != nil {
+				return fmt.Errorf("secure %s directory: %w", label, err)
+			}
+		}
+	}
+	return nil
+}
+
+// withFileLock runs fn while holding the cross-process flock at path. When
 // secure is true it refuses symlinked lock dirs/files and tightens dir perms.
-func withFileLock(ctx context.Context, path string, secure bool, fn func() error) (err error) {
-	lockDir := filepath.Dir(path)
-	if secure {
-		if info, statErr := os.Lstat(lockDir); statErr == nil && info.Mode()&os.ModeSymlink != 0 {
-			return fmt.Errorf("create OAuth session lock directory: refusing symlink %s", lockDir)
-		} else if statErr != nil && !errors.Is(statErr, os.ErrNotExist) {
-			return fmt.Errorf("inspect OAuth session lock directory: %w", statErr)
-		}
-	}
-	if err := os.MkdirAll(lockDir, 0o700); err != nil {
-		return fmt.Errorf("create OAuth session lock directory: %w", err)
+func withFileLock(ctx context.Context, path, root string, secure bool, fn func() error) (err error) {
+	if err := ensureSecureDir(filepath.Dir(path), root, secure, "OAuth session lock"); err != nil {
+		return err
 	}
 	if secure {
-		if err := os.Chmod(lockDir, 0o700); err != nil {
-			return fmt.Errorf("secure OAuth session lock directory: %w", err)
-		}
 		if info, statErr := os.Lstat(path); statErr == nil && info.Mode()&os.ModeSymlink != 0 {
 			return fmt.Errorf("open OAuth session lock: refusing symlink %s", path)
 		} else if statErr != nil && !errors.Is(statErr, os.ErrNotExist) {
