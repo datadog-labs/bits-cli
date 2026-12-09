@@ -43,6 +43,14 @@ bits "why is checkout latency up?"   # start with a first message
 On first launch, choose your Datadog site and sign in through your browser.
 You need a Datadog account with the Bits Chat Access permission.
 
+To keep multiple Datadog logins side by side, pass `--org <name>` (or set
+`BITS_ORG`):
+
+```sh
+bits login --org staging --site us3.datadoghq.com
+bits --org staging
+```
+
 <img width="710" height="573" alt="Bits CLI running Bits Chat in the terminal" src="https://github.com/user-attachments/assets/01c89baf-5a23-4e4c-8c78-64b490b6722c" />
 
 ## Use Datadog tools and conversations
@@ -212,7 +220,8 @@ backend feature-flags. Sign in with `bits login` first, or from the editor,
 which offers it when you are signed out: Zed runs the login in a terminal, and
 other editors have Bits open your browser. To sign in from the editor to a site
 other than US1, add `"--site", "datadoghq.eu"` (your site) after `"acp"` in
-`args`.
+`args`. To run separate editor agents against different logins, add
+`"--org", "staging"` to `args`.
 Questions Bits asks need an editor that renders forms, as Zed does. Editor MCP
 servers and listing past conversations are not supported yet.
 
