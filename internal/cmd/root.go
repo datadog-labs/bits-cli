@@ -35,12 +35,6 @@ type ChatOptions struct {
 	reconnect bool
 }
 
-// Explorer starts the link handler for links opened from Run or File
-// Explorer, and cobra would refuse to run when Explorer is the parent.
-func init() {
-	cobra.MousetrapHelpText = ""
-}
-
 // Execute builds a fresh command tree for args and runs it with ctx, writing
 // output to stdout and stderr. A new tree per call keeps parsing state isolated.
 func Execute(ctx context.Context, args []string, stdout, stderr io.Writer) error {
@@ -48,6 +42,16 @@ func Execute(ctx context.Context, args []string, stdout, stderr io.Writer) error
 	root := newRootCommand(&invoked, stdout, stderr)
 	if args == nil {
 		args = []string{}
+	}
+	// Explorer starts the link handler for links opened from Run or File
+	// Explorer, and cobra refuses to run a command Explorer started. A
+	// double-clicked bits keeps cobra's message.
+	//
+	// NOTE: the mousetrap text is global, so this assumes one Execute at a
+	// time, as in main and the tests.
+	if len(args) > 0 && args[0] == "deep-link" {
+		defer func(text string) { cobra.MousetrapHelpText = text }(cobra.MousetrapHelpText)
+		cobra.MousetrapHelpText = ""
 	}
 	root.SetArgs(args)
 	root.SetOut(stdout)
