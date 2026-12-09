@@ -11,7 +11,7 @@ investigation's do.
 STEPS = ["Analyzing errors", "Tracing failure", "Inspecting code", "Verifying failure paths"]
 
 def updates(service):
-    out = ["I'm launching an **investigation** into %s and will share updates here." % service]
+    out = ["I'm launching an **[investigation](/bits-ai/investigations/11111111-1111-4111-8111-111111111111)** into %s and will share updates here." % service]
     for step in STEPS:
         out.append("### Findings\n- `%s` returns 500 for ~64%% of `GET /ads` calls\n\n_%s_" % (service, step))
     out.append("### Root Cause\n`GET /ads` in `%s` fails when the parameters call times out." % service)

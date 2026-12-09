@@ -317,6 +317,94 @@ func (*Fake) IncidentMessages(ctx context.Context, id string) ([]assistant.Incid
 	}, nil
 }
 
+const (
+	demoInvestigationConclusiveID     = "11111111-1111-4111-8111-111111111111"
+	demoInvestigationNeedsDirectionID = "22222222-2222-4222-8222-222222222222"
+)
+
+// LookupInvestigation knows the demo investigations linked from the demo
+// incident, monitors, and background-task script.
+func (*Fake) LookupInvestigation(ctx context.Context, id string) (assistant.Investigation, error) {
+	if err := ctx.Err(); err != nil {
+		return assistant.Investigation{}, err
+	}
+	switch id {
+	case demoInvestigationConclusiveID:
+		return assistant.Investigation{
+			ID:         id,
+			Title:      "Checkout 500s after deploy",
+			Status:     "conclusive",
+			FinishedAt: time.Now().Add(-12 * time.Minute),
+			Conclusions: []assistant.InvestigationConclusion{{
+				Title: "Connection pool exhaustion in checkout-api",
+				Summary: "Deploy v2.14 raised per-request retries from 2 to 5 without increasing pg_pool_max (50), " +
+					"saturating Postgres connections under peak load and causing 503 timeouts on POST /cart/checkout.",
+				AttemptNumber: 0,
+			}},
+			Links: []assistant.InvestigationLink{{Type: "incident", ID: "42"}},
+		}, nil
+	case demoInvestigationNeedsDirectionID:
+		return assistant.Investigation{
+			ID:         id,
+			Title:      "Checkout errors on /cart",
+			Status:     "needs direction",
+			FinishedAt: time.Now().Add(-6 * time.Minute),
+			Verification: &assistant.InvestigationVerification{
+				Outcome: "needs_direction",
+				Caveats: []string{"Multiple upstream services changed within the alert window."},
+				ProposedDirections: []assistant.InvestigationDirection{
+					{Title: "Check payments-gateway timeouts", SuggestedMessage: "Focus on payments-gateway timeouts during the spike."},
+					{Title: "Compare canary vs baseline pods", SuggestedMessage: "Compare error rates between canary and baseline pods."},
+				},
+			},
+		}, nil
+	default:
+		return assistant.Investigation{}, fmt.Errorf("look up investigation %s: %w", id, assistant.ErrNotFound)
+	}
+}
+
+// IncidentInvestigations returns the demo investigation linked to incident 42.
+func (*Fake) IncidentInvestigations(ctx context.Context, id string) ([]assistant.InvestigationSummary, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if id != "42" {
+		return nil, nil
+	}
+	return []assistant.InvestigationSummary{{
+		ID:     demoInvestigationConclusiveID,
+		Title:  "Checkout 500s after deploy",
+		Status: "conclusive",
+	}}, nil
+}
+
+// MonitorInvestigations returns the demo investigations linked to the demo
+// monitors.
+func (*Fake) MonitorInvestigations(ctx context.Context, id string, limit int) ([]assistant.InvestigationSummary, int, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, 0, err
+	}
+	if limit <= 0 {
+		return nil, 0, nil
+	}
+	switch id {
+	case "12345":
+		return []assistant.InvestigationSummary{{
+			ID:     demoInvestigationConclusiveID,
+			Title:  "Checkout 500s after deploy",
+			Status: "conclusive",
+		}}, 2, nil
+	case "12346":
+		return []assistant.InvestigationSummary{{
+			ID:     demoInvestigationNeedsDirectionID,
+			Title:  "Checkout errors on /cart",
+			Status: "needs direction",
+		}}, 1, nil
+	default:
+		return nil, 0, nil
+	}
+}
+
 // SearchEntities keeps demo mode useful without credentials or network access.
 // The fixed mixed catalog exercises the same labels and attachment path as the
 // real suggestions endpoint.
