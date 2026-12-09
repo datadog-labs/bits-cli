@@ -67,14 +67,31 @@ func testNativeFileFallback(t *testing.T) {
 
 func testNativeKeyringSessionSize(t *testing.T, service string) {
 	const account = "oauth-session"
+	const secondAccount = "oauth-session:second"
 	t.Cleanup(func() {
-		if err := keyring.Delete(service, account); err != nil && !errors.Is(err, keyring.ErrNotFound) {
-			t.Errorf("remove test credential: %v", err)
+		for _, acc := range []string{account, secondAccount} {
+			if err := keyring.Delete(service, acc); err != nil && !errors.Is(err, keyring.ErrNotFound) {
+				t.Errorf("remove test credential %s: %v", acc, err)
+			}
 		}
 	})
 	small := fileTestSession()
 	if err := saveKeyringSession(service, account, small); err != nil {
 		t.Fatalf("save small session: %v", err)
+	}
+	assertNativeSession(t, service, account, small)
+
+	// Two separate accounts coexist without sharing Windows' 2560-byte per-entry limit.
+	second := fileTestSession()
+	second.LoginID = "login-second"
+	second.AccessToken = "access-second"
+	if err := saveKeyringSession(service, secondAccount, second); err != nil {
+		t.Fatalf("save second session: %v", err)
+	}
+	assertNativeSession(t, service, account, small)
+	assertNativeSession(t, service, secondAccount, second)
+	if err := keyring.Delete(service, secondAccount); err != nil {
+		t.Fatalf("delete second credential: %v", err)
 	}
 	assertNativeSession(t, service, account, small)
 
