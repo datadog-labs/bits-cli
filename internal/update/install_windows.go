@@ -31,7 +31,12 @@ func ResolveExecutable(path string) (resolved string, err error) {
 	if err != nil {
 		return "", err
 	}
-	return strings.TrimPrefix(windows.UTF16ToString(buf[:n]), `\\?\`), nil
+	resolved = windows.UTF16ToString(buf[:n])
+	// A file on a network share resolves to \\?\UNC\server\share\...
+	if share, ok := strings.CutPrefix(resolved, `\\?\UNC\`); ok {
+		return `\\` + share, nil
+	}
+	return strings.TrimPrefix(resolved, `\\?\`), nil
 }
 
 func runInstaller(ctx context.Context, cmd *exec.Cmd) error {
