@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/datadog-labs/bits-cli/internal/agent"
+	"github.com/datadog-labs/bits-cli/internal/auth"
 	"github.com/datadog-labs/bits-cli/internal/deeplink"
 )
 
@@ -17,11 +18,16 @@ import (
 func TestDeepLinkStartsInManualPermissions(t *testing.T) {
 	clearStagingEnv(t)
 	t.Setenv("BITS_FAKE_BACKEND", "1")
+	t.Setenv(EnvOrg, "")
 	t.Setenv("DD_API_KEY", "")
 	t.Setenv("DD_APP_KEY", "")
 	const id = "0b1c2d3e-4f50-6172-8394-a5b6c7d8e9f0"
 	store := &observedStore{err: errors.New("must not load")}
-	engine, err := newEngine(context.Background(), deepLinkOptions(deeplink.Link{Conversation: id}), nil, store)
+	opts, err := deepLinkOptions(deeplink.Link{Conversation: id})
+	if err != nil {
+		t.Fatal(err)
+	}
+	engine, err := newEngine(context.Background(), opts, nil, store)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -67,5 +73,32 @@ func TestDeepLinkChangesToHomeOnlyAfterValidLink(t *testing.T) {
 	var exit *ExitError
 	if errors.As(err, &exit) && exit.Code == ExitUsage {
 		t.Fatalf("error = %v, want a runtime failure, not a usage error", err)
+	}
+}
+
+func TestDeepLinkHonorsBitsOrgEnv(t *testing.T) {
+	const id = "0b1c2d3e-4f50-6172-8394-a5b6c7d8e9f0"
+	tests := []struct {
+		env     string
+		wantOrg string
+		wantPin bool
+		wantErr bool
+	}{
+		{env: "", wantOrg: auth.DefaultOrg},
+		{env: "staging", wantOrg: "staging", wantPin: true},
+		{env: "InvalidOrg", wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Setenv(EnvOrg, tt.env)
+		opts, err := deepLinkOptions(deeplink.Link{Conversation: id})
+		if tt.wantErr {
+			if err == nil || !strings.Contains(err.Error(), EnvOrg) {
+				t.Fatalf("env=%q err = %v, want %s error", tt.env, err, EnvOrg)
+			}
+			continue
+		}
+		if err != nil || opts.Org != tt.wantOrg || opts.OrgExplicit != tt.wantPin || opts.PinDefaultOrg != tt.wantPin {
+			t.Fatalf("env=%q got (%q, %v, %v, %v)", tt.env, opts.Org, opts.OrgExplicit, opts.PinDefaultOrg, err)
+		}
 	}
 }
