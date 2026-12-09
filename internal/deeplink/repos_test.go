@@ -306,7 +306,7 @@ func TestClones(t *testing.T) {
 			rememberForTest(t, dir, makeClone(t, filepath.Join(base, "new"), "git@github.com:acme/widgets.git"), now)
 		}, want: []string{"new", "old"}},
 		{name: "worktree when no main", repo: "acme/gadgets", setup: func(t *testing.T, base, dir string) {
-			main := makeClone(t, filepath.Join(base, "main"), "git@ddoghq.github.com:acme/gadgets.git")
+			main := makeClone(t, filepath.Join(base, "main"), "git@acme.github.com:acme/gadgets.git")
 			wt := makeWorktree(t, main, filepath.Join(base, "wt"))
 			rememberForTest(t, dir, wt, now)
 		}, want: []string{"wt"}},
