@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"sync"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/datadog-labs/bits-cli/internal/agent"
@@ -17,6 +18,7 @@ import (
 	loginui "github.com/datadog-labs/bits-cli/internal/tui/login"
 	"github.com/datadog-labs/bits-cli/internal/update"
 	"github.com/datadog-labs/bits-cli/internal/version"
+	"github.com/datadog-labs/bits-cli/internal/workspace"
 )
 
 func printLoggedOut(w io.Writer) error {
@@ -40,6 +42,14 @@ func runChat(parent context.Context, opts ChatOptions, stdout, stderr io.Writer)
 		return err
 	}
 	defer root.Detach()
+	remembered := rememberCheckout(local.workspace)
+	defer func() {
+		if rememberErr := awaitRemember(remembered, time.After(rememberWait)); rememberErr != nil {
+			if _, printErr := fmt.Fprintf(stderr, "Could not remember this folder for repo links: %v\n", rememberErr); printErr != nil {
+				err = errors.Join(err, printErr)
+			}
+		}
+	}()
 
 	// Login and chat are modes of one Bubble Tea program. Keeping the same
 	// renderer alive prevents an alt-screen teardown flash after OAuth succeeds.
@@ -82,6 +92,36 @@ func runChat(parent context.Context, opts ChatOptions, stdout, stderr io.Writer)
 		return err
 	}
 	return upgradeErr
+}
+
+// rememberWait bounds how long exit waits for rememberCheckout. A record cut
+// short leaves the previous index, since it is replaced atomically.
+const rememberWait = 500 * time.Millisecond
+
+// rememberCheckout records the workspace's clone in the background so a link
+// naming its repository can open it later. It returns nil when nothing is
+// recorded.
+func rememberCheckout(ws *workspace.Workspace) <-chan error {
+	if ws == nil {
+		return nil
+	}
+	done := make(chan error, 1)
+	go func() { done <- deeplink.RememberCheckout(ws.Path(), time.Now()) }()
+	return done
+}
+
+// awaitRemember returns the record's error, or nil once timeout fires
+// first: a slow disk must not hold up exit.
+func awaitRemember(done <-chan error, timeout <-chan time.Time) error {
+	if done == nil {
+		return nil
+	}
+	select {
+	case err := <-done:
+		return err
+	case <-timeout:
+		return nil
+	}
 }
 
 // printResumeHint prints the command that resumes opts.ConversationID, only for

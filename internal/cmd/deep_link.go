@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 
 	"github.com/datadog-labs/bits-cli/internal/agent"
@@ -46,22 +47,32 @@ func newDeepLinkCommand(invoked *bool, stdout, stderr io.Writer) *cobra.Command 
 // errNotDirectory reports a link folder that exists but is not a directory.
 var errNotDirectory = errors.New("not a directory")
 
-// enterLinkDirectory changes to the link's folder, or to home when the link
-// names none or it cannot be used, rather than wherever the launcher happened
-// to start. The notice tells the user which folder the session runs in; err
+// enterLinkDirectory changes to the link's folder, else to a local clone of
+// its repo, else to home, rather than wherever the launcher happened to
+// start. The notice tells the user which folder the session runs in; err
 // means home failed too.
 func enterLinkDirectory(link deeplink.Link) (chat.Notice, error) {
-	var notice chat.Notice
+	var problems []string
+	var errs []error
 	if link.Cwd != "" {
 		dir, err := enterDirectory(link.Cwd)
 		if err == nil {
 			return chat.Notice{Level: chat.NoticeInfo, Text: fmt.Sprintf("Opened %s from a link.", escape.SingleLine(dir))}, nil
 		}
-		notice = chat.Notice{
-			Level: chat.NoticeWarn,
-			Text:  fmt.Sprintf("Could not open %s (%s). This session runs in your home folder.", escape.SingleLine(link.Cwd), directoryProblem(err)),
-			Err:   err,
+		problems = append(problems, fmt.Sprintf("Could not open %s (%s).", escape.SingleLine(link.Cwd), directoryProblem(err)))
+		errs = append(errs, err)
+	}
+	if link.Repo != "" {
+		dir, err := enterClone(link.Repo)
+		if dir != "" {
+			opened := fmt.Sprintf("Opened %s (%s) from a link.", escape.SingleLine(dir), link.Repo)
+			if len(problems) == 0 {
+				return chat.Notice{Level: chat.NoticeInfo, Text: opened}, nil
+			}
+			return chat.Notice{Level: chat.NoticeWarn, Text: strings.Join(append(problems, opened), " "), Err: errors.Join(errs...)}, nil
 		}
+		problems = append(problems, fmt.Sprintf("No local clone of %s found.", link.Repo))
+		errs = append(errs, err)
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -70,7 +81,29 @@ func enterLinkDirectory(link deeplink.Link) (chat.Notice, error) {
 	if _, err := enterDirectory(home); err != nil {
 		return chat.Notice{}, fmt.Errorf("open home directory: %w", err)
 	}
-	return notice, nil
+	if len(problems) == 0 {
+		return chat.Notice{}, nil
+	}
+	problems = append(problems, "This session runs in your home folder.")
+	return chat.Notice{Level: chat.NoticeWarn, Text: strings.Join(problems, " "), Err: errors.Join(errs...)}, nil
+}
+
+// enterClone changes to the first recorded clone of repo that is still a
+// usable folder and returns it; "" means none was.
+func enterClone(repo string) (string, error) {
+	paths, err := deeplink.Clones(repo)
+	if err != nil {
+		return "", err
+	}
+	var errs []error
+	for _, path := range paths {
+		dir, err := enterDirectory(path)
+		if err == nil {
+			return dir, nil
+		}
+		errs = append(errs, err)
+	}
+	return "", errors.Join(errs...)
 }
 
 // enterDirectory resolves symlinks first so the header and tools name the
