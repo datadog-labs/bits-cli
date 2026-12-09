@@ -47,15 +47,14 @@ You need a Datadog account with the Bits Chat Access permission.
 
 ## Use Datadog tools and conversations
 
-Datadog tools are built in. Browser sign-in needs no API keys or separate tool
-server. Type `@` to find services, monitors, incidents, and dashboards; in a
-wide terminal, a highlighted service, team, monitor, or incident shows its
-card beside the list. Click an entity in an answer, such as
-`service:checkout-api`, `host:i-0a4f`, or a monitor link, for a card with what
-Datadog knows about it. Host cards show reporting status and a 15-minute snapshot
-of CPU usage, I/O wait, and load when available. On a service or team card, expand
-the alerting monitor count to see up to ten matching monitors. Use ↑/↓ to select
-one and Enter to open it.
+Datadog tools are built in — browser sign-in needs no API keys or separate
+tool server. Type `@` to attach Datadog context such as services, monitors,
+incidents, teams, or dashboards, with live detail previews as you browse.
+
+Click any entity tag or Datadog link in an answer — services, teams, hosts,
+monitors, incidents, or Bits investigations — to inspect live health, alerts,
+root-cause findings, and related items right in your terminal, or attach them
+to your next prompt.
 
 When you start a new session, **Jump to** below your recent conversations
 surfaces your live incidents and recently alerting monitors so you can jump
