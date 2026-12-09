@@ -22,6 +22,7 @@ import (
 	loginui "github.com/datadog-labs/bits-cli/internal/tui/login"
 	"github.com/datadog-labs/bits-cli/internal/update"
 	"github.com/datadog-labs/bits-cli/internal/version"
+	"github.com/datadog-labs/bits-cli/internal/viz"
 	"github.com/datadog-labs/bits-cli/internal/workspace"
 )
 
@@ -38,7 +39,11 @@ var (
 	_ tui.SkillsLister    = (*fake.Fake)(nil)
 )
 
-func printLoggedOut(w io.Writer) error {
+func printLoggedOut(w io.Writer, org string) error {
+	if !auth.IsDefaultOrg(org) {
+		_, err := fmt.Fprintf(w, "Logged out of Bits (org %q).\n", org)
+		return err
+	}
 	_, err := fmt.Fprintln(w, "Logged out of Bits.")
 	return err
 }
@@ -89,7 +94,7 @@ func runChat(parent context.Context, opts ChatOptions, stdout, stderr io.Writer)
 		return errors.New("bits TUI returned an unexpected model")
 	}
 	if m.LoggedOut() {
-		return printLoggedOut(stderr)
+		return printLoggedOut(stderr, opts.Org)
 	}
 	// The installer runs first so its output cannot scroll the resume hint away.
 	var upgradeErr error
@@ -107,8 +112,13 @@ func runChat(parent context.Context, opts ChatOptions, stdout, stderr io.Writer)
 	return upgradeErr
 }
 
+// printResumeHint prints the command that resumes opts.ConversationID, only for
+// a backend-shaped id. The command keeps the options the conversation must not
+// lose: resuming with local access on would open the workspace in a
+// conversation the user meant to keep Datadog only, and resuming without the
+// named org would open it against the wrong login.
 func printResumeHint(w io.Writer, opts ChatOptions) error {
-	args := resumeArgs(opts.ConversationID, opts.DisableLocalAccess)
+	args := resumeArgs(opts)
 	if args == nil {
 		return nil
 	}
@@ -116,13 +126,22 @@ func printResumeHint(w io.Writer, opts ChatOptions) error {
 	return err
 }
 
-// Keep local access disabled when resuming a Datadog-only conversation.
-func resumeArgs(id string, disableLocalAccess bool) []string {
-	if !agent.ValidConversationID(id) {
+// Keep local access disabled and the bound login alias when resuming a
+// conversation.
+func resumeArgs(opts ChatOptions) []string {
+	if !agent.ValidConversationID(opts.ConversationID) {
 		return nil
 	}
-	args := []string{"--conversation", id}
-	if disableLocalAccess {
+	var args []string
+	if opts.AuthMode == auth.ModeAuto && (!auth.IsDefaultOrg(opts.Org) || opts.PinDefaultOrg) {
+		org := opts.Org
+		if auth.IsDefaultOrg(org) {
+			org = auth.DefaultOrg
+		}
+		args = append(args, "--org", org)
+	}
+	args = append(args, "--conversation", opts.ConversationID)
+	if opts.DisableLocalAccess {
 		args = append(args, "--"+disableLocalAccessFlag)
 	}
 	return args
@@ -203,15 +222,20 @@ type rootModel interface {
 }
 
 func startupModel(ctx context.Context, opts ChatOptions, local localResources, upgrade *update.Offer, links *deepLinks) (rootModel, error) {
-	return startupModelWithStore(ctx, opts, auth.DefaultStore(), local, upgrade, links)
+	store, err := auth.StoreFor(opts.Org)
+	if err != nil {
+		return nil, err
+	}
+	return startupModelWithStore(ctx, opts, store, local, upgrade, links)
 }
 
 // connectChat returns c with a new engine and the reads its backend offers.
-func connectChat(ctx context.Context, opts ChatOptions, ws *workspace.Workspace, store auth.CredentialStore, c tui.Config) (tui.Config, error) {
-	engine, b, err := newEngineWithBackend(ctx, opts, ws, store)
+func connectChat(ctx context.Context, opts ChatOptions, ws *workspace.Workspace, store auth.CredentialStore, c tui.Config, widgets *chatWidgets) (tui.Config, error) {
+	engine, b, client, err := newEngineWithBackend(ctx, opts, ws, store)
 	if err != nil {
 		return c, err
 	}
+	widgets.bind(client)
 	c.Engine = engine
 	c.Entities, _ = b.(tui.EntitySearcher)
 	c.Catalog, _ = b.(cards.Catalog)
@@ -233,8 +257,12 @@ func startupModelWithStore(ctx context.Context, opts ChatOptions, store auth.Cre
 	if err != nil {
 		return nil, err
 	}
+	var widgetClient viz.Client
+	if widgets != nil {
+		widgetClient = widgets
+	}
 	config := tui.Config{
-		Visualization: widgets,
+		Visualization: widgetClient,
 		Tools:         toolSet,
 		ToolUI:        toolUI,
 		Commands:      local.backgroundCommands(),
@@ -259,7 +287,9 @@ func startupModelWithStore(ctx context.Context, opts ChatOptions, store auth.Cre
 				launch = append(launch, "--auth", string(opts.AuthMode), "--site", opts.Site)
 			}
 			config.ResumeCommand = func(id string) *tea.ProgramResume {
-				args := resumeArgs(id, opts.DisableLocalAccess)
+				resumeOpts := opts
+				resumeOpts.ConversationID = id
+				args := resumeArgs(resumeOpts)
 				if args == nil {
 					return nil
 				}
@@ -270,7 +300,7 @@ func startupModelWithStore(ctx context.Context, opts ChatOptions, store auth.Cre
 	// An engine lives as long as the chat: runChat cancels ctx on every exit
 	// path, including logout and errors, which closes it.
 	build := func(buildCtx context.Context) (*tui.Model, error) {
-		c, err := connectChat(buildCtx, opts, local.workspace, store, config)
+		c, err := connectChat(buildCtx, opts, local.workspace, store, config, widgets)
 		if err != nil {
 			return nil, err
 		}
@@ -286,6 +316,11 @@ func startupModelWithStore(ctx context.Context, opts ChatOptions, store auth.Cre
 	}
 	if !errors.Is(err, ErrLoginRequired) {
 		return nil, err
+	}
+	// An explicitly named org that has never been logged in fails fast rather
+	// than falling back to default or silently creating a typo slot.
+	if opts.OrgExplicit && !auth.IsDefaultOrg(opts.Org) && errors.Is(err, auth.ErrNoSession) {
+		return nil, missingOrgError(opts.Org, opts.PinDefaultOrg)
 	}
 
 	loginModel := loginui.New(ctx, func(loginCtx context.Context, site string, callbacks <-chan string, report func(loginui.BrowserStatus)) error {
@@ -304,5 +339,6 @@ func startupModelWithStore(ctx context.Context, opts ChatOptions, store auth.Cre
 		})
 		return loginErr
 	})
+	loginModel.SetOrg(opts.Org)
 	return tui.NewStartup(ctx, local.workspace, loginModel, build), nil
 }
