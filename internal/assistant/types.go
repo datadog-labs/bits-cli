@@ -206,6 +206,7 @@ const (
 	EntityMonitor            EntityType = "monitor"
 	EntityService            EntityType = "service"
 	EntityIncident           EntityType = "incident"
+	EntityInvestigation      EntityType = "investigation"
 	EntityProfile            EntityType = "profile"
 	EntityImageURL           EntityType = "image_url"
 	EntityErrorTrackingIssue EntityType = "error_tracking_issue"
