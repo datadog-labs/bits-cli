@@ -22,6 +22,7 @@ func openIncident(t *testing.T, height int) *Model {
 	t.Helper()
 	backend := originFake{Fake: &fake.Fake{ContinueDir: t.TempDir(), BundledFixtures: true}, origin: incidentOrigin}
 	m := New(agent.New(backend, agent.Config{}), Config{
+		Catalog: backend,
 		OpenURL: func(context.Context, string) error { return nil },
 	})
 	m.Update(tea.WindowSizeMsg{Width: 100, Height: height})

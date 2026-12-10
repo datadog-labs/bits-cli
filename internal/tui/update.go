@@ -54,7 +54,7 @@ type (
 	selectionTickMsg struct{ token uint64 }
 	engineReadyMsg   struct {
 		generation uint64
-		engine     *agent.Engine
+		session    Session
 		err        error
 	}
 	browserOpenResultMsg struct {
@@ -852,14 +852,14 @@ func (m *Model) updateLogin(msg tea.Msg) tea.Cmd {
 		if m.startupTask.running() || m.startupStopping {
 			return nil
 		}
-		factory := m.engineFactory
+		factory := m.sessionFactory
 		factoryCtx, generation := m.startupTask.start(m.startupCtx, 0)
 		return func() tea.Msg {
 			if factory == nil {
 				return engineReadyMsg{generation: generation, err: errors.New("authenticated chat is unavailable")}
 			}
-			engine, err := factory(factoryCtx)
-			return engineReadyMsg{generation: generation, engine: engine, err: err}
+			session, err := factory(factoryCtx)
+			return engineReadyMsg{generation: generation, session: session, err: err}
 		}
 	case engineReadyMsg:
 		// stopStartup advances the generation, so a stopped factory's result drops.
@@ -871,16 +871,13 @@ func (m *Model) updateLogin(msg tea.Msg) tea.Cmd {
 			m.startupErr = msg.err
 			return tea.Quit
 		}
-		if msg.engine == nil {
+		if msg.session.Engine == nil {
 			m.startupErr = errors.New("authenticated chat returned no engine")
 			return tea.Quit
 		}
-		m.attach(msg.engine)
-		if m.entitySearcher == nil {
-			m.entitySearcher = msg.engine
-		}
+		m.attach(msg.session)
 		m.loginModel = nil
-		m.engineFactory = nil
+		m.sessionFactory = nil
 		m.startupCtx = nil
 		if m.width > 0 {
 			m.editor.SetWidth(m.width)

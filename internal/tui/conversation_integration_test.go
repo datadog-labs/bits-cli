@@ -477,7 +477,10 @@ func TestRecentConversationFetchStopsWithAuthenticatedWork(t *testing.T) {
 					b := &tuiRenameBackend{resumeBackend: newResumeBackend()}
 					m := newRenameModel(t, b, conversationID)
 					cmd := m.fetchRecentConversations()
-					m.fetchAttention()
+					m.attentionSource = stubAttentionSource{}
+					if m.fetchAttention() == nil || !m.attention.task.running() {
+						t.Fatal("attention fetch did not start")
+					}
 					attGen := m.attention.task.gen
 					switch action {
 					case "quit":
@@ -499,7 +502,7 @@ func TestRecentConversationFetchStopsWithAuthenticatedWork(t *testing.T) {
 					// Even a successful response already in flight must be ignored.
 					msg.result = agent.ConversationListResult{Conversations: []assistant.ConversationSummary{{ConversationID: resumeConversationID}}}
 					m.Update(msg)
-					m.Update(attentionMsg{generation: attGen, result: attentionFixture(1)})
+					m.Update(attentionMsg{generation: attGen, items: attentionFixture(1)})
 					if !m.resume.empty() {
 						t.Fatal("late startup fetch repopulated the offer after shutdown")
 					}

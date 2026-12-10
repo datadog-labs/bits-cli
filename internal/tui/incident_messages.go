@@ -40,9 +40,12 @@ func (m *Model) showIncidentMessages() tea.Cmd {
 	c.page.messages = &incidentMessages{}
 	c.controls.Selected = cards.Control{Role: cards.Buttons}
 	ctx, gen := c.detailsTask.start(context.Background(), entityLookupTimeout)
-	engine, id := m.engine, c.page.shown().Ref.Key
+	catalog, id := m.catalog, c.page.shown().Ref.Key
 	return func() tea.Msg {
-		messages, err := engine.IncidentMessages(ctx, id)
+		if catalog == nil {
+			return incidentMessagesMsg{gen: gen, err: errEntityLookupUnavailable}
+		}
+		messages, err := catalog.IncidentMessages(ctx, id)
 		return incidentMessagesMsg{gen: gen, messages: messages, err: err}
 	}
 }

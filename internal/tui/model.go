@@ -38,9 +38,19 @@ const (
 	ModeStatus
 )
 
-// EngineFactory constructs the authenticated chat engine after startup login
-// has persisted a session.
-type EngineFactory func(context.Context) (*agent.Engine, error)
+// Session bundles the authenticated engine and optional Datadog read surfaces
+// created at startup or after OAuth login.
+type Session struct {
+	Engine    *agent.Engine
+	Entities  EntitySearcher
+	Catalog   cards.Catalog
+	Attention AttentionSource
+	Skills    SkillsLister
+}
+
+// SessionFactory constructs the authenticated chat session after startup login
+// has persisted credentials.
+type SessionFactory func(context.Context) (Session, error)
 
 // LogoutFunc removes the durable OAuth session and best-effort revokes its
 // grant. It matches auth.Logout without coupling the TUI to a concrete store.
@@ -49,6 +59,19 @@ type LogoutFunc func(context.Context) (hadSession bool, revokeErr, err error)
 // EntitySearcher is the narrow autocomplete dependency used by the TUI.
 type EntitySearcher interface {
 	SearchEntities(context.Context, assistant.SearchEntitiesInput) (assistant.SearchEntitiesResponse, error)
+}
+
+// AttentionSource reads the welcome screen's live incidents and alerting monitors.
+type AttentionSource interface {
+	CurrentUser(context.Context) (assistant.CurrentUser, error)
+	ActiveIncidents(ctx context.Context, handle string, limit int, now time.Time) ([]assistant.Incident, error)
+	UserTeamHandles(ctx context.Context) ([]string, error)
+	RecentAlertingMonitors(ctx context.Context, handle string, teams []string, limit int) ([]assistant.AlertingMonitor, error)
+}
+
+// SkillsLister lists server-side skills for the Skills Library picker.
+type SkillsLister interface {
+	ListSkills(context.Context) ([]assistant.Skill, error)
 }
 
 type Config struct {
@@ -62,6 +85,9 @@ type Config struct {
 	Version        string
 	Workspace      *workspace.Workspace
 	EntitySearcher EntitySearcher
+	Catalog        cards.Catalog
+	Attention      AttentionSource
+	Skills         SkillsLister
 	OpenURL        func(context.Context, string) error
 	Logout         LogoutFunc
 	Upgrade        *update.Offer // nil when this installation cannot update itself
@@ -89,6 +115,9 @@ type Model struct {
 	fileSearchGeneration uint64
 	fileSearchWaiting    bool
 	entitySearcher       EntitySearcher
+	catalog              cards.Catalog
+	attentionSource      AttentionSource
+	skills               SkillsLister
 	searchSessionID      string
 	entitySearchQuery    string
 	entitySearchActive   bool
@@ -110,7 +139,7 @@ type Model struct {
 	startupTask     task
 	startupStopping bool
 	loginModel      *loginui.Model
-	engineFactory   EngineFactory
+	sessionFactory  SessionFactory
 	startupErr      error
 
 	// state is the conversation's latest state, as the engine published it.
@@ -248,19 +277,31 @@ type Model struct {
 // Init.
 func New(engine *agent.Engine, configs ...Config) *Model {
 	m := newShell()
-	m.attach(engine)
+	m.attach(Session{Engine: engine})
 	m.configure(configs)
 	return m
 }
 
-// attach binds the model to its engine and subscribes to the engine's events
+// attach binds the model to its session and subscribes to the engine's events
 // before any operation starts, so the pump started by initChat misses none.
-func (m *Model) attach(engine *agent.Engine) {
-	m.engine = engine
-	m.widgets.origin = engine.WebOrigin()
+func (m *Model) attach(s Session) {
+	m.engine = s.Engine
+	if s.Entities != nil {
+		m.entitySearcher = s.Entities
+	}
+	if s.Catalog != nil {
+		m.catalog = s.Catalog
+	}
+	if s.Attention != nil {
+		m.attentionSource = s.Attention
+	}
+	if s.Skills != nil {
+		m.skills = s.Skills
+	}
+	m.widgets.origin = s.Engine.WebOrigin()
 	m.list.SetLinks(m.links())
-	m.state = engine.State()
-	m.events, m.unsubscribe = engine.Subscribe()
+	m.state = s.Engine.State()
+	m.events, m.unsubscribe = s.Engine.Subscribe()
 }
 
 // links resolves transcript links: app routes on the engine's site, files in
@@ -293,7 +334,7 @@ func (m *Model) Detach() {
 // NewWithLogin creates the same root TUI in login mode. On successful OAuth,
 // factory builds the engine and this model transitions to chat without ending
 // the Bubble Tea program or leaving the alternate screen.
-func NewWithLogin(ctx context.Context, loginModel *loginui.Model, factory EngineFactory, configs ...Config) *Model {
+func NewWithLogin(ctx context.Context, loginModel *loginui.Model, factory SessionFactory, configs ...Config) *Model {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -301,7 +342,7 @@ func NewWithLogin(ctx context.Context, loginModel *loginui.Model, factory Engine
 	m.mode = ModeLogin
 	m.startupCtx = ctx
 	m.loginModel = loginModel
-	m.engineFactory = factory
+	m.sessionFactory = factory
 	m.configure(configs)
 	return m
 }
@@ -318,14 +359,14 @@ func (m *Model) configure(configs []Config) {
 		}
 		m.list.SetLinks(m.links())
 		m.entitySearcher = configs[0].EntitySearcher
+		m.catalog = configs[0].Catalog
+		m.attentionSource = configs[0].Attention
+		m.skills = configs[0].Skills
 		m.openURL = configs[0].OpenURL
 		m.logout = configs[0].Logout
 		m.version = configs[0].Version
 		m.upgrade = newUpgradePrompt(configs[0].Upgrade)
 		m.initialPrompt = configs[0].InitialPrompt
-	}
-	if m.entitySearcher == nil && m.engine != nil {
-		m.entitySearcher = m.engine
 	}
 	if m.openURL == nil {
 		m.openURL = browser.Open

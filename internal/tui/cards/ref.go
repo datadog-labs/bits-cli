@@ -12,16 +12,18 @@ import (
 	"github.com/datadog-labs/bits-cli/internal/assistant"
 )
 
-// Catalog reads Datadog entity details for card rendering.
+// Catalog reads Datadog entity details for entity cards and their expanded views.
 type Catalog interface {
 	LookupService(ctx context.Context, name string) (assistant.Service, error)
 	LookupServiceHealth(ctx context.Context, name string) (assistant.ServiceHealth, error)
 	CountMonitors(ctx context.Context, tag string) ([]assistant.MonitorCount, error)
+	AlertingMonitors(ctx context.Context, tag string) (assistant.MonitorMatches, error)
 	LookupTeam(ctx context.Context, handle string) (assistant.Team, error)
 	LookupTeamByID(ctx context.Context, id string) (assistant.Team, error)
 	LookupHost(ctx context.Context, name string) (assistant.Host, error)
 	LookupMonitor(ctx context.Context, id string) (assistant.Monitor, error)
 	LookupIncident(ctx context.Context, id string) (assistant.Incident, error)
+	IncidentMessages(ctx context.Context, id string) ([]assistant.IncidentMessage, error)
 }
 
 // Kind is a kind of Datadog entity the assistant tags in its answers.

@@ -2,7 +2,6 @@ package agent
 
 import (
 	"context"
-	"errors"
 	"slices"
 	"testing"
 
@@ -96,21 +95,3 @@ func TestTurnSkillOverridesApplyToOneTurn(t *testing.T) {
 		}
 	}
 }
-
-func TestServerSkills(t *testing.T) {
-	if _, err := New(&scriptBackend{}, Config{}).ServerSkills(t.Context()); !errors.Is(err, ErrSkillsUnsupported) {
-		t.Fatalf("err = %v, want ErrSkillsUnsupported", err)
-	}
-	want := []assistant.Skill{{Name: "skills-library/clear-writing", Source: "skills_library"}}
-	skills, err := New(&skillsBackend{skills: want}, Config{}).ServerSkills(t.Context())
-	if err != nil || !slices.Equal(skills, want) {
-		t.Fatalf("skills = %v, err = %v", skills, err)
-	}
-}
-
-type skillsBackend struct {
-	scriptBackend
-	skills []assistant.Skill
-}
-
-func (b *skillsBackend) ListSkills(context.Context) ([]assistant.Skill, error) { return b.skills, nil }

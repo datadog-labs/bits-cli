@@ -2,43 +2,46 @@ package tui
 
 import (
 	"context"
+	"errors"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/datadog-labs/bits-cli/internal/agent"
+	"github.com/datadog-labs/bits-cli/internal/assistant"
 	"github.com/datadog-labs/bits-cli/internal/tui/cards"
 )
 
-func attentionFixture(count int) agent.Attention {
-	items := make([]agent.AttentionItem, count)
+func attentionFixture(count int) []attentionItem {
+	items := make([]attentionItem, count)
 	for i := range items {
 		if i == 0 {
-			items[i] = agent.AttentionItem{
-				Kind:   agent.AttentionIncident,
-				Key:    "42",
-				Title:  strings.Repeat("incident ", 15),
-				Status: "active",
-				Level:  "SEV-2",
-				Since:  fixedNow(),
+			items[i] = attentionItem{
+				kind:   attentionIncident,
+				key:    "42",
+				title:  strings.Repeat("incident ", 15),
+				status: "active",
+				level:  "SEV-2",
+				since:  fixedNow(),
 			}
 		} else {
 			id := strconv.Itoa(12344 + i)
-			items[i] = agent.AttentionItem{
-				Kind:   agent.AttentionMonitor,
-				Key:    id,
-				Title:  strings.Repeat("monitor ", 15),
-				Status: "Alert",
-				Level:  "P2",
-				Since:  fixedNow(),
+			items[i] = attentionItem{
+				kind:   attentionMonitor,
+				key:    id,
+				title:  strings.Repeat("monitor ", 15),
+				status: "Alert",
+				level:  "P2",
+				since:  fixedNow(),
 			}
 		}
 	}
-	return agent.Attention{Items: items}
+	return items
 }
 
 // Both lists share the offer's room, so the header must still fit as the
@@ -80,7 +83,7 @@ func TestWelcomeCursorCrossesListsAndEnterOpensCard(t *testing.T) {
 	m.mode = ModeChat
 	m.attention.now = fixedNow
 	m.resume = *resumeFixture(2)
-	m.Update(attentionMsg{result: attentionFixture(2)})
+	m.Update(attentionMsg{items: attentionFixture(2)})
 	if m.attentionFocused() {
 		t.Fatal("Jump to stole focus from resume")
 	}
@@ -151,7 +154,7 @@ func TestAttentionEdgeCases(t *testing.T) {
 		m.mode = ModeChat
 		m.attention.now = fixedNow
 		m.resume = *resumeFixture(10)
-		m.Update(attentionMsg{result: attentionFixture(2)})
+		m.Update(attentionMsg{items: attentionFixture(2)})
 		visible := m.resumeVisibleRows()
 		if visible == 0 || visible >= 10 {
 			t.Fatalf("expected scrolled resume window, got visible=%d", visible)
@@ -175,7 +178,7 @@ func TestAttentionEdgeCases(t *testing.T) {
 		m.attention.now = fixedNow
 		_, gen := m.resume.task.start(context.Background(), historyLoadTimeout)
 		defer m.resume.task.stop()
-		m.Update(attentionMsg{result: attentionFixture(2)})
+		m.Update(attentionMsg{items: attentionFixture(2)})
 		if !m.attentionFocused() {
 			t.Fatal("Jump to should hold focus while resume is loading")
 		}
@@ -191,14 +194,12 @@ func TestAttentionEdgeCases(t *testing.T) {
 
 	t.Run("status pills reflect severity and fit narrow widths", func(t *testing.T) {
 		a := attention{now: fixedNow}
-		a.set(agent.Attention{
-			Items: []agent.AttentionItem{
-				{Kind: agent.AttentionIncident, Key: "2", Title: "Checkout 5xx", Status: "active", Level: "SEV-2", Since: fixedNow()},
-				{Kind: agent.AttentionIncident, Key: "1", Title: "Backlog", Status: "stable", Level: "SEV-3", Since: fixedNow()},
-				{Kind: agent.AttentionMonitor, Key: "99", Title: "Latency", Status: "Alert", Level: "P3", Since: fixedNow()},
-			},
+		a.set([]attentionItem{
+			{kind: attentionIncident, key: "2", title: "Checkout 5xx", status: "active", level: "SEV-2", since: fixedNow()},
+			{kind: attentionIncident, key: "1", title: "Backlog", status: "stable", level: "SEV-3", since: fixedNow()},
+			{kind: attentionMonitor, key: "99", title: "Latency", status: "Alert", level: "P3", since: fixedNow()},
 		})
-		if !attentionAlert(agent.AttentionItem{Kind: agent.AttentionIncident, Status: "active", Level: "SEV-0"}) {
+		if !attentionAlert(attentionItem{kind: attentionIncident, status: "active", level: "SEV-0"}) {
 			t.Fatal("active SEV-0 incident should use the alert pill")
 		}
 		if !attentionAlert(a.items[0]) || attentionAlert(a.items[1]) || attentionAlert(a.items[2]) {
@@ -214,4 +215,98 @@ func TestAttentionEdgeCases(t *testing.T) {
 			}
 		}
 	})
+}
+
+type stubAttentionSource struct {
+	user        assistant.CurrentUser
+	incidents   []assistant.Incident
+	incidentErr error
+	teams       []string
+	teamsErr    error
+	monitors    []assistant.AlertingMonitor
+	monitorErr  error
+	gotTeams    *[]string
+}
+
+func (s stubAttentionSource) CurrentUser(context.Context) (assistant.CurrentUser, error) {
+	return s.user, nil
+}
+
+func (s stubAttentionSource) ActiveIncidents(context.Context, string, int, time.Time) ([]assistant.Incident, error) {
+	return s.incidents, s.incidentErr
+}
+
+func (s stubAttentionSource) UserTeamHandles(context.Context) ([]string, error) {
+	return s.teams, s.teamsErr
+}
+
+func (s stubAttentionSource) RecentAlertingMonitors(_ context.Context, _ string, teams []string, _ int) ([]assistant.AlertingMonitor, error) {
+	if s.gotTeams != nil {
+		*s.gotTeams = teams
+	}
+	return s.monitors, s.monitorErr
+}
+
+func TestLoadAttention(t *testing.T) {
+	now := time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC)
+	var passedTeams []string
+	src := stubAttentionSource{
+		user: assistant.CurrentUser{Handle: "alex@example.com"},
+		incidents: []assistant.Incident{
+			{PublicID: 4, Title: "Log delay", Severity: "SEV-3", State: "stable", Created: now},
+			{PublicID: 2, Title: "Checkout errors", Severity: "SEV-2", State: "active", Created: now.Add(-time.Hour)},
+			{PublicID: 3, Title: "Payments down", Severity: "SEV-1", State: "active", Created: now.Add(-2 * time.Hour)},
+			{PublicID: 5, Title: "Region outage", Severity: "SEV-0", State: "active", Created: now.Add(-3 * time.Hour)},
+		},
+		teams: []string{"checkout"},
+		monitors: []assistant.AlertingMonitor{
+			{ID: 12346, Name: "Redis pool", Priority: 3, Triggered: now},
+			{ID: 12345, Name: "Auth burn", Priority: 1, Triggered: now.Add(-time.Minute)},
+			{ID: 12347, Name: "Unrated alert", Triggered: now},
+		},
+		gotTeams: &passedTeams,
+	}
+
+	got, err := loadAttention(context.Background(), src, 10, now)
+	if err != nil {
+		t.Fatalf("loadAttention: %v", err)
+	}
+	wantKeys := []string{"5", "3", "2", "12345", "12346", "12347", "4"}
+	if len(got) != len(wantKeys) {
+		t.Fatalf("got %d items, want %d: %+v", len(got), len(wantKeys), got)
+	}
+	for i, want := range wantKeys {
+		if got[i].key != want {
+			t.Errorf("item[%d].key = %q, want %q (all: %+v)", i, got[i].key, want, got)
+		}
+	}
+	if len(passedTeams) != 1 || passedTeams[0] != "checkout" {
+		t.Errorf("passed teams = %v, want [checkout]", passedTeams)
+	}
+}
+
+func TestLoadAttentionDropsFailingSource(t *testing.T) {
+	src := stubAttentionSource{
+		user:        assistant.CurrentUser{Handle: "alex@example.com"},
+		incidentErr: errors.New("403 forbidden"),
+		teamsErr:    errors.New("403 forbidden"),
+		monitors:    []assistant.AlertingMonitor{{ID: 12345, Name: "API latency"}},
+	}
+
+	got, err := loadAttention(context.Background(), src, 3, time.Now())
+	if err != nil {
+		t.Fatalf("loadAttention failed when one source failed: %v", err)
+	}
+	if len(got) != 1 || got[0].kind != attentionMonitor || got[0].key != "12345" {
+		t.Fatalf("items = %+v, want only the monitor", got)
+	}
+}
+
+func TestLoadAttentionGuardsLimit(t *testing.T) {
+	for _, limit := range []int{-1, 0} {
+		got, err := loadAttention(context.Background(), stubAttentionSource{}, limit, time.Now())
+		if err != nil || len(got) != 0 {
+			t.Fatalf("limit=%d: got %+v, err=%v; want empty, nil", limit, got, err)
+		}
+	}
 }
