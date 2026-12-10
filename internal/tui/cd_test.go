@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -124,6 +125,7 @@ func TestCdNextTurnCarriesTheNewDirectory(t *testing.T) {
 func TestCdResolvesTargetsAndRejectsInvalidOnes(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	start := filepath.Join(home, "a")
 	for _, dir := range []string{filepath.Join(start, "Child"), filepath.Join(home, "b"), filepath.Join(home, "with space")} {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -154,8 +156,8 @@ func TestCdResolvesTargetsAndRejectsInvalidOnes(t *testing.T) {
 		{input: "/cd ~/file.txt", want: start, error: "not a directory"},
 		{input: "/cd ~/locked", want: start, error: "permission denied"},
 	} {
-		if tc.error == "permission denied" && os.Geteuid() == 0 {
-			continue // root lists any directory
+		if tc.error == "permission denied" && (os.Geteuid() == 0 || runtime.GOOS == "windows") {
+			continue // root lists any directory; Windows ignores the mode bits
 		}
 		before := m.tools
 		got := submitInput(t, m, tc.input)
