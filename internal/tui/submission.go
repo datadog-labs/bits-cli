@@ -66,8 +66,8 @@ func (m *Model) submit() (tea.Model, tea.Cmd) {
 		return m.dispatchCommand(name, argument)
 	}
 	// Only a turn accepts prompts behind it; other operations, a pending
-	// follow-up, and a /cd still loading, which would leave the prompt in
-	// the old directory, keep the draft.
+	// follow-up, and a /cd still loading keep the draft. startTurn refuses
+	// the turn during a /cd too; checking first keeps what was typed.
 	if m.op.then != thenNothing || (m.op.busy() && m.op.kind != opTurn) || m.changingDirectory {
 		return m, nil
 	}
@@ -170,8 +170,13 @@ func isCommandDraft(text string, attachments []editor.Attachment) bool {
 	return command || (len(attachments) == 0 && isExitWord(text))
 }
 
-// startTurn starts a turn through start and shows it, or its failure.
+// startTurn starts a turn through start and shows it, or its failure. Every
+// turn starts here, so here it waits for a /cd still loading: it would run
+// in the old directory, and keep the engine busy so the /cd fails.
 func (m *Model) startTurn(start func(context.Context, agent.TurnInput) (agent.RunID, error), in agent.TurnInput) tea.Cmd {
+	if m.changingDirectory {
+		return m.postNotice(notice(chat.NoticeWarn, nil, "Wait for the current /cd to finish."))
+	}
 	in.Tools, in.OnDeny, in.Capabilities = m.tools, agent.DenyContinue, m.turnCapabilities()
 	ctx, cancel := context.WithCancel(context.Background())
 	if !m.begin(opTurn, cancel) {

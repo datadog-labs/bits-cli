@@ -16,6 +16,7 @@ import (
 	"github.com/datadog-labs/bits-cli/internal/assistant"
 	"github.com/datadog-labs/bits-cli/internal/tools"
 	"github.com/datadog-labs/bits-cli/internal/tui/chat"
+	"github.com/datadog-labs/bits-cli/internal/tui/editor"
 	"github.com/datadog-labs/bits-cli/internal/workspace"
 )
 
@@ -239,6 +240,19 @@ func TestCdWithoutTargetOrDuringATurnChangesNothing(t *testing.T) {
 		t.Fatalf("prompt during /cd: busy = %v, draft = %q; want it held", m.op.busy(), m.editor.Value())
 	}
 	m.editor.Reset()
+	// Neither a paused queue sent with Enter nor a suggested follow-up starts
+	// a turn meanwhile.
+	m.editor.SetQueue([]editor.QueuedPrompt{{ID: 1}}, true)
+	_, _ = m.submit()
+	if got := latestNotice(m); m.op.busy() || got.Text != "Wait for the current /cd to finish." {
+		t.Fatalf("queued send during /cd: busy = %v, notice = %+v", m.op.busy(), got)
+	}
+	m.editor.SetQueue(nil, false)
+	m.followUps.picked = "suggested"
+	_, _ = m.updateFollowUps(nil)
+	if got := latestNotice(m); m.op.busy() || got.Text != "Wait for the current /cd to finish." {
+		t.Fatalf("follow-up during /cd: busy = %v, notice = %+v", m.op.busy(), got)
+	}
 	_, _ = m.Update(prepare())
 	if m.workspace.Path() != filepath.Join(start, "other") {
 		t.Fatalf("workspace after the target loaded = %q", m.workspace.Path())
