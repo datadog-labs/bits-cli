@@ -202,3 +202,25 @@ func TestCdWithoutTargetOrDuringATurnChangesNothing(t *testing.T) {
 		t.Fatalf("workspace changed during a turn to %q", m.workspace.Path())
 	}
 }
+
+// .. steps back over a symlink as cd in a shell does by default: to the
+// directory holding the link, not the parent of its target.
+func TestCdResolvesParentOfASymlinkLogically(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("creating symlinks needs privileges on Windows")
+	}
+	root := t.TempDir()
+	start, target := filepath.Join(root, "start"), filepath.Join(root, "elsewhere", "target")
+	for _, dir := range []string{filepath.Join(start, "b"), target} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(target, filepath.Join(start, "link")); err != nil {
+		t.Fatal(err)
+	}
+	m := newCdModel(t, &spyBackend{t: t}, start)
+	if got := submitInput(t, m, "/cd link/../b"); m.workspace.Path() != filepath.Join(start, "b") {
+		t.Fatalf("/cd link/../b: workspace = %q, notice %+v; want %q", m.workspace.Path(), got, filepath.Join(start, "b"))
+	}
+}
