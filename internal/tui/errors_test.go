@@ -19,6 +19,7 @@ import (
 )
 
 func TestNoticeForError(t *testing.T) {
+	t.Setenv(auth.EnvOrg, "")
 	cases := []struct {
 		name      string
 		op        string
@@ -239,6 +240,7 @@ func TestNoticeForError(t *testing.T) {
 }
 
 func TestNoticeForErrorPrioritizesJoinedAuthFailure(t *testing.T) {
+	t.Setenv(auth.EnvOrg, "")
 	cases := []struct {
 		name      string
 		sentinel  error
@@ -293,6 +295,7 @@ func TestNoticeForErrorPrioritizesJoinedAuthFailure(t *testing.T) {
 }
 
 func TestNoticeForErrorPrioritizesAuthOutcomeOverUnlock(t *testing.T) {
+	t.Setenv(auth.EnvOrg, "")
 	cases := []struct {
 		name      string
 		outcome   error
@@ -347,5 +350,61 @@ func TestNoticeForErrorPrioritizesAuthOutcomeOverUnlock(t *testing.T) {
 func TestNoticeForErrorNil(t *testing.T) {
 	if n := noticeForError("op", nil); !n.Empty() {
 		t.Errorf("noticeForError(nil) = %+v, want empty", n)
+	}
+}
+
+func TestNoticeForErrorWithBackendIncludesNamedOrgFlag(t *testing.T) {
+	tests := []struct {
+		name    string
+		envOrg  string
+		backend assistant.BackendStatus
+		err     error
+		want    string
+		forbid  string
+	}{
+		{
+			name:    "reauth required",
+			backend: assistant.BackendStatus{Org: "staging", AuthenticationMode: "oauth"},
+			err:     auth.ErrReauthRequired,
+			want:    "bits login --org staging",
+		},
+		{
+			name:    "default reauth pins default when BITS_ORG set",
+			envOrg:  "staging",
+			backend: assistant.BackendStatus{Org: auth.DefaultOrg, AuthenticationMode: "oauth"},
+			err:     auth.ErrReauthRequired,
+			want:    "bits login --org default",
+		},
+		{
+			name:    "corrupt session",
+			backend: assistant.BackendStatus{Org: "staging", AuthenticationMode: "oauth"},
+			err:     auth.ErrSessionCorrupt,
+			want:    "Run `bits logout --org staging`, then `bits login --org staging`.",
+		},
+		{
+			name:    "unauthorized OAuth API error",
+			backend: assistant.BackendStatus{Org: "staging", AuthenticationMode: "oauth"},
+			err:     &assistant.APIError{StatusCode: 401},
+			want:    "bits login --org staging",
+		},
+		{
+			name:    "unauthorized API-key error omits bits login",
+			backend: assistant.BackendStatus{AuthenticationMode: "api-key"},
+			err:     &assistant.APIError{StatusCode: 401},
+			want:    "Refresh your Datadog API and application keys",
+			forbid:  "bits login",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv(auth.EnvOrg, tt.envOrg)
+			got := noticeForErrorWithBackend("", tt.backend, tt.err)
+			if !strings.Contains(got.Text, tt.want) {
+				t.Fatalf("notice text = %q, want substring %q", got.Text, tt.want)
+			}
+			if tt.forbid != "" && strings.Contains(got.Text, tt.forbid) {
+				t.Fatalf("notice text = %q, must not contain %q", got.Text, tt.forbid)
+			}
+		})
 	}
 }

@@ -18,29 +18,42 @@ import (
 
 // noticeForError turns a low-level error into a user-facing notice.
 func noticeForError(op string, err error) chat.Notice {
+	return noticeForErrorWithBackend(op, assistant.BackendStatus{}, err)
+}
+
+func (m *Model) errorNotice(op string, err error) chat.Notice {
+	var backend assistant.BackendStatus
+	if m.engine != nil {
+		backend = m.engine.Status().Backend
+	}
+	return noticeForErrorWithBackend(op, backend, err)
+}
+
+func noticeForErrorWithBackend(op string, backend assistant.BackendStatus, err error) chat.Notice {
 	if err == nil {
 		return chat.Notice{}
 	}
-	if authNotice, ok := noticeForAuthError(err); ok {
+	if authNotice, ok := noticeForAuthError(err, backend.Org); ok {
 		return authNotice
 	}
 	apiErr, ok := errors.AsType[*assistant.APIError](err)
 	if !ok {
 		return noticeForNonAPIError(op, err)
 	}
-	return noticeForAPIError(apiErr)
+	return noticeForAPIError(apiErr, backend)
 }
 
 // noticeForAuthError takes precedence when a server response is joined with a
 // credential-state failure, preserving the original joined error for details.
-func noticeForAuthError(err error) (chat.Notice, bool) {
+func noticeForAuthError(err error, org string) (chat.Notice, bool) {
+	loginCmd := auth.LoginCommand(org)
 	switch {
 	case errors.Is(err, auth.ErrSessionCorrupt):
-		return notice(chat.NoticeError, err, "The stored Datadog login is unreadable. Run `bits logout`, then `bits login`."), true
+		return notice(chat.NoticeError, err, "The stored Datadog login is unreadable. Run `%s`, then `%s`.", auth.LogoutCommand(org), auth.LoginCommand(org)), true
 	case errors.Is(err, auth.ErrReauthRequired):
-		return notice(chat.NoticeError, err, "Your Datadog login expired. Run `bits login` again."), true
+		return notice(chat.NoticeError, err, "Your Datadog login expired. Run `%s` again.", loginCmd), true
 	case errors.Is(err, auth.ErrSessionNotDurable):
-		return notice(chat.NoticeError, err, "The refreshed login could not be secured. Try again; if this continues, run `bits login`."), true
+		return notice(chat.NoticeError, err, "The refreshed login could not be secured. Try again; if this continues, run `%s`.", loginCmd), true
 	case errors.Is(err, auth.ErrSessionReplaced):
 		return notice(chat.NoticeWarn, err, "The active Datadog login changed. Restart Bits to use it."), true
 	case errors.Is(err, auth.ErrSessionUnlock):
@@ -99,10 +112,13 @@ func imageReason(err error) string {
 	return err.Error()
 }
 
-func noticeForAPIError(apiErr *assistant.APIError) chat.Notice {
+func noticeForAPIError(apiErr *assistant.APIError, backend assistant.BackendStatus) chat.Notice {
 	switch {
 	case errors.Is(apiErr, assistant.ErrUnauthorized):
-		return notice(chat.NoticeError, apiErr, "Not authenticated. Run `bits login` again, or refresh your Datadog developer credentials.")
+		if backend.AuthenticationMode == "api-key" {
+			return notice(chat.NoticeError, apiErr, "Not authenticated. Refresh your Datadog API and application keys.")
+		}
+		return notice(chat.NoticeError, apiErr, "Not authenticated. Run `%s` again, or refresh your Datadog developer credentials.", auth.LoginCommand(backend.Org))
 	case errors.Is(apiErr, assistant.ErrForbidden):
 		return forbiddenNotice(apiErr)
 	case errors.Is(apiErr, assistant.ErrNotFound):

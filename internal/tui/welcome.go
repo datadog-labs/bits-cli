@@ -11,6 +11,7 @@ import (
 
 	"github.com/datadog-labs/bits-cli/internal/agent"
 	"github.com/datadog-labs/bits-cli/internal/assistant"
+	"github.com/datadog-labs/bits-cli/internal/auth"
 	"github.com/datadog-labs/bits-cli/internal/site"
 	"github.com/datadog-labs/bits-cli/internal/tui/chat"
 	"github.com/datadog-labs/bits-cli/internal/tui/escape"
@@ -51,6 +52,7 @@ type splashCacheKey struct {
 	version   string
 	workspace string
 	user      assistant.CurrentUser
+	org       string
 	site      string
 	model     string
 	authMode  string
@@ -74,6 +76,7 @@ func (m *Model) splashPanel() (string, int) {
 		version:   m.version,
 		workspace: m.workspaceLabel(),
 		user:      m.currentUser,
+		org:       runtime.Backend.Org,
 		site:      runtime.Backend.Site,
 		model:     runtime.Model,
 		authMode:  runtime.Backend.AuthenticationMode,
@@ -149,8 +152,13 @@ func (m *Model) welcomeFacts(width int) string {
 	}
 	lines := []string{ansi.Truncate(name, width, "…")}
 
+	orgAlias := ""
+	if !auth.IsDefaultOrg(runtime.Backend.Org) {
+		orgAlias = runtime.Backend.Org
+	}
 	for _, value := range []string{
-		joinFacts(firstNonEmpty(m.currentUser.Name, m.currentUser.Handle, m.currentUser.Email),
+		joinFacts(orgAlias,
+			firstNonEmpty(m.currentUser.Name, m.currentUser.Handle, m.currentUser.Email),
 			strings.TrimSpace(m.currentUser.Organization), webHostOf(runtime.Backend.Site)),
 		joinFacts(runtime.Model, authenticationLabel(runtime.Backend.AuthenticationMode)),
 		m.workspaceLabel(),

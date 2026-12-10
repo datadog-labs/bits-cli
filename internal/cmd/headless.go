@@ -66,7 +66,11 @@ func newRunCommand(invoked *bool, stdout io.Writer) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if err := validateSiteSelection(mode, opts.Site, command.Flags().Changed("site")); err != nil {
+			org, orgExplicit, err := validateOrgSelection(mode, opts.Org, command.Flags().Changed("org"))
+			if err != nil {
+				return err
+			}
+			if err := validateSiteSelection(mode, opts.Site, command.Flags().Changed("site"), org); err != nil {
 				return err
 			}
 			if mode == auth.ModeAPIKey {
@@ -85,10 +89,16 @@ func newRunCommand(invoked *bool, stdout io.Writer) *cobra.Command {
 			}
 			opts.Context = images
 			opts.AuthMode = mode
+			opts.Org = org
+			opts.OrgExplicit = orgExplicit
 			opts.PermissionsMode = permissions
 			opts.Delivery = delivery
+			store, err := auth.StoreFor(opts.Org)
+			if err != nil {
+				return err
+			}
 			*invoked = true
-			return runRunWithStore(command.Context(), opts, auth.DefaultStore(), stdout)
+			return runRunWithStore(command.Context(), opts, store, stdout)
 		},
 	}
 	flags := command.Flags()
@@ -102,6 +112,7 @@ func newRunCommand(invoked *bool, stdout io.Writer) *cobra.Command {
 	flags.StringVar(&permissionsMode, "permissions", string(agent.ModeDeny), "permissions mode for gated actions: deny or skip-permissions")
 	flags.BoolVar(&opts.DisableLocalAccess, disableLocalAccessFlag, false, disableLocalAccessUsage)
 	flags.StringVar(&authMode, "auth", string(auth.ModeAuto), "authentication mode: auto or api-key")
+	flags.StringVar(&opts.Org, "org", "", orgFlagUsage)
 	flags.StringVar(&opts.Site, "site", "", "Datadog API site for api-key authentication")
 	flags.StringVar(&opts.ConversationID, "conversation", "", "resume an existing conversation by ID or Datadog link")
 	command.MarkFlagsMutuallyExclusive("turbo", "reasoning")

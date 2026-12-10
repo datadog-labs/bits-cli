@@ -7,8 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-
-	"github.com/datadog-labs/bits-cli/internal/config"
 )
 
 // The file fallback persists the session as a mode-0600 JSON file. It has no
@@ -16,18 +14,26 @@ import (
 // usable OS credential manager (Linux with no Secret Service). These helpers
 // operate on an explicit path; Store owns path resolution and backend choice.
 
-func defaultSessionFilePath() (string, error) {
-	dir, err := config.Dir()
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(dir, sessionFileName), nil
-}
-
 // loadSessionFile reads the credential file at path. When secure is true it
 // refuses a symlinked file. The group/other-readable rejection always applies,
 // since such a credential may have leaked.
 func loadSessionFile(path string, secure bool) (Session, error) {
+	return loadSessionFileInRoot(path, "", secure)
+}
+
+func loadSessionFileInRoot(path, root string, secure bool) (Session, error) {
+	if secure {
+		for _, dir := range []string{root, filepath.Dir(path)} {
+			if dir == "" {
+				continue
+			}
+			if info, statErr := os.Lstat(dir); statErr == nil && info.Mode()&os.ModeSymlink != 0 {
+				return Session{}, fmt.Errorf("read OAuth session file: refusing symlink %s", dir)
+			} else if statErr != nil && !errors.Is(statErr, os.ErrNotExist) {
+				return Session{}, fmt.Errorf("inspect OAuth session directory: %w", statErr)
+			}
+		}
+	}
 	info, statErr := os.Lstat(path)
 	if errors.Is(statErr, os.ErrNotExist) {
 		return Session{}, ErrNoSession
@@ -45,6 +51,9 @@ func loadSessionFile(path string, secure bool) (Session, error) {
 	}
 	raw, err := os.ReadFile(path)
 	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return Session{}, ErrNoSession
+		}
 		return Session{}, fmt.Errorf("read OAuth session file: %w", err)
 	}
 	var session Session
@@ -61,24 +70,18 @@ func loadSessionFile(path string, secure bool) (Session, error) {
 // permissions. When secure is true it hardens the parent directory and refuses
 // symlinks; callers pass secure=false only for test-controlled paths.
 func saveSessionFile(path string, secure bool, session Session) error {
+	return saveSessionFileInRoot(path, "", secure, session)
+}
+
+func saveSessionFileInRoot(path, root string, secure bool, session Session) error {
 	if err := session.validate(); err != nil {
 		return err
 	}
 	dir := filepath.Dir(path)
-	if secure {
-		if info, statErr := os.Lstat(dir); statErr == nil && info.Mode()&os.ModeSymlink != 0 {
-			return fmt.Errorf("create OAuth session directory: refusing symlink %s", dir)
-		} else if statErr != nil && !errors.Is(statErr, os.ErrNotExist) {
-			return fmt.Errorf("inspect OAuth session directory: %w", statErr)
-		}
-	}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return fmt.Errorf("create OAuth session directory: %w", err)
+	if err := ensureSecureDir(dir, root, secure, "OAuth session"); err != nil {
+		return err
 	}
 	if secure {
-		if err := os.Chmod(dir, 0o700); err != nil {
-			return fmt.Errorf("secure OAuth session directory: %w", err)
-		}
 		if err := refuseSymlink(path, "write"); err != nil {
 			return err
 		}

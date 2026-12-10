@@ -54,6 +54,9 @@ type Fake struct {
 	// never continue each other.
 	ContinueDir string
 
+	// Org is the optional login alias reported by BackendStatus in offline testing.
+	Org string
+
 	// seq hands out message, tool call, and conversation ids. It must not
 	// derive from the message: identical prompts would then collide and
 	// clobber earlier transcript items (keyed by message id).
@@ -152,8 +155,9 @@ func (f *Fake) nextID() string { return "fake-msg-" + strconv.FormatInt(f.seq.Ad
 
 // BackendStatus identifies the local fake transport without implying that a
 // Datadog principal or remote site is active.
-func (*Fake) BackendStatus() assistant.BackendStatus {
+func (f *Fake) BackendStatus() assistant.BackendStatus {
 	return assistant.BackendStatus{
+		Org:                 f.Org,
 		AuthenticationMode:  "none (fake backend)",
 		AuthenticationState: "unauthenticated",
 	}

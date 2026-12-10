@@ -12,7 +12,9 @@ bits run --prompt "Summarize this conversation" --conversation YOUR_CONVERSATION
 
 Omit `--conversation` to start a new conversation. `--prompt` is required and
 literal; positional and stdin prompts are not supported. The command requires
-a working login and never opens an interactive login flow. For API-key
+a working login and never opens an interactive login flow. Pass `--org <name>`
+(or set `BITS_ORG=<name>`) to select a named OAuth login; missing named logins
+fail fast without falling back to `default`. For API-key
 authentication, see [Contributing](../../../CONTRIBUTING.md#authentication-for-development).
 
 Actions requiring approval are denied by default (`--permissions deny`). Pass
@@ -77,4 +79,4 @@ Every record carries:
 - `Consume` before `Start` or after `run.finished` is rejected, as is a second `Start`.
 - The first writer failure is latched: every later write, including the terminal record, fails, so a recovering writer can never emit a well-formed but incomplete stream.
 - `headless.Run` cancels the turn on the consumer error and reports it as a `failed` outcome; `bits run` maps it to exit `1`.
-- `bits run` does not reconnect. If the response stream drops after the service accepted the prompt, the run fails with exit `1`, and `run.finished.error.message` names the conversation, whose turn may still be running there. Opening `bits --conversation <id>` loads the conversation's saved history rather than following a running turn, so reopen it after the turn finishes to see the rest; keep `--disable-local-access` if the run set it, and `--auth api-key --site <site>` if the run used API-key authentication.
+- `bits run` does not reconnect. If the response stream drops after the service accepted the prompt, the run fails with exit `1`, and `run.finished.error.message` names the conversation, whose turn may still be running there. Opening `bits --conversation <id>` loads the conversation's saved history rather than following a running turn, so reopen it after the turn finishes to see the rest; keep `--org <name>` if the run used a named login, `--disable-local-access` if the run set it, and `--auth api-key --site <site>` if the run used API-key authentication.

@@ -25,6 +25,10 @@ func newDeepLinkCommand(invoked *bool, stdout, stderr io.Writer) *cobra.Command 
 			if err != nil {
 				return err
 			}
+			opts, err := deepLinkOptions(link)
+			if err != nil {
+				return err
+			}
 			*invoked = true
 			// A link carries no directory, so the session opens in home rather
 			// than wherever the launcher happened to start.
@@ -35,15 +39,21 @@ func newDeepLinkCommand(invoked *bool, stdout, stderr io.Writer) *cobra.Command 
 			if err := os.Chdir(home); err != nil {
 				return fmt.Errorf("open home directory: %w", err)
 			}
-			return runChat(command.Context(), deepLinkOptions(link), stdout, stderr)
+			return runChat(command.Context(), opts, stdout, stderr)
 		},
 	}
 }
 
-func deepLinkOptions(link deeplink.Link) ChatOptions {
+func deepLinkOptions(link deeplink.Link) (ChatOptions, error) {
+	org, orgExplicit, err := validateOrgSelection(auth.ModeAuto, "", false)
+	if err != nil {
+		return ChatOptions{}, err
+	}
 	return withEnvironment(ChatOptions{
 		AuthMode:        auth.ModeAuto,
+		Org:             org,
+		OrgExplicit:     orgExplicit,
 		PermissionsMode: agent.ModeManual,
 		ConversationID:  link.Conversation,
-	})
+	}), nil
 }

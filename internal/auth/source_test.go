@@ -577,7 +577,7 @@ func TestRejectedAccessTokenRefreshesOnNextRequestWithoutReplay(t *testing.T) {
 	if err := source.RejectAccessToken(context.Background(), "old-access"); err != nil {
 		t.Fatal(err)
 	}
-	if !needsRefresh(store.session.token()) {
+	if !store.session.NeedsRefresh(time.Now()) {
 		t.Fatal("rejected access token was not marked stale durably")
 	}
 	token, err := source.AccessToken(context.Background())

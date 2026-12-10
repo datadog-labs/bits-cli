@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/datadog-labs/bits-cli/internal/assistant"
 	"github.com/datadog-labs/bits-cli/internal/auth"
 	"github.com/datadog-labs/bits-cli/internal/datadogmcp"
 	"github.com/datadog-labs/bits-cli/internal/site"
@@ -22,7 +23,8 @@ type chatWidgets struct {
 	mu        sync.Mutex
 	opts      ChatOptions
 	store     auth.CredentialStore
-	local     bool // ddviz runs here; otherwise Datadog renders snapshots
+	bound     *assistant.Client // shared with the chat engine so widgets stay pinned to the same login
+	local     bool              // ddviz runs here; otherwise Datadog renders snapshots
 	client    viz.Client
 	legacyMCP *datadogmcp.Client
 	closed    bool
@@ -33,12 +35,23 @@ type chatWidgets struct {
 // off shows widgets as links.
 const EnvViz = "BITS_VIZ"
 
-func newChatWidgets(opts ChatOptions, store auth.CredentialStore) (viz.Client, error) {
+func newChatWidgets(opts ChatOptions, store auth.CredentialStore) (*chatWidgets, error) {
 	renderer, err := vizRenderer(os.Getenv(EnvViz))
 	if err != nil || renderer == "off" {
 		return nil, err
 	}
 	return &chatWidgets{opts: opts, store: store, local: renderer == "auto" && viz.Supported()}, nil
+}
+
+// bind pins widget requests to the chat engine's authenticated Assistant
+// client so widgets cannot diverge onto a different login after startup.
+func (c *chatWidgets) bind(client *assistant.Client) {
+	if c == nil || client == nil {
+		return
+	}
+	c.mu.Lock()
+	c.bound = client
+	c.mu.Unlock()
 }
 
 func vizRenderer(value string) (string, error) {
@@ -65,9 +78,13 @@ func (c *chatWidgets) get(ctx context.Context) (viz.Client, error) {
 	if c.client != nil {
 		return c.client, nil
 	}
-	api, err := NewAuthenticatedClient(ctx, clientOptions(c.opts, c.store))
-	if err != nil {
-		return nil, err
+	api := c.bound
+	if api == nil {
+		var err error
+		api, err = NewAuthenticatedClient(ctx, clientOptions(c.opts, c.store))
+		if err != nil {
+			return nil, err
+		}
 	}
 	if !c.local {
 		c.client = viz.NewRemote(api)

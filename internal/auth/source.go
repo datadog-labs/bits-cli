@@ -21,6 +21,7 @@ const (
 // Bits processes cannot consume or overwrite the same rotating token lineage.
 type Source struct {
 	gate         chan struct{}
+	org          string
 	loginID      string // Pinned even when the current token is invalidated.
 	config       SiteConfig
 	store        CredentialStore
@@ -71,6 +72,7 @@ func NewSource(ctx context.Context, store CredentialStore, httpClient *http.Clie
 			}
 		}
 		source.config = cfg
+		source.org = storeOrg(store)
 		source.loginID = session.LoginID
 		source.session = session
 		return nil
@@ -79,6 +81,14 @@ func NewSource(ctx context.Context, store CredentialStore, httpClient *http.Clie
 		return nil, err
 	}
 	return source, nil
+}
+
+// Org is the login alias this source is bound to.
+func (s *Source) Org() string {
+	if IsDefaultOrg(s.org) {
+		return DefaultOrg
+	}
+	return s.org
 }
 
 // Site is the Assistant base URL associated with this login.
@@ -110,7 +120,7 @@ func (s *Source) AccessToken(ctx context.Context) (string, error) {
 		} else {
 			if loadErr != nil {
 				if errors.Is(loadErr, ErrNoSession) {
-					return fmt.Errorf("%w: the stored session was removed; run `bits login`", ErrReauthRequired)
+					return fmt.Errorf("%w: the stored session was removed; run `%s`", ErrReauthRequired, LoginCommand(s.Org()))
 				}
 				return loadErr
 			}
@@ -121,11 +131,11 @@ func (s *Source) AccessToken(ctx context.Context) (string, error) {
 			}
 		}
 
-		current := s.session.token()
-		if !needsRefresh(current) {
-			accessToken = current.AccessToken
+		if !s.session.NeedsRefresh(time.Now()) {
+			accessToken = s.session.AccessToken
 			return nil
 		}
+		current := s.session.token()
 		if current.RefreshToken == "" {
 			return s.invalidateLocked(ctx, fmt.Errorf("the access token expired without a refresh token"))
 		}
@@ -185,7 +195,7 @@ func (s *Source) reconcileDirty(ctx context.Context, durable Session, loadErr er
 		}
 		if errors.Is(loadErr, ErrNoSession) {
 			s.queueDirtyGrantCleanup()
-			return fmt.Errorf("%w: the stored session was removed while a rotated token was pending; run `bits login`", ErrReauthRequired)
+			return fmt.Errorf("%w: the stored session was removed while a rotated token was pending; run `%s`", ErrReauthRequired, LoginCommand(s.Org()))
 		}
 		return fmt.Errorf("%w: %w", ErrSessionNotDurable, loadErr)
 	}
@@ -232,7 +242,7 @@ func (s *Source) invalidateLocked(ctx context.Context, reason error) error {
 	if deleteErr != nil {
 		return fmt.Errorf("%w: %w; also failed to remove the unusable stored session: %w", ErrReauthRequired, reason, deleteErr)
 	}
-	return fmt.Errorf("%w: %w; run `bits login`", ErrReauthRequired, reason)
+	return fmt.Errorf("%w: %w; run `%s`", ErrReauthRequired, reason, LoginCommand(s.Org()))
 }
 
 func (s *Source) acquire(ctx context.Context) error {
@@ -304,14 +314,17 @@ func isInvalidGrant(err error) bool {
 	return errors.As(err, &retrieveErr) && retrieveErr.ErrorCode == "invalid_grant"
 }
 
-func needsRefresh(token *oauth2.Token) bool {
-	if token.AccessToken == "" {
+// NeedsRefresh reports whether the session's access token must be refreshed
+// before use at now. Source uses this policy to decide whether to refresh or
+// require a new login.
+func (s Session) NeedsRefresh(now time.Time) bool {
+	if s.AccessToken == "" {
 		return true
 	}
-	if token.Expiry.IsZero() {
+	if s.Expiry.IsZero() {
 		// Datadog-issued sessions normally carry an expiry. Treat a missing one
 		// conservatively instead of using an access token indefinitely.
 		return true
 	}
-	return time.Until(token.Expiry) <= refreshWindow
+	return s.Expiry.Sub(now) <= refreshWindow
 }

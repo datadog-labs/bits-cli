@@ -10,6 +10,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/datadog-labs/bits-cli/internal/agent"
+	"github.com/datadog-labs/bits-cli/internal/assistant"
 	"github.com/datadog-labs/bits-cli/internal/auth"
 	"github.com/datadog-labs/bits-cli/internal/deeplink"
 	"github.com/datadog-labs/bits-cli/internal/tools"
@@ -17,9 +18,14 @@ import (
 	loginui "github.com/datadog-labs/bits-cli/internal/tui/login"
 	"github.com/datadog-labs/bits-cli/internal/update"
 	"github.com/datadog-labs/bits-cli/internal/version"
+	"github.com/datadog-labs/bits-cli/internal/viz"
 )
 
-func printLoggedOut(w io.Writer) error {
+func printLoggedOut(w io.Writer, org string) error {
+	if !auth.IsDefaultOrg(org) {
+		_, err := fmt.Fprintf(w, "Logged out of Bits (org %q).\n", org)
+		return err
+	}
 	_, err := fmt.Fprintln(w, "Logged out of Bits.")
 	return err
 }
@@ -66,7 +72,7 @@ func runChat(parent context.Context, opts ChatOptions, stdout, stderr io.Writer)
 		return err
 	}
 	if m.LoggedOut() {
-		return printLoggedOut(stderr)
+		return printLoggedOut(stderr, opts.Org)
 	}
 	// The installer runs first so its output cannot scroll the resume hint away.
 	var upgradeErr error
@@ -87,12 +93,21 @@ func runChat(parent context.Context, opts ChatOptions, stdout, stderr io.Writer)
 // printResumeHint prints the command that resumes opts.ConversationID, only for
 // a backend-shaped id. The command keeps the options the conversation must not
 // lose: resuming with local access on would open the workspace in a
-// conversation the user meant to keep Datadog only.
+// conversation the user meant to keep Datadog only, and resuming without the
+// named org would open it against the wrong login.
 func printResumeHint(w io.Writer, opts ChatOptions) error {
 	if !agent.ValidConversationID(opts.ConversationID) {
 		return nil
 	}
-	command := "bits --conversation " + opts.ConversationID
+	command := "bits"
+	if opts.AuthMode == auth.ModeAuto && (opts.OrgExplicit || !auth.IsDefaultOrg(opts.Org) || os.Getenv(auth.EnvOrg) != "") {
+		org := opts.Org
+		if auth.IsDefaultOrg(org) {
+			org = auth.DefaultOrg
+		}
+		command += " --org " + org
+	}
+	command += " --conversation " + opts.ConversationID
 	if opts.DisableLocalAccess {
 		command += " --" + disableLocalAccessFlag
 	}
@@ -168,7 +183,11 @@ func (d *deepLinks) report(w io.Writer) error {
 }
 
 func startupModel(ctx context.Context, opts ChatOptions, local localResources, upgrade *update.Offer, links *deepLinks) (*tui.Model, error) {
-	return startupModelWithStore(ctx, opts, auth.DefaultStore(), local, upgrade, links)
+	store, err := auth.StoreFor(opts.Org)
+	if err != nil {
+		return nil, err
+	}
+	return startupModelWithStore(ctx, opts, store, local, upgrade, links)
 }
 
 // startupModelWithStore watches every engine it builds with links, unless
@@ -184,8 +203,12 @@ func startupModelWithStore(ctx context.Context, opts ChatOptions, store auth.Cre
 	if err != nil {
 		return nil, err
 	}
+	var widgetClient viz.Client
+	if widgets != nil {
+		widgetClient = widgets
+	}
 	config := tui.Config{
-		Visualization: widgets,
+		Visualization: widgetClient,
 		Tools:         toolSet,
 		ToolUI:        toolUI,
 		Commands:      local.backgroundCommands(),
@@ -199,10 +222,11 @@ func startupModelWithStore(ctx context.Context, opts ChatOptions, store auth.Cre
 	}
 	// An engine lives as long as the chat: runChat cancels ctx on every exit
 	// path, including logout and errors, which closes it.
-	bound := func(engine *agent.Engine, err error) (*agent.Engine, error) {
+	bound := func(engine *agent.Engine, client *assistant.Client, err error) (*agent.Engine, error) {
 		if err != nil {
 			return engine, err
 		}
+		widgets.bind(client)
 		context.AfterFunc(ctx, engine.Close)
 		if links != nil {
 			links.watch(engine)
@@ -210,12 +234,17 @@ func startupModelWithStore(ctx context.Context, opts ChatOptions, store auth.Cre
 		return engine, nil
 	}
 	opts.reconnect = true
-	engine, err := bound(newEngine(ctx, opts, local.workspace, store))
+	engine, err := bound(newEngineWithClient(ctx, opts, local.workspace, store))
 	if err == nil {
 		return tui.New(engine, config), nil
 	}
 	if !errors.Is(err, ErrLoginRequired) {
 		return nil, err
+	}
+	// An explicitly named org that has never been logged in fails fast rather
+	// than falling back to default or silently creating a typo slot.
+	if opts.OrgExplicit && !auth.IsDefaultOrg(opts.Org) && errors.Is(err, auth.ErrNoSession) {
+		return nil, missingOrgError(opts.Org)
 	}
 
 	loginModel := loginui.New(ctx, func(loginCtx context.Context, site string, callbacks <-chan string, report func(loginui.BrowserStatus)) error {
@@ -234,7 +263,8 @@ func startupModelWithStore(ctx context.Context, opts ChatOptions, store auth.Cre
 		})
 		return loginErr
 	})
+	loginModel.SetOrg(opts.Org)
 	return tui.NewWithLogin(ctx, loginModel, func(factoryCtx context.Context) (*agent.Engine, error) {
-		return bound(newEngine(factoryCtx, opts, local.workspace, store))
+		return bound(newEngineWithClient(factoryCtx, opts, local.workspace, store))
 	}, config), nil
 }

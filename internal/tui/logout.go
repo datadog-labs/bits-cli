@@ -64,7 +64,7 @@ func (m *Model) applyLogoutResult(msg logoutResultMsg) (tea.Model, tea.Cmd) {
 		if m.resume.empty() {
 			m.resume.started = false // Retry an offer read canceled by logout.
 		}
-		m.postNotice(noticeForError("could not log out", msg.err))
+		m.postNotice(m.errorNotice("could not log out", msg.err))
 		m.list.ScrollToBottom()
 		return m, nil
 	}

@@ -54,22 +54,32 @@ shellcheck when it is installed (CI always does), and verifies that
 
 ## Authentication for development
 
-Run `bits login` to sign in through your browser. For API-key authentication,
-set both `DD_API_KEY` and `DD_APP_KEY`, then select the mode and API site explicitly:
+Run `bits login` to sign in through your browser. To save additional logins
+without replacing the default session (for example another org, site, staging
+environment, or user identity in the same org), pass `--org <name>` to
+`bits login` and select it later with `--org <name>` or `BITS_ORG=<name>`
+(`--org default` overrides `BITS_ORG`). Use `bits auth status [--org <name>]`
+and `bits logout [--org <name>]` to inspect or remove a saved login.
+
+For API-key authentication, set both `DD_API_KEY` and `DD_APP_KEY`, then select
+the mode and API site explicitly:
 
 ```sh
 bits --auth api-key --site https://api.datadoghq.com
 ```
 
 This uses the keys for the current invocation without changing your saved OAuth
-session. Plain `bits` uses OAuth even when those environment variables are set.
+sessions. Plain `bits` uses OAuth even when those environment variables are set,
+and explicit `--auth api-key` ignores `BITS_ORG` (passing `--org` with
+`--auth api-key` is an error).
 
-Running Bits instances share token refreshes for the same OAuth login. Running
-`bits login` again replaces that login, even when you choose the same account
-and org. Restart existing instances to use the replacement; they stop using
-credentials at their next check rather than switch a running conversation to a
-new login. Requests already in flight may finish or fail with their original
-credentials.
+Running Bits instances share token refreshes for the same OAuth login slot.
+Running `bits login` (or `bits login --org <name>`) again replaces only that
+slot, even when you choose the same account and org; instances using other named
+logins are unaffected. Restart existing instances bound to the replaced slot to
+use the replacement; they stop using credentials at their next check rather
+than switch a running conversation to a new login. Requests already in flight
+may finish or fail with their original credentials.
 
 A login saved by an older version gets a login identifier the first time a
 current version starts, so you do not need to sign in again. Instances started
@@ -100,9 +110,11 @@ HTTPS and belong to the callback domain. API and token requests go to
 `api.<domain>`.
 
 Keep the staging configuration set while using the saved session. If it is
-missing or names a different domain, Bits reports an error. To switch back to
-production, run `bits logout` with the staging configuration still set, unset
-the staging variables, and sign in again.
+missing or names a different domain, Bits reports an error. To keep staging
+alongside production, sign into staging under a named login such as
+`bits login --org dd-staging --site "$BITS_STAGING_SITE"`. To switch back on the
+default slot, run `bits logout --org default` with the staging configuration
+still set, unset the staging variables, and run `bits login --org default`.
 
 To omit selected variables from local shell commands run by Bits, set
 `BITS_EXEC_EXCLUDE_ENV` to a comma-separated list of exact environment variable

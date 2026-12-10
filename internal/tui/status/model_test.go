@@ -159,3 +159,17 @@ func TestNarrowValuesHangIndentUnderValueColumn(t *testing.T) {
 		t.Fatalf("continuation column = %d, want value column %d:\n%s", continuationColumn, valueColumn, strings.Join(lines, "\n"))
 	}
 }
+
+func TestModelShowsLoginRowWhenOrgIsSet(t *testing.T) {
+	m := New(96, 40, styles.Default(true))
+	m.Open(Runtime{
+		Org:                 "staging",
+		Site:                "https://api.us3.datadoghq.com",
+		AuthenticationMode:  "oauth",
+		AuthenticationState: "authenticated",
+	})
+	view := ansi.Strip(m.View())
+	if !regexp.MustCompile(`Login +staging`).MatchString(view) {
+		t.Fatalf("status view missing Login row for named org:\n%s", view)
+	}
+}
