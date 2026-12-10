@@ -19,6 +19,7 @@ import (
 )
 
 func TestNoticeForError(t *testing.T) {
+	t.Setenv(auth.EnvOrg, "")
 	cases := []struct {
 		name      string
 		op        string
@@ -31,7 +32,7 @@ func TestNoticeForError(t *testing.T) {
 			name:      "corrupt session is actionable",
 			err:       fmt.Errorf("token: %w", auth.ErrSessionCorrupt),
 			wantLevel: chat.NoticeError,
-			wantText:  "The stored Datadog login is unreadable. Run `bits logout --org default`, then `bits login --org default`.",
+			wantText:  "The stored Datadog login is unreadable. Run `bits logout`, then `bits login`.",
 		},
 		{
 			name:      "unlock failure asks for restart",
@@ -239,6 +240,7 @@ func TestNoticeForError(t *testing.T) {
 }
 
 func TestNoticeForErrorPrioritizesJoinedAuthFailure(t *testing.T) {
+	t.Setenv(auth.EnvOrg, "")
 	cases := []struct {
 		name      string
 		sentinel  error
@@ -249,7 +251,7 @@ func TestNoticeForErrorPrioritizesJoinedAuthFailure(t *testing.T) {
 			name:      "corrupt session",
 			sentinel:  auth.ErrSessionCorrupt,
 			wantLevel: chat.NoticeError,
-			wantText:  "The stored Datadog login is unreadable. Run `bits logout --org default`, then `bits login --org default`.",
+			wantText:  "The stored Datadog login is unreadable. Run `bits logout`, then `bits login`.",
 		},
 		{
 			name:      "unlock failure",
@@ -293,6 +295,7 @@ func TestNoticeForErrorPrioritizesJoinedAuthFailure(t *testing.T) {
 }
 
 func TestNoticeForErrorPrioritizesAuthOutcomeOverUnlock(t *testing.T) {
+	t.Setenv(auth.EnvOrg, "")
 	cases := []struct {
 		name      string
 		outcome   error
@@ -303,7 +306,7 @@ func TestNoticeForErrorPrioritizesAuthOutcomeOverUnlock(t *testing.T) {
 			name:      "corrupt session",
 			outcome:   auth.ErrSessionCorrupt,
 			wantLevel: chat.NoticeError,
-			wantText:  "The stored Datadog login is unreadable. Run `bits logout --org default`, then `bits login --org default`.",
+			wantText:  "The stored Datadog login is unreadable. Run `bits logout`, then `bits login`.",
 		},
 		{
 			name:      "reauth required",
@@ -353,6 +356,7 @@ func TestNoticeForErrorNil(t *testing.T) {
 func TestNoticeForErrorWithBackendIncludesNamedOrgFlag(t *testing.T) {
 	tests := []struct {
 		name    string
+		envOrg  string
 		backend assistant.BackendStatus
 		err     error
 		want    string
@@ -365,8 +369,9 @@ func TestNoticeForErrorWithBackendIncludesNamedOrgFlag(t *testing.T) {
 			want:    "bits login --org staging",
 		},
 		{
-			name:    "pinned default reauth required",
-			backend: assistant.BackendStatus{Org: auth.DefaultOrg, PinOrg: true, AuthenticationMode: "oauth"},
+			name:    "default reauth pins default when BITS_ORG set",
+			envOrg:  "staging",
+			backend: assistant.BackendStatus{Org: auth.DefaultOrg, AuthenticationMode: "oauth"},
 			err:     auth.ErrReauthRequired,
 			want:    "bits login --org default",
 		},
@@ -392,6 +397,7 @@ func TestNoticeForErrorWithBackendIncludesNamedOrgFlag(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv(auth.EnvOrg, tt.envOrg)
 			got := noticeForErrorWithBackend("", tt.backend, tt.err)
 			if !strings.Contains(got.Text, tt.want) {
 				t.Fatalf("notice text = %q, want substring %q", got.Text, tt.want)

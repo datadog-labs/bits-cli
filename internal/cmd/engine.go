@@ -48,13 +48,12 @@ var ErrLoginRequired = errors.New("OAuth login is required")
 
 // ClientOptions selects and configures one authentication path.
 type ClientOptions struct {
-	Mode          auth.Mode
-	Store         auth.CredentialStore
-	Org           string
-	PinDefaultOrg bool
-	APIKey        string
-	AppKey        string
-	APISite       string
+	Mode    auth.Mode
+	Store   auth.CredentialStore
+	Org     string
+	APIKey  string
+	AppKey  string
+	APISite string
 }
 
 // conversationFromArg reads --conversation, which takes an ID or a link whose
@@ -223,13 +222,12 @@ func validExecEnvName(name string) bool {
 // chat authenticates.
 func clientOptions(opts ChatOptions, store auth.CredentialStore) ClientOptions {
 	return ClientOptions{
-		Mode:          opts.AuthMode,
-		Store:         store,
-		Org:           opts.Org,
-		PinDefaultOrg: opts.PinDefaultOrg,
-		APIKey:        os.Getenv("DD_API_KEY"),
-		AppKey:        os.Getenv("DD_APP_KEY"),
-		APISite:       opts.Site,
+		Mode:    opts.AuthMode,
+		Store:   store,
+		Org:     opts.Org,
+		APIKey:  os.Getenv("DD_API_KEY"),
+		AppKey:  os.Getenv("DD_APP_KEY"),
+		APISite: opts.Site,
 	}
 }
 
@@ -287,16 +285,15 @@ func newClientForMode(ctx context.Context, opts ClientOptions) (*assistant.Clien
 			// actionable as written, so it surfaces without the login hint; a
 			// caller must not replace it with the production login picker.
 			if errors.Is(err, auth.ErrSiteConfiguration) {
-				return nil, fmt.Errorf("cannot use stored OAuth session; restore the matching site configuration or run `%s`: %w", auth.LoginCommand(org, opts.PinDefaultOrg), err)
+				return nil, fmt.Errorf("cannot use stored OAuth session; restore the matching site configuration or run `%s`: %w", auth.LoginCommand(org), err)
 			}
-			return nil, classifyOAuthErrorForOrg(err, org, opts.PinDefaultOrg)
+			return nil, classifyOAuthErrorForOrg(err, org)
 		}
-		source.SetPinDefaultOrg(opts.PinDefaultOrg)
 		// Validate the grant before handing the client to a surface. This is a
 		// local check for a fresh token and performs the existing safe refresh
 		// transaction only when the token is near expiry.
 		if _, err = source.AccessToken(ctx); err != nil {
-			return nil, classifyOAuthErrorForOrg(err, source.Org(), opts.PinDefaultOrg)
+			return nil, classifyOAuthErrorForOrg(err, source.Org())
 		}
 		client, err := assistant.NewOAuthClient(source.Site(), source)
 		if err != nil {
@@ -304,7 +301,6 @@ func newClientForMode(ctx context.Context, opts ClientOptions) (*assistant.Clien
 		}
 		client.WebOrigin = source.WebOrigin()
 		client.Org = source.Org()
-		client.PinOrg = opts.PinDefaultOrg
 		return client, nil
 
 	default:
@@ -313,16 +309,16 @@ func newClientForMode(ctx context.Context, opts ClientOptions) (*assistant.Clien
 }
 
 func classifyOAuthError(err error) error {
-	return classifyOAuthErrorForOrg(err, auth.DefaultOrg, false)
+	return classifyOAuthErrorForOrg(err, auth.DefaultOrg)
 }
 
-func classifyOAuthErrorForOrg(err error, org string, pinDefault bool) error {
-	loginCmd := auth.LoginCommand(org, pinDefault)
+func classifyOAuthErrorForOrg(err error, org string) error {
+	loginCmd := auth.LoginCommand(org)
 	switch {
 	case errors.Is(err, auth.ErrNoSession):
 		return fmt.Errorf("%w: no OAuth session; run `%s`: %w", ErrLoginRequired, loginCmd, err)
 	case errors.Is(err, auth.ErrSessionCorrupt):
-		return fmt.Errorf("%w: stored Bits login is unreadable; run `%s`, then `%s`: %w", ErrLoginRequired, auth.LogoutCommand(org, true), auth.LoginCommand(org, true), err)
+		return fmt.Errorf("%w: stored Bits login is unreadable; run `%s`, then `%s`: %w", ErrLoginRequired, auth.LogoutCommand(org), loginCmd, err)
 	case errors.Is(err, auth.ErrReauthRequired):
 		return fmt.Errorf("%w: run `%s`: %w", ErrLoginRequired, loginCmd, err)
 	default:

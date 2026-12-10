@@ -100,7 +100,7 @@ func printResumeHint(w io.Writer, opts ChatOptions) error {
 		return nil
 	}
 	command := "bits"
-	if opts.AuthMode == auth.ModeAuto && (!auth.IsDefaultOrg(opts.Org) || opts.PinDefaultOrg) {
+	if opts.AuthMode == auth.ModeAuto && (opts.OrgExplicit || !auth.IsDefaultOrg(opts.Org) || os.Getenv(auth.EnvOrg) != "") {
 		org := opts.Org
 		if auth.IsDefaultOrg(org) {
 			org = auth.DefaultOrg
@@ -244,7 +244,7 @@ func startupModelWithStore(ctx context.Context, opts ChatOptions, store auth.Cre
 	// An explicitly named org that has never been logged in fails fast rather
 	// than falling back to default or silently creating a typo slot.
 	if opts.OrgExplicit && !auth.IsDefaultOrg(opts.Org) && errors.Is(err, auth.ErrNoSession) {
-		return nil, missingOrgError(opts.Org, opts.PinDefaultOrg)
+		return nil, missingOrgError(opts.Org)
 	}
 
 	loginModel := loginui.New(ctx, func(loginCtx context.Context, site string, callbacks <-chan string, report func(loginui.BrowserStatus)) error {

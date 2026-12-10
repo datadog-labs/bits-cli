@@ -39,16 +39,16 @@ func (c *acpClient) RequestPermission(ctx context.Context, p acpsdk.RequestPermi
 // serveACP runs the command's server on pipes and returns a client of it,
 // initialized.
 func serveACP(t *testing.T, store auth.CredentialStore, site string, caps acpsdk.ClientCapabilities) (*acpsdk.ClientSideConnection, *acpClient, acpsdk.InitializeResponse) {
-	return serveACPForOrg(t, store, auth.DefaultOrg, false, false, site, caps)
+	return serveACPForOrg(t, store, auth.DefaultOrg, false, site, caps)
 }
 
-func serveACPForOrg(t *testing.T, store auth.CredentialStore, org string, orgExplicit, pinDefault bool, site string, caps acpsdk.ClientCapabilities) (*acpsdk.ClientSideConnection, *acpClient, acpsdk.InitializeResponse) {
+func serveACPForOrg(t *testing.T, store auth.CredentialStore, org string, orgExplicit bool, site string, caps acpsdk.ClientCapabilities) (*acpsdk.ClientSideConnection, *acpClient, acpsdk.InitializeResponse) {
 	t.Helper()
 	inR, inW := io.Pipe()
 	outR, outW := io.Pipe()
 	served := make(chan error, 1)
 	go func() {
-		served <- runACP(context.Background(), store, org, orgExplicit, pinDefault, site, inR, outW, io.Discard)
+		served <- runACP(context.Background(), store, org, orgExplicit, site, inR, outW, io.Discard)
 	}()
 	client := &acpClient{}
 	conn := acpsdk.NewClientSideConnection(client, inW, outR)
@@ -180,7 +180,7 @@ func TestACPSignInKeepsAStoredLogin(t *testing.T) {
 }
 
 func TestACPLoginIncludesNamedOrg(t *testing.T) {
-	_, _, init := serveACPForOrg(t, nil, "staging", true, true, "datadoghq.eu", acpsdk.ClientCapabilities{Auth: acpsdk.AuthCapabilities{Terminal: true}})
+	_, _, init := serveACPForOrg(t, nil, "staging", true, "datadoghq.eu", acpsdk.ClientCapabilities{Auth: acpsdk.AuthCapabilities{Terminal: true}})
 	if len(init.AuthMethods) != 1 || init.AuthMethods[0].Terminal == nil {
 		t.Fatalf("auth methods = %+v", init.AuthMethods)
 	}

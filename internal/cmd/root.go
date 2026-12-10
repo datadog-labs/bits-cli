@@ -25,7 +25,6 @@ type ChatOptions struct {
 	AuthMode        auth.Mode
 	Org             string
 	OrgExplicit     bool
-	PinDefaultOrg   bool
 	Site            string
 	PermissionsMode agent.PermissionsMode
 	// DisableLocalAccess opens no workspace, so the session reaches only Datadog.
@@ -81,11 +80,11 @@ func newRootCommand(invoked *bool, stdout, stderr io.Writer) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			org, orgExplicit, pinDefault, err := validateOrgSelection(mode, opts.Org, command.Flags().Changed("org"))
+			org, orgExplicit, err := validateOrgSelection(mode, opts.Org, command.Flags().Changed("org"))
 			if err != nil {
 				return err
 			}
-			if err := validateSiteSelection(mode, opts.Site, command.Flags().Changed("site"), org, pinDefault); err != nil {
+			if err := validateSiteSelection(mode, opts.Site, command.Flags().Changed("site"), org); err != nil {
 				return err
 			}
 			if err := validateLocalAccess(opts); err != nil {
@@ -94,7 +93,6 @@ func newRootCommand(invoked *bool, stdout, stderr io.Writer) *cobra.Command {
 			opts.AuthMode = mode
 			opts.Org = org
 			opts.OrgExplicit = orgExplicit
-			opts.PinDefaultOrg = pinDefault
 			opts.PermissionsMode = permissions
 			opts = withEnvironment(opts)
 			if turbo {
@@ -149,13 +147,13 @@ func promptArgs(_ *cobra.Command, args []string) error {
 	return nil
 }
 
-func validateSiteSelection(mode auth.Mode, site string, siteChanged bool, org string, pinDefault bool) error {
+func validateSiteSelection(mode auth.Mode, site string, siteChanged bool, org string) error {
 	siteSet := siteChanged && strings.TrimSpace(site) != ""
 	switch {
 	case mode == auth.ModeAPIKey && !siteSet:
 		return fmt.Errorf("--auth %s requires --site", auth.ModeAPIKey)
 	case mode == auth.ModeAuto && siteChanged:
-		return fmt.Errorf("--site requires --auth %s; use `%s --site` for OAuth", auth.ModeAPIKey, auth.LoginCommand(org, pinDefault))
+		return fmt.Errorf("--site requires --auth %s; use `%s --site` for OAuth", auth.ModeAPIKey, auth.LoginCommand(org))
 	}
 	return nil
 }

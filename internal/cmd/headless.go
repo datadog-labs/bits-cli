@@ -66,11 +66,11 @@ func newRunCommand(invoked *bool, stdout io.Writer) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			org, orgExplicit, pinDefault, err := validateOrgSelection(mode, opts.Org, command.Flags().Changed("org"))
+			org, orgExplicit, err := validateOrgSelection(mode, opts.Org, command.Flags().Changed("org"))
 			if err != nil {
 				return err
 			}
-			if err := validateSiteSelection(mode, opts.Site, command.Flags().Changed("site"), org, pinDefault); err != nil {
+			if err := validateSiteSelection(mode, opts.Site, command.Flags().Changed("site"), org); err != nil {
 				return err
 			}
 			if mode == auth.ModeAPIKey {
@@ -91,7 +91,6 @@ func newRunCommand(invoked *bool, stdout io.Writer) *cobra.Command {
 			opts.AuthMode = mode
 			opts.Org = org
 			opts.OrgExplicit = orgExplicit
-			opts.PinDefaultOrg = pinDefault
 			opts.PermissionsMode = permissions
 			opts.Delivery = delivery
 			store, err := auth.StoreFor(opts.Org)
