@@ -199,7 +199,9 @@ type Card struct {
 	Key, Value lipgloss.Style
 	// Plain, Muted, OK, Warn, and Alert draw text by the state it reports.
 	Plain, Muted, OK, Warn, Alert lipgloss.Style
-	CPU, IOWait, Load             lipgloss.Style
+	// AlertPill and WarnPill draw compact filled status badges.
+	AlertPill, WarnPill lipgloss.Style
+	CPU, IOWait, Load   lipgloss.Style
 	// Control and Selected draw inline pressables: links and prompts.
 	Control, Selected lipgloss.Style
 	// Button and ButtonSelected draw the host's actions.

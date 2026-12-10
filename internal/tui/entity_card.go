@@ -81,33 +81,36 @@ func (p *entityPage) shown() cards.Card {
 type entityAction uint8
 
 const (
-	entityOpenPage entityAction = iota
-	entityAddToMessage
+	entityAddToPrompt entityAction = iota
+	entityOpenPage
 	entityShowMessages
 	entityBack
 )
 
 var entityActionLabels = [...]string{
+	entityAddToPrompt:  "Add to prompt",
 	entityOpenPage:     "Open in browser",
-	entityAddToMessage: "Add to message",
 	entityShowMessages: "Show messages",
 	entityBack:         "Back",
 }
 
-// actions lists the buttons the page offers, in order. Only a looked-up
-// entity is added to a message, by what Datadog calls it, such as a team's
-// id; only a looked-up incident has messages to show. Those come after the
-// page, so the button selected first stays when the lookup lands.
+// actions lists the buttons the page offers, in order. While the lookup is
+// still pending, no button is offered so pressing Enter immediately never
+// activates Open in browser before Add to prompt lands; on failure, Open in
+// browser remains available.
 func (p *entityPage) actions() []entityAction {
 	if p.messages != nil {
 		return []entityAction{entityBack}
 	}
+	if p.card == nil && p.err == nil {
+		return nil
+	}
 	var out []entityAction
+	if p.card != nil {
+		out = append(out, entityAddToPrompt)
+	}
 	if p.shown().Page != "" {
 		out = append(out, entityOpenPage)
-	}
-	if p.card != nil {
-		out = append(out, entityAddToMessage)
 	}
 	if p.card != nil && p.card.Ref.Kind == cards.Incident {
 		out = append(out, entityShowMessages)
@@ -227,8 +230,8 @@ func (m *Model) pressEntityControl(ctl cards.Control) tea.Cmd {
 		return m.startTurn(m.engine.StartTurn, in)
 	case cards.Buttons:
 		switch p.actions()[ctl.Index] {
-		case entityAddToMessage:
-			// The chip shows what the next message is sent with; the
+		case entityAddToPrompt:
+			// The chip shows what the next prompt is sent with; the
 			// composer takes the keyboard for it.
 			m.editor.AddAttachment(cardAttachment(card))
 			m.closeEntityCard()

@@ -57,6 +57,10 @@ of CPU usage, I/O wait, and load when available. On a service or team card, expa
 the alerting monitor count to see up to ten matching monitors. Use ↑/↓ to select
 one and Enter to open it.
 
+When you start a new session, **Jump to** below your recent conversations
+surfaces your live incidents and recently alerting monitors so you can jump
+straight into active issues.
+
 - `/resume` selects a saved conversation.
 - `/fork` (or `/branch`) copies the conversation through a prompt you pick and
   continues in the copy. The original and your working directory are unchanged.

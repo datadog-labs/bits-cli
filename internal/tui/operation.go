@@ -104,6 +104,7 @@ func (m *Model) stopBackgroundTasks() tea.Cmd {
 	m.startupTask.stop()
 	m.conversationTask.stop()
 	m.resume.task.stop()
+	m.attention.task.stop()
 	m.skillMenu.task.stop()
 	m.skillsLibrary.task.stop()
 	m.statusTask.stop()

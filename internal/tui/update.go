@@ -244,6 +244,8 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.expireQuitConfirm(msg)
 	case recentConversationsMsg:
 		m.applyRecentConversations(msg)
+	case attentionMsg:
+		m.applyAttention(msg)
 	default:
 		switch {
 		case m.mode == ModeLogin:
@@ -1007,12 +1009,9 @@ func (m *Model) handleEditorKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 // editKey handles a key for the composer itself: its controls, the offers,
 // submission, and editing.
 func (m *Model) editKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
-	if m.editor.ControlKey(msg.String()) {
-		return m, nil
-	}
-
-	// The offers are only visible with an empty composer, so these keys have no
-	// competing meaning: submit() already no-ops on empty input.
+	// The offers are only visible with an empty composer and idle engine, so
+	// these keys have no competing meaning: submit() no-ops on empty input and
+	// the editor has no chips or queued prompts to Tab through.
 	if m.showUpgrade() {
 		switch msg.String() {
 		case "up":
@@ -1025,7 +1024,7 @@ func (m *Model) editKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			return m, m.chooseUpgrade()
 		}
 	}
-	if m.showResume() {
+	if m.attentionVisibleRows() > 0 || m.showResume() {
 		key := msg.String()
 		switch key {
 		case "up", "down":
@@ -1033,13 +1032,25 @@ func (m *Model) editKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			if key == "up" {
 				delta = -1
 			}
-			m.resume.move(delta, m.resumeVisibleRows())
+			m.moveWelcome(delta)
 			return m, nil
+		case "tab", "shift+tab":
+			if m.attentionVisibleRows() > 0 && m.resumeFocusable() {
+				m.toggleWelcomeSection()
+				return m, nil
+			}
 		case "enter":
+			if m.attentionFocused() {
+				return m, m.openAttention(m.attention.items[m.attentionIndex()])
+			}
 			if id, ok := m.resume.selectedID(); ok {
 				return m, m.resumeSelectedConversation(id)
 			}
 		}
+	}
+
+	if m.editor.ControlKey(msg.String()) {
+		return m, nil
 	}
 
 	switch msg.String() {

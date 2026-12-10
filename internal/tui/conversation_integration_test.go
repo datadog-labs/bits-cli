@@ -477,6 +477,8 @@ func TestRecentConversationFetchStopsWithAuthenticatedWork(t *testing.T) {
 					b := &tuiRenameBackend{resumeBackend: newResumeBackend()}
 					m := newRenameModel(t, b, conversationID)
 					cmd := m.fetchRecentConversations()
+					m.fetchAttention()
+					attGen := m.attention.task.gen
 					switch action {
 					case "quit":
 						m.quit()
@@ -491,11 +493,18 @@ func TestRecentConversationFetchStopsWithAuthenticatedWork(t *testing.T) {
 					if !errors.Is(msg.result.Err, context.Canceled) || m.resume.task.running() {
 						t.Fatal("startup conversation fetch survived shutdown")
 					}
+					if m.attention.task.running() {
+						t.Fatal("attention fetch survived shutdown")
+					}
 					// Even a successful response already in flight must be ignored.
 					msg.result = agent.ConversationListResult{Conversations: []assistant.ConversationSummary{{ConversationID: resumeConversationID}}}
 					m.Update(msg)
+					m.Update(attentionMsg{generation: attGen, result: attentionFixture(1)})
 					if !m.resume.empty() {
 						t.Fatal("late startup fetch repopulated the offer after shutdown")
+					}
+					if !m.attention.empty() {
+						t.Fatal("late attention fetch repopulated Jump to after shutdown")
 					}
 					if m.skillMenu.task.running() {
 						t.Fatal("reconciliation restarted skill discovery after shutdown")

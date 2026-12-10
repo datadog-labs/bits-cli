@@ -228,7 +228,7 @@ func (m *Model) welcomeIdle() bool {
 	// The operation, not just the transcript: a submitted turn empties the
 	// composer and publishes no block until its first event, and resuming during
 	// it would hit the engine gate.
-	if len(m.state.Blocks) != 0 || m.op.busy() || !m.editor.Empty() {
+	if len(m.state.Blocks) != 0 || m.op.busy() || !m.editor.Empty() || m.prompt() != nil {
 		return false
 	}
 	return m.showSplashPanel()
@@ -249,10 +249,14 @@ func (m *Model) showResume() bool {
 	return m.resumeVisibleRows() > 0
 }
 
-// resumeVisibleRows is how many conversations fit below the panel, at most
-// resumeMaxRows, and 0 when not even one fits.
+// resumeVisibleRows is how many conversations fit below the panel, leaving
+// room for Jump to below when both fit, at most resumeMaxRows, and 0 when not
+// even one fits.
 func (m *Model) resumeVisibleRows() int {
 	available := m.welcomeOfferHeight()
+	if rows := m.attentionVisibleRows(); rows > 0 {
+		available -= m.attention.blockHeight(rows) + 1 // and the gap above Jump to
+	}
 	for rows := min(resumeMaxRows, m.resume.rows()); rows > 0; rows-- {
 		if resumeBlockHeight(rows) <= available {
 			return rows
@@ -261,19 +265,106 @@ func (m *Model) resumeVisibleRows() int {
 	return 0
 }
 
+// attentionVisibleRows is how many Jump to items fit below the resume offer
+// (or directly below the panel when resume is empty), at most attentionRows.
+// Resume keeps at least three rows when available before Jump to claims space.
+func (m *Model) attentionVisibleRows() int {
+	if m.attention.empty() || m.showUpgrade() || !m.welcomeIdle() {
+		return 0
+	}
+	available := m.welcomeOfferHeight()
+	if minResume := min(3, m.resume.rows()); minResume > 0 {
+		available -= resumeBlockHeight(minResume) + 1
+	} else {
+		available-- // hint row when Jump to stands alone
+	}
+	for rows := min(attentionRows, len(m.attention.items)); rows > 0; rows-- {
+		if m.attention.blockHeight(rows) <= available {
+			return rows
+		}
+	}
+	return 0
+}
+
+// resumeFocusable reports whether the resume offer has selectable rows. While
+// conversations are still loading, Jump to can take focus instead of leaving
+// the cursor on the non-selectable loading row.
+func (m *Model) resumeFocusable() bool {
+	return m.showResume() && !m.resume.empty()
+}
+
+// attentionFocused reports whether the welcome cursor is on Jump to. Resume
+// holds focus by default once loaded; Jump to takes it when moved there or
+// when resume has no selectable rows.
+func (m *Model) attentionFocused() bool {
+	return m.attentionVisibleRows() > 0 && (m.attention.focused || !m.resumeFocusable())
+}
+
+// attentionIndex is the selected item in Jump to.
+func (m *Model) attentionIndex() int {
+	return min(max(m.attention.selected, 0), len(m.attention.items)-1)
+}
+
+// toggleWelcomeSection switches focus between Recent conversations and Jump to.
+func (m *Model) toggleWelcomeSection() {
+	if m.attentionVisibleRows() == 0 || !m.resumeFocusable() {
+		return
+	}
+	m.attention.focused = !m.attention.focused
+	if m.attention.focused {
+		m.attention.selected, m.attention.top = 0, 0
+	}
+}
+
+// moveWelcome walks one cursor across the resume offer and Jump to below it.
+func (m *Model) moveWelcome(delta int) {
+	rows := m.attentionVisibleRows()
+	if m.attentionFocused() {
+		if m.attention.selected == 0 && delta < 0 && m.resumeFocusable() {
+			m.attention.focused = false
+			m.resume.selectLast(m.resumeVisibleRows())
+			return
+		}
+		// Latch focus on Jump to once the user navigates inside it so a late
+		// recentConversationsMsg does not pull the cursor away mid-navigation.
+		m.attention.focused = true
+		m.attention.move(delta, rows)
+		return
+	}
+	if delta > 0 && rows > 0 && m.resume.selected >= len(m.resume.conversations)-1 {
+		m.attention.focused, m.attention.selected, m.attention.top = true, 0, 0
+		return
+	}
+	m.attention.focused = false
+	m.resume.move(delta, m.resumeVisibleRows())
+}
+
 // headerView is the transcript's leading content: the splash panel, plus the
-// update or resume offer separated by one blank row when one applies.
+// update offer, or the resume offer and Jump to below it, separated by one
+// blank row when one applies.
 func (m *Model) headerView() string {
 	if !m.showSplashPanel() {
 		return ""
 	}
 	header := m.splashPanelView()
+	width := m.welcomePanelWidth()
 	var block string
-	switch {
+	switch attRows := m.attentionVisibleRows(); {
 	case m.showUpgrade():
-		block = m.upgradeView(m.welcomePanelWidth())
+		block = m.upgradeView(width)
+	case attRows > 0 && m.showResume():
+		hint := resumeHint
+		if m.attentionFocused() {
+			hint = attentionHint
+		}
+		block = m.resume.viewFocused(m.styles, width, m.resumeVisibleRows(), !m.attentionFocused(), false) +
+			"\n\n" + m.attention.view(m.styles, width, attRows, m.attentionFocused(), m.resumeFocusable()) +
+			"\n" + offerHint(m.styles, width, hint)
+	case attRows > 0:
+		block = m.attention.view(m.styles, width, attRows, true, false) +
+			"\n" + offerHint(m.styles, width, attentionHint)
 	case m.showResume():
-		block = m.resume.view(m.styles, m.welcomePanelWidth(), m.resumeVisibleRows())
+		block = m.resume.view(m.styles, width, m.resumeVisibleRows())
 	default:
 		return header
 	}

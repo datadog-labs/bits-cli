@@ -64,6 +64,15 @@ func (r *resume) setConversations(summaries []assistant.ConversationSummary) {
 
 func (r *resume) reset() { r.selected, r.top = 0, 0 }
 
+func (r *resume) selectLast(visible int) {
+	if len(r.conversations) == 0 {
+		r.reset()
+		return
+	}
+	r.selected = len(r.conversations) - 1
+	r.top = r.window(visible)
+}
+
 func (r *resume) empty() bool { return len(r.conversations) == 0 }
 
 func (r *resume) loading() bool { return r.task.running() }
@@ -111,6 +120,12 @@ func (r *resume) selectedID() (string, bool) {
 // view renders exactly resumeBlockHeight(visible) rows, none wider than
 // width, or "" when there is nothing to show.
 func (r *resume) view(theme styles.Theme, width, visible int) string {
+	return r.viewFocused(theme, width, visible, true, true)
+}
+
+// viewFocused is view with the selection unmarked while another list holds
+// the cursor, and an optional trailing hint line.
+func (r *resume) viewFocused(theme styles.Theme, width, visible int, focused, showHint bool) string {
 	if r.rows() == 0 {
 		return ""
 	}
@@ -129,16 +144,19 @@ func (r *resume) view(theme styles.Theme, width, visible int) string {
 			if i > top {
 				lines = append(lines, "")
 			}
-			lines = append(lines, r.row(theme, width, i))
+			lines = append(lines, r.row(theme, width, i, focused))
 		}
 		lines = append(lines, r.indicator(theme, width, visible))
 	}
-	return strings.Join(append(lines, offerHint(theme, width, resumeHint)), "\n")
+	if showHint {
+		lines = append(lines, offerHint(theme, width, resumeHint))
+	}
+	return strings.Join(lines, "\n")
 }
 
-func (r *resume) row(theme styles.Theme, width, index int) string {
+func (r *resume) row(theme styles.Theme, width, index int, focused bool) string {
 	summary := r.conversations[index]
-	return offerRow(theme, width, index == r.selected, conversations.SafeTitle(summary),
+	return offerRow(theme, width, focused && index == r.selected, conversations.SafeTitle(summary),
 		conversations.Activity(summary, r.now()))
 }
 
@@ -173,8 +191,11 @@ func offerRow(theme styles.Theme, width int, selected bool, title, aside string)
 // It derives the window exactly as view does, so the counts can never describe
 // a window that was not rendered.
 func (r *resume) indicator(theme styles.Theme, width, visible int) string {
-	top := r.window(visible)
-	switch below, above := len(r.conversations)-top-visible, top; {
+	return scrollIndicator(theme, width, len(r.conversations), r.window(visible), visible)
+}
+
+func scrollIndicator(theme styles.Theme, width, count, top, visible int) string {
+	switch below, above := count-top-visible, top; {
 	case below > 0:
 		return ansi.Truncate(theme.Text.Tertiary.Render(fmt.Sprintf("↓ %d more below", below)), width, "…")
 	case above > 0:
@@ -211,7 +232,7 @@ func (m *Model) syncResume() tea.Cmd {
 		return nil
 	}
 	m.resume.epoch, m.resume.started = m.conversationEpoch, true
-	return m.fetchRecentConversations()
+	return tea.Batch(m.fetchRecentConversations(), m.fetchAttention())
 }
 
 // fetchRecentConversations clears the offer and reloads it, as /resume does

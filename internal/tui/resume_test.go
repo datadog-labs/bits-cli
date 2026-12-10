@@ -399,12 +399,12 @@ func TestSelectedRowTimestampTakesTheTitleAccent(t *testing.T) {
 	stamp := conversations.Activity(r.conversations[0], fixedNow())
 
 	accented := theme.Text.Tertiary.Foreground(theme.Selector.Selected.GetForeground()).Render(stamp)
-	if got := r.row(theme, 80, 0); !strings.Contains(got, accented) {
+	if got := r.row(theme, 80, 0, true); !strings.Contains(got, accented) {
 		t.Fatalf("focused row does not carry the accented timestamp:\n%q", got)
 	}
 
 	r.selected = 1
-	if got := r.row(theme, 80, 0); !strings.Contains(got, theme.Text.Tertiary.Render(stamp)) {
+	if got := r.row(theme, 80, 0, true); !strings.Contains(got, theme.Text.Tertiary.Render(stamp)) {
 		t.Fatalf("unfocused row does not keep the tertiary timestamp:\n%q", got)
 	}
 }
@@ -429,7 +429,7 @@ func TestUnfocusedRowTitleUsesSecondaryText(t *testing.T) {
 	theme := styles.Default(true)
 	r := resumeFixture(4)
 
-	focused, unfocused := r.row(theme, 80, 0), r.row(theme, 80, 1)
+	focused, unfocused := r.row(theme, 80, 0, true), r.row(theme, 80, 1, true)
 
 	if !strings.Contains(unfocused, sgrFor(theme.Text.Secondary)) {
 		t.Fatalf("unfocused row is not secondary:\n%q", unfocused)
