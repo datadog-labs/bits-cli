@@ -12,20 +12,77 @@ import (
 )
 
 func TestDesktopEntry(t *testing.T) {
-	got, err := desktopEntry("/opt/my apps/bits")
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := `[Desktop Entry]
+	cases := []struct {
+		path string
+		want string // empty when desktopEntry must fail
+	}{
+		{
+			path: `/usr/local/bin/bits`,
+			want: `[Desktop Entry]
 Type=Application
 Name=Bits CLI
+TryExec=/usr/local/bin/bits
+Exec=/usr/local/bin/bits deep-link %u
+Terminal=true
+NoDisplay=true
+MimeType=x-scheme-handler/datadog-bits-cli;
+`,
+		},
+		{
+			path: `/opt/my apps/bits`,
+			want: `[Desktop Entry]
+Type=Application
+Name=Bits CLI
+TryExec=/opt/my apps/bits
 Exec="/opt/my apps/bits" deep-link %u
 Terminal=true
 NoDisplay=true
 MimeType=x-scheme-handler/datadog-bits-cli;
-`
-	if got != want {
-		t.Fatalf("desktop entry =\n%s\nwant\n%s", got, want)
+`,
+		},
+		{
+			path: `/opt/it's "x"/bits`,
+			want: `[Desktop Entry]
+Type=Application
+Name=Bits CLI
+TryExec=/opt/it's "x"/bits
+Exec="/opt/it's \\"x\\"/bits" deep-link %u
+Terminal=true
+NoDisplay=true
+MimeType=x-scheme-handler/datadog-bits-cli;
+`,
+		},
+		{
+			path: `/opt/a\b/bits`,
+			want: `[Desktop Entry]
+Type=Application
+Name=Bits CLI
+TryExec=/opt/a\\b/bits
+Exec="/opt/a\\\\b/bits" deep-link %u
+Terminal=true
+NoDisplay=true
+MimeType=x-scheme-handler/datadog-bits-cli;
+`,
+		},
+		{
+			path: `/opt/a\sb/bits`,
+			want: `[Desktop Entry]
+Type=Application
+Name=Bits CLI
+TryExec=/opt/a\\sb/bits
+Exec="/opt/a\\\\sb/bits" deep-link %u
+Terminal=true
+NoDisplay=true
+MimeType=x-scheme-handler/datadog-bits-cli;
+`,
+		},
+		{path: `/opt/a=b/bits`},
+	}
+	for _, tc := range cases {
+		got, err := desktopEntry(tc.path)
+		if (err == nil) == (tc.want == "") || got != tc.want {
+			t.Errorf("desktopEntry(%q) = %v,\n%s\nwant\n%s", tc.path, err, got, tc.want)
+		}
 	}
 }
 
