@@ -104,22 +104,22 @@ func printResumeHint(w io.Writer, opts ChatOptions, dir string) error {
 		return nil
 	}
 	command := "bits --conversation " + opts.ConversationID
-	if dir != "" {
-		command = changeDirCommand(runtime.GOOS, dir) + command
-	}
 	if opts.DisableLocalAccess {
 		command += " --" + disableLocalAccessFlag
+	}
+	if dir != "" {
+		command = inDirectory(runtime.GOOS, dir, command)
 	}
 	_, err := fmt.Fprintf(w, "Resume this conversation with: %s\n", command)
 	return err
 }
 
-// changeDirCommand returns the shell prefix that changes into dir before the
-// resume command: PowerShell on Windows, where Windows PowerShell 5.1 has no
-// &&, and a POSIX shell elsewhere. dir is single-quoted for that shell, and
-// control characters become ?, so a directory name cannot write terminal
-// escapes into the hint.
-func changeDirCommand(goos, dir string) string {
+// inDirectory returns a shell line that runs command in dir, and not at all
+// when dir cannot be entered: PowerShell on Windows, where Windows PowerShell
+// 5.1 has no &&, and a POSIX shell elsewhere. dir is single-quoted for that
+// shell, and control characters become ?, so a directory name cannot write
+// terminal escapes into the hint.
+func inDirectory(goos, dir, command string) string {
 	dir = strings.Map(func(r rune) rune {
 		if unicode.IsControl(r) {
 			return '?'
@@ -136,9 +136,9 @@ func changeDirCommand(goos, dir string) string {
 			}
 			quoted.WriteRune(r)
 		}
-		return "Set-Location -LiteralPath '" + quoted.String() + "'; "
+		return "Set-Location -LiteralPath '" + quoted.String() + "'; if ($?) { " + command + " }"
 	}
-	return "cd '" + strings.ReplaceAll(dir, "'", `'\''`) + "' && "
+	return "cd '" + strings.ReplaceAll(dir, "'", `'\''`) + "' && " + command
 }
 
 // deepLinks registers the link handler once a chat has sent to the backend,
