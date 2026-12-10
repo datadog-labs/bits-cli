@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/datadog-labs/bits-cli/internal/update"
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
 )
@@ -230,5 +231,96 @@ func TestPrepareHandlerNeedsAbsolutePath(t *testing.T) {
 		if _, _, _, err := prepareHandler(tc.path, ""); (err == nil) != tc.ok {
 			t.Errorf("prepareHandler(%q) error = %v, want ok %v", tc.path, err, tc.ok)
 		}
+	}
+}
+
+// TestInstallHandlerNotifiesShell checks that the shell hears of the handler
+// only once every value is written.
+func TestInstallHandlerNotifiesShell(t *testing.T) {
+	const command = `"C:\bits\bits.exe" deep-link -- "%1"`
+	values := registryValues(command)
+	errWrite := errors.New("write failed")
+	errNotify := errors.New("notify failed")
+	writeValue, notify := setValue, notifyShell
+	t.Cleanup(func() { setValue, notifyShell = writeValue, notify })
+	// failAt is the write that fails; len(values) lets them all succeed.
+	for failAt := range len(values) + 1 {
+		for _, notifyErr := range []error{nil, errNotify} {
+			// Notify runs only after every write succeeds.
+			if notifyErr != nil && failAt < len(values) {
+				continue
+			}
+			var got []string
+			setValue = func(v registryValue) error {
+				got = append(got, v.Key+`\`+v.Name)
+				if len(got) == failAt+1 {
+					return errWrite
+				}
+				return nil
+			}
+			notifyShell = func() error {
+				got = append(got, "notify")
+				return notifyErr
+			}
+			mimeDefault, err := installHandler(context.Background(), "", []byte(command))
+
+			var want []string
+			for _, v := range values[:min(failAt+1, len(values))] {
+				want = append(want, v.Key+`\`+v.Name)
+			}
+			wantErr := errWrite
+			if failAt == len(values) {
+				want = append(want, "notify")
+				wantErr = notifyErr
+			}
+			if !slices.Equal(got, want) || !errors.Is(err, wantErr) || mimeDefault != (wantErr == nil) {
+				t.Errorf("failing write %d, notify error %v: installHandler = %v, %v after %q; want error %v after %q", failAt, notifyErr, mimeDefault, err, got, wantErr, want)
+			}
+		}
+	}
+}
+
+// TestLocateThroughJunction checks that a temporary directory reached through
+// a junction, which filepath.EvalSymlinks does not follow, still marks builds
+// in it as transient.
+func TestLocateThroughJunction(t *testing.T) {
+	root := t.TempDir()
+	target := filepath.Join(root, "target")
+	other := filepath.Join(root, "other")
+	for _, dir := range []string{target, other} {
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(target, "bits.exe"), nil, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	junction := filepath.Join(root, "junction")
+	t.Setenv("BITS_TEST_ALIAS", junction)
+	t.Setenv("BITS_TEST_TARGET", target)
+	cmd := exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-Command", "New-Item -ItemType Junction -Path $env:BITS_TEST_ALIAS -Target $env:BITS_TEST_TARGET | Out-Null")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("create junction: %v\n%s", err, out)
+	}
+	// Both paths resolve to long names, so a short 8.3 temporary directory
+	// does not matter.
+	for _, tc := range []struct {
+		name       string
+		executable string
+		tempDir    string
+		want       bool
+	}{
+		{name: "through the junction", executable: filepath.Join(junction, "bits.exe"), tempDir: junction, want: true},
+		{name: "behind the junction", executable: filepath.Join(target, "bits.exe"), tempDir: junction, want: true},
+		// Shows the others are transient for their temporary directory, not
+		// for where the test runs.
+		{name: "another temporary directory", executable: filepath.Join(junction, "bits.exe"), tempDir: other},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, got, err := locate(tc.executable, tc.tempDir, update.ResolveExecutable)
+			if err != nil || got != tc.want {
+				t.Fatalf("locate(%q, %q) transient = %v, %v; want %v", tc.executable, tc.tempDir, got, err, tc.want)
+			}
+		})
 	}
 }

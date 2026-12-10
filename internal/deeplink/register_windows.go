@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"io/fs"
 	"path/filepath"
+	"syscall"
 
+	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
 )
 
@@ -33,8 +35,9 @@ func prepareHandler(executable, _ string) (string, []byte, string, error) {
 	return `HKCU\` + classesKey, []byte(command), "", nil
 }
 
-// installHandler registers command as the per-user handler of the scheme.
-// Windows uses it as soon as it exists, so it is always the default.
+// installHandler registers command as the per-user handler of the scheme,
+// then tells the shell, so programs that already run use it. Windows uses it
+// as soon as it exists, so it is always the default.
 //
 // NOTE: a UserChoice the user picked for the scheme, or a DelegateExecute
 // value another program left on the open verb, takes precedence; Bits leaves
@@ -45,7 +48,30 @@ func installHandler(_ context.Context, _ string, command []byte) (bool, error) {
 			return false, err
 		}
 	}
+	if err := notifyShell(); err != nil {
+		return false, err
+	}
 	return true, nil
+}
+
+const (
+	shcneAssocChanged = 0x08000000
+	shcnfIDList       = 0x0000
+)
+
+var shChangeNotify = windows.NewLazySystemDLL("shell32.dll").NewProc("SHChangeNotify")
+
+// notifyShell announces that an association changed. It is a variable, like
+// setValue, so tests can check the order of an install without the registry.
+var notifyShell = func() error {
+	// Calling a procedure that does not exist panics.
+	if err := shChangeNotify.Find(); err != nil {
+		return err
+	}
+	// SHChangeNotify returns nothing and sets no error, so none of
+	// SyscallN's results mean anything.
+	syscall.SyscallN(shChangeNotify.Addr(), shcneAssocChanged, shcnfIDList, 0, 0) //nolint:errcheck // nothing to check, see above
+	return nil
 }
 
 // handlerPresent reports whether every value installHandler writes for
@@ -86,7 +112,7 @@ func getValue(v registryValue) (data string, err error) {
 
 // setValue's errors name the key and the Windows error only, so a failure
 // that repeats reads the same and is reported once.
-func setValue(v registryValue) (err error) {
+var setValue = func(v registryValue) (err error) {
 	key, _, err := registry.CreateKey(registry.CURRENT_USER, v.Key, registry.SET_VALUE)
 	if err != nil {
 		return fmt.Errorf(`open HKCU\%s: %w`, v.Key, err)

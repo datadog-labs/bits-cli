@@ -211,13 +211,16 @@ func TestDetectStandalone(t *testing.T) {
 		version      string
 		buildVersion string
 		complete     bool
-		want         bool
+		// share runs bits through the administrative share of its drive.
+		share bool
+		want  bool
 	}{
 		{name: "complete", version: "v1.2.3", buildVersion: "v1.2.3", complete: true, want: true},
 		{name: "executable path already points to another release", version: "v1.2.4", buildVersion: "v1.2.3", complete: true, want: true},
 		{name: "development binary in released layout", version: "v1.2.3", buildVersion: "dev", complete: true},
 		{name: "incomplete", version: "v1.2.4", buildVersion: "v1.2.4"},
 		{name: "development layout", version: "dev", buildVersion: "v1.2.3", complete: true},
+		{name: "network share", version: "v1.2.3", buildVersion: "v1.2.3", complete: true, share: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root, err := filepath.EvalSymlinks(t.TempDir())
@@ -237,10 +240,25 @@ func TestDetectStandalone(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			if tc.share {
+				if runtime.GOOS != "windows" {
+					t.Skip("network share paths are Windows paths")
+				}
+				drive := filepath.VolumeName(executable)
+				executable = `\\localhost\` + strings.TrimSuffix(drive, ":") + "$" + strings.TrimPrefix(executable, drive)
+				if _, err := os.Stat(executable); err != nil {
+					t.Skipf("administrative share is unreachable: %v", err)
+				}
+			}
 			got, err := detectBackend(executable, tc.buildVersion)
 			if !tc.want {
 				if got != nil || !errors.Is(err, ErrUnsupportedInstallation) {
 					t.Fatalf("detect = %#v, %v", got, err)
+				}
+				// A share that fails to resolve is unsupported too, for
+				// another reason.
+				if tc.share && !strings.Contains(err.Error(), "network share") {
+					t.Fatalf("detect = %v, want the network share refusal", err)
 				}
 				return
 			}

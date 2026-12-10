@@ -311,3 +311,45 @@ func TestTransient(t *testing.T) {
 		}
 	}
 }
+
+func TestLocate(t *testing.T) {
+	// Absolute on every OS, unlike a path starting with a slash on Windows.
+	root := t.TempDir()
+	tmp := filepath.Join(root, "tmp")
+	// The temporary directory is reached through a link to tmp.
+	tmpLink := filepath.Join(root, "tmp-link")
+	installed := filepath.Join(root, "bin", "bits")
+	resolved := filepath.Join(root, "versions", "1.2.3", "bits")
+	denied := fmt.Errorf("open: %w", os.ErrPermission)
+	cases := []struct {
+		name          string
+		executable    string
+		err           error
+		wantPath      string
+		wantTransient bool
+		wantErr       bool
+	}{
+		{name: "resolves", executable: installed, wantPath: resolved},
+		{name: "access denied keeps the absolute path", executable: installed, err: denied, wantPath: installed},
+		{name: "access denied to a relative path", executable: filepath.Join("bin", "bits"), err: denied, wantErr: true},
+		{name: "access denied in the temporary directory", executable: filepath.Join(tmp, "bits"), err: denied, wantPath: filepath.Join(tmp, "bits"), wantTransient: true},
+		{name: "other error", executable: installed, err: os.ErrNotExist, wantErr: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			resolve := func(path string) (string, error) {
+				switch {
+				case path == tmpLink:
+					return tmp, nil
+				case tc.err != nil:
+					return "", tc.err
+				}
+				return resolved, nil
+			}
+			path, isTransient, err := locate(tc.executable, tmpLink, resolve)
+			if path != tc.wantPath || isTransient != tc.wantTransient || (err != nil) != tc.wantErr {
+				t.Fatalf("locate(%q) = %q, %v, %v; want %q, %v, error %v", tc.executable, path, isTransient, err, tc.wantPath, tc.wantTransient, tc.wantErr)
+			}
+		})
+	}
+}

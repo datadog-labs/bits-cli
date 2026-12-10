@@ -69,17 +69,11 @@ func Register(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("locate bits: %w", err)
 	}
-	exe, err = update.ResolveExecutable(exe)
+	exe, isTransient, err := locate(exe, os.TempDir(), update.ResolveExecutable)
 	if err != nil {
-		return fmt.Errorf("locate bits: %w", err)
+		return err
 	}
-	tmp := os.TempDir()
-	// A temporary directory that does not resolve cannot hold exe, which
-	// resolved, so comparing its unresolved path is as good.
-	if resolved, err := filepath.EvalSymlinks(tmp); err == nil {
-		tmp = resolved
-	}
-	if transient(exe, tmp) {
+	if isTransient {
 		return nil
 	}
 	dir, err := config.Dir()
@@ -87,6 +81,27 @@ func Register(ctx context.Context) error {
 		return err
 	}
 	return ensure(ctx, dir, exe, linkTerminal(), handler{prepare: prepareHandler, install: installHandler, present: handlerPresent})
+}
+
+// locate returns the path to register for executable, as resolve finds it,
+// and whether it is a transient build.
+func locate(executable, tempDir string, resolve func(string) (string, error)) (path string, isTransient bool, err error) {
+	resolved, err := resolve(executable)
+	switch {
+	case err == nil:
+		executable = resolved
+	// A share may let bits run but deny opening it to find its final path;
+	// the absolute path it started from still runs it.
+	case errors.Is(err, fs.ErrPermission) && filepath.IsAbs(executable):
+	default:
+		return "", false, fmt.Errorf("locate bits: %w", err)
+	}
+	// A temporary directory that does not resolve is compared as given
+	// rather than failing registration.
+	if resolved, err := resolve(tempDir); err == nil {
+		tempDir = resolved
+	}
+	return executable, transient(executable, tempDir), nil
 }
 
 // transient reports whether executable is a build that is deleted when it
