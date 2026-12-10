@@ -241,6 +241,9 @@ func startupModelWithStore(ctx context.Context, opts ChatOptions, store auth.Cre
 	if !errors.Is(err, ErrLoginRequired) {
 		return nil, err
 	}
+	if opts.NoInteractiveLogin {
+		return nil, err
+	}
 	// An explicitly named org that has never been logged in fails fast rather
 	// than falling back to default or silently creating a typo slot.
 	if opts.OrgExplicit && !auth.IsDefaultOrg(opts.Org) && errors.Is(err, auth.ErrNoSession) {
