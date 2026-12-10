@@ -89,6 +89,10 @@ func register(ctx context.Context, dir, executable, tempDir string, resolve func
 	if isTransient {
 		return nil
 	}
+	// NOTE: clearing takes the registration lock apart from ensure and skips
+	// when another chat holds it, so a chat racing another can leave a
+	// recovered failure marked reported; the next identical failure is then
+	// not shown again. Links keep working; accepted as rare.
 	if err := withLock(dir, func(path string) error {
 		clearLocateFailure(path, executable)
 		return nil
