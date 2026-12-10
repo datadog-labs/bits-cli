@@ -7,11 +7,14 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/datadog-labs/bits-cli/internal/agent"
 	"github.com/datadog-labs/bits-cli/internal/auth"
 	"github.com/datadog-labs/bits-cli/internal/deeplink"
+	"github.com/datadog-labs/bits-cli/internal/site"
 	"github.com/spf13/cobra"
+	"github.com/zalando/go-keyring"
 )
 
 // A link comes from outside Bits, so the chat it opens must ask before running
@@ -143,5 +146,157 @@ func TestDeepLinkHonorsBitsOrgEnv(t *testing.T) {
 		if err != nil || opts.Org != tt.wantOrg || opts.OrgExplicit != tt.wantExplicit {
 			t.Fatalf("env=%q got (%q, %v, %v)", tt.env, opts.Org, opts.OrgExplicit, err)
 		}
+	}
+}
+
+func TestDeepLinkResolvesOrgTarget(t *testing.T) {
+	clearStagingEnv(t)
+	keyring.MockInit()
+	dir := t.TempDir()
+	t.Setenv("BITS_CONFIG_DIR", dir)
+	t.Setenv(auth.EnvOrg, "")
+
+	const (
+		convID  = "0b1c2d3e-4f50-6172-8394-a5b6c7d8e9f0"
+		us3Org  = "11111111-2222-3333-4444-555555555555"
+		sameOrg = "22222222-3333-4444-5555-666666666666"
+	)
+	seed := func(alias string, sess auth.Session) {
+		t.Helper()
+		store, err := auth.StoreFor(alias)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := store.WithSessionLock(context.Background(), func() error {
+			return store.Save(sess)
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	base := auth.Session{
+		LoginID:     "login-1",
+		ClientID:    auth.ProductionClientID,
+		AccessToken: "tok",
+		TokenType:   "Bearer",
+		Expiry:      time.Now().Add(time.Hour),
+	}
+	stg := base
+	stg.Site = "https://api.us3.datadoghq.com"
+	stg.OrgUUID = us3Org
+	seed("staging", stg)
+
+	adm := base
+	adm.Site = "https://api.datadoghq.com"
+	adm.OrgUUID = sameOrg
+	seed("admin", adm)
+	seed("readonly", adm)
+
+	opts, err := deepLinkOptions(deeplink.Link{Conversation: convID, OrgUUID: us3Org, Site: "us3.datadoghq.com"})
+	if err != nil || opts.Org != "staging" || !opts.OrgExplicit || !opts.NoInteractiveLogin {
+		t.Fatalf("resolved staging = (%+v, %v)", opts, err)
+	}
+
+	if _, err := deepLinkOptions(deeplink.Link{Conversation: convID, OrgUUID: sameOrg, Site: "datadoghq.com"}); err == nil ||
+		!strings.Contains(err.Error(), "admin, readonly") || !strings.Contains(err.Error(), "--conversation "+convID) {
+		t.Fatalf("ambiguous error = %v, want aliases and conversation hint", err)
+	}
+
+	if _, err := deepLinkOptions(deeplink.Link{Conversation: convID, OrgUUID: "99999999-9999-9999-9999-999999999999", Site: "datadoghq.eu"}); err == nil ||
+		!strings.Contains(err.Error(), "bits login --org <name> --site app.datadoghq.eu") {
+		t.Fatalf("missing error = %v, want site login hint", err)
+	}
+
+	// Staging callback domain uses the configured login host in recovery hints.
+	t.Setenv(site.EnvStagingSite, "https://login.staging.test")
+	t.Setenv(site.EnvStagingDomain, "staging.test")
+	t.Setenv(site.EnvStagingClientID, "staging-client")
+	_, _, err = executeForTest(t, []string{"deep-link", "datadog-bits-cli://open?conversation=" + convID + "&org_uuid=99999999-9999-9999-9999-999999999999&site=staging.test"})
+	if err == nil || !strings.Contains(err.Error(), "bits login --org <name> --site login.staging.test") {
+		t.Fatalf("staging missing error = %v, want login.staging.test hint", err)
+	}
+	var exit *ExitError
+	if errors.As(err, &exit) && exit.Code == ExitUsage {
+		t.Fatalf("missing login returned ExitUsage: %v", err)
+	}
+}
+
+func TestTargetedDeepLinkReauthHintIncludesMatchedSite(t *testing.T) {
+	clearStagingEnv(t)
+	keyring.MockInit()
+	t.Setenv("BITS_CONFIG_DIR", t.TempDir())
+	t.Setenv("BITS_FAKE_BACKEND", "")
+	t.Setenv(auth.EnvOrg, "")
+	t.Setenv(site.EnvStagingSite, "https://login.staging.test")
+	t.Setenv(site.EnvStagingDomain, "staging.test")
+	t.Setenv(site.EnvStagingClientID, "staging-client")
+
+	store, err := auth.StoreFor("stg")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tt := range []struct {
+		name     string
+		siteURL  string
+		clientID string
+		wantHint string
+		noSite   bool
+	}{
+		{
+			name:     "staging maps API host to login host",
+			siteURL:  "https://api.staging.test",
+			clientID: "staging-client",
+			wantHint: "bits login --org stg --site login.staging.test",
+		},
+		{
+			name:     "regional production includes site",
+			siteURL:  "https://api.datadoghq.eu",
+			clientID: auth.ProductionClientID,
+			wantHint: "bits login --org stg --site app.datadoghq.eu",
+		},
+		{
+			name:     "US1 omits site",
+			siteURL:  "https://api.datadoghq.com",
+			clientID: auth.ProductionClientID,
+			wantHint: "bits login --org stg",
+			noSite:   true,
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			const (
+				convID  = "0b1c2d3e-4f50-6172-8394-a5b6c7d8e9f0"
+				orgUUID = "11111111-2222-3333-4444-555555555555"
+			)
+			expired := auth.Session{
+				LoginID:     "login-expired",
+				Site:        tt.siteURL,
+				ClientID:    tt.clientID,
+				OrgUUID:     orgUUID,
+				AccessToken: "expired-access",
+				TokenType:   "Bearer",
+				Expiry:      time.Now().Add(-time.Hour),
+			}
+			if err := store.WithSessionLock(context.Background(), func() error {
+				return store.Save(expired)
+			}); err != nil {
+				t.Fatal(err)
+			}
+			// Omit site on the deep link to verify the hint comes from the
+			// matched saved session rather than the URL.
+			opts, err := deepLinkOptions(deeplink.Link{Conversation: convID, OrgUUID: orgUUID})
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = startupModelWithStore(context.Background(), opts, store, localResources{}, nil, nil)
+			if err == nil || !strings.Contains(err.Error(), tt.wantHint) {
+				t.Fatalf("err = %v, want %q", err, tt.wantHint)
+			}
+			if !tt.noSite && strings.Contains(err.Error(), "`bits login --org stg`") {
+				t.Fatalf("non-US1 reauth hint included bare login command without --site: %v", err)
+			}
+			if tt.noSite && strings.Contains(err.Error(), "--site") {
+				t.Fatalf("US1 reauth hint unexpectedly included --site: %v", err)
+			}
+		})
 	}
 }
