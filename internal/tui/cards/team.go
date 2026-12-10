@@ -7,7 +7,6 @@ import (
 	"net/url"
 	"sync"
 
-	"github.com/datadog-labs/bits-cli/internal/agent"
 	"github.com/datadog-labs/bits-cli/internal/assistant"
 )
 
@@ -22,21 +21,21 @@ type TeamData struct {
 // lookupTeam reads a team and counts the monitors tagged with its handle: at
 // once from a tag, after the team from a search result, which names it by
 // its UUID alone.
-func lookupTeam(ctx context.Context, engine *agent.Engine, r Ref) (Card, error) {
+func lookupTeam(ctx context.Context, catalog Catalog, r Ref) (Card, error) {
 	var (
 		d   TeamData
 		err error
 	)
 	if r.Key == "" {
-		if d.Team, err = engine.LookupTeamByID(ctx, r.ID); err != nil {
+		if d.Team, err = catalog.LookupTeamByID(ctx, r.ID); err != nil {
 			return Card{}, err
 		}
-		d.Monitors, d.MonitorsErr = engine.CountMonitors(ctx, "team:"+d.Team.Handle)
+		d.Monitors, d.MonitorsErr = catalog.CountMonitors(ctx, "team:"+d.Team.Handle)
 		return d.Card(), nil
 	}
 	var wg sync.WaitGroup
-	wg.Go(func() { d.Monitors, d.MonitorsErr = engine.CountMonitors(ctx, "team:"+r.Key) })
-	d.Team, err = engine.LookupTeam(ctx, r.Key)
+	wg.Go(func() { d.Monitors, d.MonitorsErr = catalog.CountMonitors(ctx, "team:"+r.Key) })
+	d.Team, err = catalog.LookupTeam(ctx, r.Key)
 	wg.Wait()
 	if err != nil {
 		return Card{}, err

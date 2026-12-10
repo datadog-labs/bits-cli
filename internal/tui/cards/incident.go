@@ -6,12 +6,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/datadog-labs/bits-cli/internal/agent"
 	"github.com/datadog-labs/bits-cli/internal/assistant"
 )
 
-func lookupIncident(ctx context.Context, engine *agent.Engine, r Ref) (Card, error) {
-	in, err := engine.LookupIncident(ctx, r.Key)
+func lookupIncident(ctx context.Context, catalog Catalog, r Ref) (Card, error) {
+	in, err := catalog.LookupIncident(ctx, r.Key)
 	if err != nil {
 		return Card{}, err
 	}
