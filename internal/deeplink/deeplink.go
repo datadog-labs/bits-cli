@@ -86,25 +86,53 @@ func Parse(raw string) (Link, error) {
 
 // validPrompt checks the decoded value, which percent-encoding hides from the
 // raw-string check. Invisible characters would let the model read text the
-// user cannot see.
+// user cannot see: format characters, default-ignorable marks, variation
+// selectors, whose runs can hide a payload behind one glyph, and line and
+// paragraph separators, which render as nothing. Newlines are the only
+// control characters allowed: the composer turns a tab into spaces, so the
+// draft sent would differ from the link's.
 func validPrompt(prompt string) bool {
 	if !utf8.ValidString(prompt) || utf8.RuneCountInString(prompt) > maxPromptRunes {
 		return false
 	}
+	var previous rune // 0 at the start, where nothing precedes
 	for _, r := range prompt {
-		if unicode.IsControl(r) && r != '\n' && r != '\t' {
+		if unicode.IsControl(r) && r != '\n' {
 			return false
 		}
-		if textsafe.IsBidiControl(r) || (unicode.In(r, unicode.Cf, unicode.Other_Default_Ignorable_Code_Point) && !joiner(r)) {
+		invisible := unicode.In(r, unicode.Cf, unicode.Other_Default_Ignorable_Code_Point, unicode.Variation_Selector, unicode.Zl, unicode.Zp)
+		if textsafe.IsBidiControl(r) || (invisible && !composes(previous, r)) {
 			return false
 		}
+		previous = r
 	}
 	return true
 }
 
-// joiner allows the invisible characters emoji sequences need.
+// composes allows the invisible characters that emoji sequences and some
+// scripts need, one at a time, so that no run of them can hide text: a joiner,
+// as in the technologist emoji or after a virama, and a text or emoji
+// presentation selector, as in a red heart (U+2764 U+FE0F). Neither may start
+// the prompt, follow whitespace or follow a joiner. A selector may not follow
+// a mark either, which variation selectors also are; a joiner may, as in the
+// heart on fire (U+2764 U+FE0F U+200D U+1F525).
 //
-// NOTE: flag emoji built from tag characters, such as England's, are rejected.
+// NOTE: whether the characters around them actually form a sequence is not
+// checked, so a single one between unrelated characters renders as nothing.
+// Flag emoji built from tag characters, such as England's, are rejected.
+func composes(previous, r rune) bool {
+	if previous == 0 || unicode.Is(unicode.White_Space, previous) || joiner(previous) {
+		return false
+	}
+	switch r {
+	case '\u200c', '\u200d':
+		return true
+	case '\ufe0e', '\ufe0f':
+		return !unicode.Is(unicode.M, previous)
+	}
+	return false
+}
+
 func joiner(r rune) bool { return r == '\u200c' || r == '\u200d' }
 
 // Build returns the canonical link for l.
