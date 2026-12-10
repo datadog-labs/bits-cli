@@ -51,6 +51,9 @@ func loadSessionFileInRoot(path, root string, secure bool) (Session, error) {
 	}
 	raw, err := os.ReadFile(path)
 	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return Session{}, ErrNoSession
+		}
 		return Session{}, fmt.Errorf("read OAuth session file: %w", err)
 	}
 	var session Session
