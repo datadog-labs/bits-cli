@@ -147,13 +147,14 @@ func TestChangeDirectoryMovesTheNextTurn(t *testing.T) {
 	}
 	original := local.workspace
 
-	if _, _, err := local.changeDirectory(engine, filepath.Join(start, "missing"), toolSetOn); err == nil || local.workspace != original {
+	if _, err := local.changeDirectory(context.Background(), engine, filepath.Join(start, "missing"), nil, toolSetOn); err == nil || local.workspace != original {
 		t.Fatalf("missing directory: err = %v, workspace changed = %v", err, local.workspace != original)
 	}
-	ws, toolSet, err := local.changeDirectory(engine, next, toolSetOn)
+	dir, err := local.changeDirectory(context.Background(), engine, next, nil, toolSetOn)
 	if err != nil {
 		t.Fatal(err)
 	}
+	ws, toolSet := dir.Workspace, dir.Tools
 	if ws != local.workspace || ws.Path() != next {
 		t.Fatalf("workspace = %q, want %q", ws.Path(), next)
 	}
@@ -173,4 +174,96 @@ func TestChangeDirectoryMovesTheNextTurn(t *testing.T) {
 	if _, err := original.OSRoot().Stat("."); err == nil {
 		t.Fatal("the workspace left behind was not closed")
 	}
+}
+
+// Moving between projects swaps the instructions and skills the model is
+// given, and a /cd that fails part way, here because its skill scan is
+// cancelled, keeps the old project's workspace and context. The
+// --skill directory applies in every project.
+func TestChangeDirectoryReloadsProjectContext(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	a, b, extra := t.TempDir(), t.TempDir(), t.TempDir()
+	for path, content := range map[string]string{
+		filepath.Join(a, "AGENTS.md"):                              "rules of a",
+		filepath.Join(a, ".agents", "skills", "alpha", "SKILL.md"): "---\nname: alpha\ndescription: skill of a\n---\nbody",
+		filepath.Join(b, "CLAUDE.md"):                              "rules of b",
+		filepath.Join(b, ".agents", "skills", "beta", "SKILL.md"):  "---\nname: beta\ndescription: skill of b\n---\nbody",
+		filepath.Join(b, ".agents", "skills", "gamma", "SKILL.md"): "---\nname: gamma\ndescription: skill of b\n---\nbody",
+		filepath.Join(extra, "shared", "SKILL.md"):                 "---\nname: shared\ndescription: from --skill\n---\nbody",
+	} {
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	local, err := openLocal(false, a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := local.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
+	toolSetOn := func(l localResources) (*agent.ToolSet, error) { return agent.NewToolSet(l.tools()...) }
+	toolSet, err := toolSetOn(local)
+	if err != nil {
+		t.Fatal(err)
+	}
+	backend := &recordingBackend{Fake: fake.New()}
+	skillDirs := []string{extra}
+	config, err := engineConfig(ChatOptions{PermissionsMode: agent.ModeSkipPermissions, SkillPaths: skillDirs}, local.workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	engine, err := newEngineOn(context.Background(), backend, config, local.workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer engine.Close()
+	turn := func() string {
+		t.Helper()
+		run := RunOptions{Prompt: `say("ok")`, Delivery: "adeep"}
+		if err := runEngineTurn(context.Background(), engine, agent.TurnInput{Tools: toolSet}, run, io.Discard); err != nil {
+			t.Fatal(err)
+		}
+		return backend.sent[len(backend.sent)-1].CustomUserContext
+	}
+	expect := func(step, context string, has map[string]bool) {
+		t.Helper()
+		for text, want := range has {
+			if strings.Contains(context, text) != want {
+				t.Errorf("%s: context has %q = %v, want %v:\n%s", step, text, !want, want, context)
+			}
+		}
+	}
+	expect("start in a", turn(), map[string]bool{"rules of a": true, `name="alpha"`: true, `name="shared"`: true})
+
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	original := local.workspace
+	if _, err := local.changeDirectory(cancelled, engine, b, skillDirs, toolSetOn); err == nil || local.workspace != original {
+		t.Fatalf("cancelled /cd: err = %v, workspace changed = %v", err, local.workspace != original)
+	}
+	expect("after the failed /cd", turn(), map[string]bool{"rules of b": false, `name="beta"`: false, `name="alpha"`: true})
+
+	dir, err := local.changeDirectory(context.Background(), engine, b, skillDirs, toolSetOn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	toolSet = dir.Tools
+	if want := []string{filepath.Join(b, "CLAUDE.md")}; !slices.Equal(dir.Instructions, want) || dir.Skills != 3 {
+		t.Fatalf("loaded instructions %q and %d skills, want %q and 3", dir.Instructions, dir.Skills, want)
+	}
+	expect("in b", turn(), map[string]bool{"rules of b": true, `name="beta"`: true, `name="gamma"`: true, `name="shared"`: true, "rules of a": false, `name="alpha"`: false})
+
+	if dir, err = local.changeDirectory(context.Background(), engine, a, skillDirs, toolSetOn); err != nil {
+		t.Fatal(err)
+	}
+	toolSet = dir.Tools
+	expect("back in a", turn(), map[string]bool{"rules of a": true, `name="alpha"`: true, "rules of b": false, `name="beta"`: false})
 }

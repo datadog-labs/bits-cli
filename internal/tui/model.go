@@ -62,9 +62,9 @@ type Config struct {
 	Version   string
 	Workspace *workspace.Workspace
 	// ChangeDirectory makes dir the session's workspace for engine's later
-	// turns and returns it with the tools rebuilt on it; nothing changes on
-	// error. Nil when the session cannot change directory.
-	ChangeDirectory func(engine *agent.Engine, dir string) (*workspace.Workspace, *agent.ToolSet, error)
+	// turns, with the tools, instructions, and skills reloaded for it;
+	// nothing changes on error. Nil when the session cannot change directory.
+	ChangeDirectory func(engine *agent.Engine, dir string) (Directory, error)
 	EntitySearcher  EntitySearcher
 	OpenURL         func(context.Context, string) error
 	Logout          LogoutFunc
@@ -88,7 +88,7 @@ type Model struct {
 	status               statusview.Model
 	workspace            *workspace.Workspace
 	workspaceDisplayPath string
-	changeDirectory      func(*agent.Engine, string) (*workspace.Workspace, *agent.ToolSet, error)
+	changeDirectory      func(*agent.Engine, string) (Directory, error)
 	fileSearchSession    *workspace.FileSearchSession
 	fileSearchQuery      string
 	fileSearchGeneration uint64

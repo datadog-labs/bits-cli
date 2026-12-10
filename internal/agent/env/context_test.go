@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"unicode/utf16"
@@ -79,6 +80,11 @@ active instruction
 `, filepath.ToSlash(absoluteRepo), filepath.ToSlash(absoluteRepo), filepath.ToSlash(absoluteRepo))
 	if got != expected {
 		t.Fatalf("instructions = %q, want %q", got, expected)
+	}
+	files := NewInstructions(nested).Files(context.Background())
+	want := []string{filepath.Join(absoluteRepo, "AGENTS.md"), filepath.Join(absoluteRepo, "nested", "AGENTS.md"), filepath.Join(absoluteRepo, "nested", "active", "AGENTS.md")}
+	if !slices.Equal(files, want) {
+		t.Fatalf("files = %q, want %q", files, want)
 	}
 	after, err := os.Getwd()
 	if err != nil {

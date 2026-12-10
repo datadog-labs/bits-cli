@@ -54,7 +54,8 @@ func openTestWorkspace(t *testing.T, dir string) *workspace.Workspace {
 }
 
 // newCdModel starts a chat in start whose /cd swaps the workspace, editor
-// tools, and environment context the way the chat command wires them.
+// tools, environment context, instructions, and skills the way the chat
+// command wires them.
 func newCdModel(t *testing.T, backend agent.Backend, start string) *Model {
 	t.Helper()
 	ws := openTestWorkspace(t, start)
@@ -65,13 +66,18 @@ func newCdModel(t *testing.T, backend agent.Backend, start string) *Model {
 	m := New(agent.New(backend, agent.Config{UserContext: env.UserContext(ws, "")}), Config{
 		Tools:     toolSet,
 		Workspace: ws,
-		ChangeDirectory: func(engine *agent.Engine, dir string) (*workspace.Workspace, *agent.ToolSet, error) {
+		ChangeDirectory: func(engine *agent.Engine, dir string) (Directory, error) {
 			next := openTestWorkspace(t, dir)
+			instructions, skills := env.NewInstructions(dir), env.NewSkills(dir, nil)
 			toolSet, err := agent.NewToolSet(tools.NewEditorTools(next)...)
+			var found []agent.SkillSummary
 			if err == nil {
-				err = engine.SetUserContext(env.UserContext(next, ""))
+				found, err = skills.List(context.Background())
 			}
-			return next, toolSet, err
+			if err == nil {
+				err = engine.SetEnvironment(env.UserContext(next, ""), instructions, skills)
+			}
+			return Directory{Workspace: next, Tools: toolSet, Instructions: instructions.Files(context.Background()), Skills: len(found)}, err
 		},
 	})
 	m.editor.Focus()
@@ -99,13 +105,23 @@ func isolateHome(t *testing.T) {
 
 // The guarantee users rely on: after /cd, the next environment context sent
 // to the model names the new directory, the conversation keeps its history,
-// and the footer and window title follow.
+// the notice says which instructions and skills now apply, and the footer
+// and window title follow.
 func TestCdNextTurnCarriesTheNewDirectory(t *testing.T) {
 	isolateHome(t)
 	start := t.TempDir()
 	next := filepath.Join(start, "service")
-	if err := os.Mkdir(next, 0o700); err != nil {
-		t.Fatal(err)
+	for path, content := range map[string]string{
+		filepath.Join(start, "AGENTS.md"):                              "outer rules",
+		filepath.Join(next, "AGENTS.md"):                               "service rules",
+		filepath.Join(next, ".agents", "skills", "deploy", "SKILL.md"): "---\nname: deploy\ndescription: Ship it\n---\nbody",
+	} {
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
 	backend := &contextBackend{}
 	m := newCdModel(t, backend, start)
@@ -114,7 +130,8 @@ func TestCdNextTurnCarriesTheNewDirectory(t *testing.T) {
 	if got := backend.last(); !strings.Contains(got, cwdElement(start)) {
 		t.Fatalf("first context = %q, want cwd %s", got, start)
 	}
-	if got := submitInput(t, m, "/cd service"); got.Level != chat.NoticeInfo || got.Text != "Changed directory to "+next+"." {
+	want := "Changed directory to " + next + ". Project instructions: " + filepath.Join("..", "AGENTS.md") + ", AGENTS.md. Client skills: 1."
+	if got := submitInput(t, m, "/cd service"); got.Level != chat.NoticeInfo || got.Text != want {
 		t.Fatalf("/cd notice = %+v", got)
 	}
 	submitInput(t, m, "and now?")

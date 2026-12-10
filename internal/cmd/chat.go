@@ -13,6 +13,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/datadog-labs/bits-cli/internal/agent"
+	"github.com/datadog-labs/bits-cli/internal/agent/env"
 	"github.com/datadog-labs/bits-cli/internal/auth"
 	"github.com/datadog-labs/bits-cli/internal/deeplink"
 	"github.com/datadog-labs/bits-cli/internal/tools"
@@ -20,7 +21,6 @@ import (
 	loginui "github.com/datadog-labs/bits-cli/internal/tui/login"
 	"github.com/datadog-labs/bits-cli/internal/update"
 	"github.com/datadog-labs/bits-cli/internal/version"
-	"github.com/datadog-labs/bits-cli/internal/workspace"
 )
 
 func printLoggedOut(w io.Writer) error {
@@ -225,6 +225,13 @@ func startupModelWithStore(ctx context.Context, opts ChatOptions, store auth.Cre
 	if err != nil {
 		return nil, err
 	}
+	if local.workspace != nil {
+		// Resolved once, so /cd keeps the directories the flags named at
+		// startup rather than resolving them again in each new directory.
+		if opts.SkillPaths, err = env.SkillDirs(local.workspace.Path(), opts.SkillPaths); err != nil {
+			return nil, fmt.Errorf("--skill: %w", err)
+		}
+	}
 	widgets, err := newChatWidgets(opts, store)
 	if err != nil {
 		return nil, err
@@ -236,8 +243,8 @@ func startupModelWithStore(ctx context.Context, opts ChatOptions, store auth.Cre
 		Commands:      local.backgroundCommands(),
 		Version:       version.Build(),
 		Workspace:     local.workspace,
-		ChangeDirectory: func(engine *agent.Engine, dir string) (*workspace.Workspace, *agent.ToolSet, error) {
-			return local.changeDirectory(engine, dir, toolSetOn)
+		ChangeDirectory: func(engine *agent.Engine, dir string) (tui.Directory, error) {
+			return local.changeDirectory(ctx, engine, dir, opts.SkillPaths, toolSetOn)
 		},
 		Upgrade:       upgrade,
 		InitialPrompt: opts.InitialPrompt,

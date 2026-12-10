@@ -56,8 +56,9 @@ func (e *Engine) sendOptions(tools *ToolSet) assistant.SendOptions {
 
 // prepare builds a user request from opts with its environment context,
 // pending project instructions, skills catalog, and invoked skill. It runs off
-// the actor, so it reads only its arguments and the engine's immutable
-// configuration, and never changes delivery state.
+// the actor, so it reads only its arguments and the engine's configuration,
+// which changes only while no operation runs, and never changes delivery
+// state.
 func (e *Engine) prepare(ctx context.Context, in TurnInput, opts assistant.SendOptions, delivery contextDelivery, imageNotice string) (userRequest, error) {
 	req := userRequest{message: in.Message, opts: opts}
 	resumed := req.opts.ConversationID != ""
@@ -117,16 +118,18 @@ func (e *Engine) prepareResume(ctx context.Context, opts assistant.SendOptions, 
 	return req, nil
 }
 
-// SetUserContext replaces the environment renderer of later turns, such as
-// after the session changes its working directory. The next user turn sends
-// the new context, since it differs from the one delivered. Session grants are
-// revoked: they named resources in the old environment, and a directory the
-// session returns to may no longer be the one the user approved. It fails
-// while an operation holds the engine, so one turn never mixes two
-// environments.
-func (e *Engine) SetUserContext(render func(context.Context, env.Capabilities) string) error {
+// SetEnvironment replaces what later turns take from the session's working
+// directory, such as after it changes: the environment renderer, the project
+// instructions, and the client skills. The next user turn sends the new
+// context, since it differs from the one delivered, and the new instructions,
+// which replace the earlier ones. Session grants are revoked: they named
+// resources in the old environment, and a directory the session returns to
+// may no longer be the one the user approved. It fails while an operation
+// holds the engine, so one turn never mixes two environments.
+func (e *Engine) SetEnvironment(render func(context.Context, env.Capabilities) string, instructions *env.Instructions, skills *env.Skills) error {
 	return e.idle(func() error {
-		e.userContext = render
+		e.userContext, e.instructions, e.clientSkills = render, instructions, skills
+		e.delivery.instructions, e.delivery.instructionsDelivered = nil, false
 		clear(e.gate.grants)
 		return nil
 	})
@@ -155,11 +158,13 @@ func (e *Engine) pendingInstructions(ctx context.Context, resumed bool, delivery
 type SkillSummary = env.SkillSummary
 
 // ClientSkills lists the shared conversation registry.
+// The registry is read on the actor, since SetEnvironment replaces it.
 func (e *Engine) ClientSkills(ctx context.Context) ([]SkillSummary, error) {
-	if e.clientSkills == nil {
+	skills := get(e, func() *env.Skills { return e.clientSkills })
+	if skills == nil {
 		return nil, nil
 	}
-	return e.clientSkills.List(ctx)
+	return skills.List(ctx)
 }
 
 // SkillInvocation is a user request resolved against the current conversation registry.

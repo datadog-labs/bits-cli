@@ -15,13 +15,25 @@ import (
 	"github.com/datadog-labs/bits-cli/internal/agent"
 	"github.com/datadog-labs/bits-cli/internal/tui/chat"
 	"github.com/datadog-labs/bits-cli/internal/tui/escape"
+	"github.com/datadog-labs/bits-cli/internal/workspace"
 )
+
+// Directory is the working directory /cd moved the session to and what the
+// session loaded from it.
+type Directory struct {
+	Workspace *workspace.Workspace
+	Tools     *agent.ToolSet
+	// Instructions are the project instruction files the next turn sends.
+	Instructions []string
+	// Skills counts the client skills found.
+	Skills int
+}
 
 // cd runs /cd: without an argument it shows the working directory, otherwise
 // it moves the session to the directory named. The target is checked before
-// anything changes, so a failed /cd leaves the workspace, tools, and
-// transcript as they were. The model sees the new directory in the
-// environment context of its next turn.
+// anything changes, so a failed /cd leaves the workspace, tools,
+// instructions, skills, and transcript as they were. The model sees the new
+// directory, instructions, and skills in the context of its next turn.
 func (m *Model) cd(argument string) tea.Cmd {
 	if m.workspace == nil || m.changeDirectory == nil || m.engine == nil {
 		return m.postNotice(notice(chat.NoticeWarn, nil, "This session has no local access, so it has no working directory."))
@@ -34,12 +46,24 @@ func (m *Model) cd(argument string) tea.Cmd {
 		return m.postNotice(notice(chat.NoticeInfo, nil, "Already in %s.", escape.Inline(m.workspaceDisplayPath)))
 	}
 	if err == nil {
-		ws, tools, changeErr := m.changeDirectory(m.engine, target)
+		dir, changeErr := m.changeDirectory(m.engine, target)
 		if changeErr == nil {
 			closeSearch := m.stopCompletionSearches()
-			m.workspace, m.workspaceDisplayPath, m.tools = ws, ws.DisplayPath(), tools
+			m.workspace, m.workspaceDisplayPath, m.tools = dir.Workspace, dir.Workspace.DisplayPath(), dir.Tools
 			m.list.SetLinks(m.links())
-			return tea.Batch(closeSearch, m.postNotice(notice(chat.NoticeInfo, nil, "Changed directory to %s.", escape.Inline(m.workspaceDisplayPath))))
+			instructions := "none"
+			if len(dir.Instructions) > 0 {
+				names := make([]string, len(dir.Instructions))
+				for i, file := range dir.Instructions {
+					names[i] = file
+					if relative, relErr := filepath.Rel(dir.Workspace.Path(), file); relErr == nil {
+						names[i] = relative
+					}
+				}
+				instructions = strings.Join(names, ", ")
+			}
+			changed := notice(chat.NoticeInfo, nil, "Changed directory to %s. Project instructions: %s. Client skills: %d.", escape.Inline(m.workspaceDisplayPath), escape.Inline(instructions), dir.Skills)
+			return tea.Batch(closeSearch, m.loadClientSkillMenu(), m.postNotice(changed))
 		}
 		err = changeErr
 	}

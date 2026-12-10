@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"errors"
 	"fmt"
 
@@ -74,25 +75,35 @@ func (l localResources) backgroundCommands() tui.Commands {
 	return l.commands
 }
 
-// changeDirectory makes dir the workspace of engine's later turns and returns
-// it with the tool set toolSet builds on it. Commands keep running: they are
-// not bound to a workspace. On error nothing changes, including while a turn
-// is active.
-func (l *localResources) changeDirectory(engine *agent.Engine, dir string, toolSet func(localResources) (*agent.ToolSet, error)) (*workspace.Workspace, *agent.ToolSet, error) {
+// changeDirectory makes dir the workspace of engine's later turns, with the
+// tool set toolSet builds on it and the project instructions and client
+// skills found from it; skillDirs are the --skill directories, already
+// resolved. Commands keep running: they are not bound to a workspace. Skills
+// are scanned before anything changes, so on error nothing changes, including
+// while a turn is active.
+func (l *localResources) changeDirectory(ctx context.Context, engine *agent.Engine, dir string, skillDirs []string, toolSet func(localResources) (*agent.ToolSet, error)) (tui.Directory, error) {
 	ws, err := workspace.Open(dir)
 	if err != nil {
-		return nil, nil, err
+		return tui.Directory{}, err
 	}
+	instructions := env.NewInstructions(ws.Path())
+	skills := env.NewSkills(ws.Path(), skillDirs)
 	set, err := toolSet(localResources{workspace: ws, commands: l.commands})
+	var found []agent.SkillSummary
 	if err == nil {
-		err = engine.SetUserContext(env.UserContext(ws, engine.WebOrigin()))
+		if found, err = skills.List(ctx); err != nil {
+			err = fmt.Errorf("find client skills: %w", err)
+		}
+	}
+	if err == nil {
+		err = engine.SetEnvironment(env.UserContext(ws, engine.WebOrigin()), instructions, skills)
 	}
 	if err != nil {
-		return nil, nil, errors.Join(err, ws.Close())
+		return tui.Directory{}, errors.Join(err, ws.Close())
 	}
 	l.retired = append(l.retired, l.workspace)
 	l.workspace = ws
-	return ws, set, nil
+	return tui.Directory{Workspace: ws, Tools: set, Instructions: instructions.Files(ctx), Skills: len(found)}, nil
 }
 
 // Close stops the commands still running, then closes the workspaces.

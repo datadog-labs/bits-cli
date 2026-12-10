@@ -756,37 +756,65 @@ func TestClientSkillInvocationKeepsDiscoveredDefaultName(t *testing.T) {
 	}
 }
 
-// A new renderer applies from the next user turn, which sends its context
-// because it differs from the delivered one. A turn in progress keeps the
-// renderer it started with.
-func TestSetUserContextAppliesFromTheNextTurn(t *testing.T) {
+// A new environment applies from the next user turn, which sends its context
+// because it differs from the delivered one, the new project's instructions
+// in place of the old ones, and its skills. A turn in progress keeps the
+// environment it started with.
+func TestSetEnvironmentAppliesFromTheNextTurn(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	a, b := t.TempDir(), t.TempDir()
+	writeInstructionTestFile(t, a, "AGENTS.md", "rules of a")
+	writeSkill(t, a, ".agents/skills/alpha", "alpha", "skill of a")
+	writeInstructionTestFile(t, b, "AGENTS.md", "rules of b")
+	writeSkill(t, b, ".agents/skills/beta", "beta", "skill of b")
 	gate := make(chan struct{})
 	backend := &scriptBackend{hold: gate}
 	render := func(cwd string) func(context.Context, env.Capabilities) string {
 		return func(context.Context, env.Capabilities) string { return "<cwd>" + cwd + "</cwd>" }
 	}
-	engine := New(backend, Config{UserContext: render("/a")})
+	engine := New(backend, Config{UserContext: render(a), ProjectInstructions: env.NewInstructions(a), ClientSkills: env.NewSkills(a, nil)})
 	turn := turnEvents(engine, context.Background(), TurnInput{Message: "one"})
-	if err := engine.SetUserContext(render("/b")); !errors.Is(err, ErrOperationActive) {
-		t.Fatalf("SetUserContext during a turn = %v, want ErrOperationActive", err)
+	if err := engine.SetEnvironment(render(b), env.NewInstructions(b), env.NewSkills(b, nil)); !errors.Is(err, ErrOperationActive) {
+		t.Fatalf("SetEnvironment during a turn = %v, want ErrOperationActive", err)
 	}
 	close(gate)
 	_ = collect(turn)
-	if err := engine.SetUserContext(render("/b")); err != nil {
+	if err := engine.SetEnvironment(render(b), env.NewInstructions(b), env.NewSkills(b, nil)); err != nil {
 		t.Fatal(err)
 	}
 	drain(t, engine, TurnInput{Message: "two"})
-	if first, second := backend.opts[0].CustomUserContext, backend.opts[1].CustomUserContext; first != "<cwd>/a</cwd>" || second != "<cwd>/b</cwd>" {
-		t.Fatalf("contexts = %q, %q; want /a then /b", first, second)
+	if menu := mustClientSkills(t, engine); len(menu) != 1 || menu[0].Name != "beta" {
+		t.Fatalf("skills after the change = %+v, want beta only", menu)
+	}
+	first, second := backend.opts[0].CustomUserContext, backend.opts[1].CustomUserContext
+	for _, check := range []struct {
+		context, want string
+		has           bool
+	}{
+		{first, "<cwd>" + a + "</cwd>", true},
+		{first, "rules of a", true},
+		{first, `name="alpha"`, true},
+		{second, "<cwd>" + b + "</cwd>", true},
+		{second, "replaces all earlier provided <project_instructions>", true},
+		{second, "rules of b", true},
+		{second, `name="beta"`, true},
+		{second, "rules of a", false},
+		{second, `name="alpha"`, false},
+	} {
+		if strings.Contains(check.context, check.want) != check.has {
+			t.Errorf("context has %q = %v, want %v:\n%s", check.want, !check.has, check.has, check.context)
+		}
 	}
 
 	// Grants from the old environment do not survive the change, even on a
 	// return to the same directory.
-	engine.do(func() { engine.gate.grant(ApprovalKey{Tool: "write_file", Resource: "/a"}) })
-	if err := engine.SetUserContext(render("/a")); err != nil {
+	engine.do(func() { engine.gate.grant(ApprovalKey{Tool: "write_file", Resource: b}) })
+	if err := engine.SetEnvironment(render(b), env.NewInstructions(b), env.NewSkills(b, nil)); err != nil {
 		t.Fatal(err)
 	}
 	if grants := get(engine, func() int { return len(engine.gate.grants) }); grants != 0 {
-		t.Fatalf("grants after SetUserContext = %d, want 0", grants)
+		t.Fatalf("grants after SetEnvironment = %d, want 0", grants)
 	}
 }
