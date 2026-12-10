@@ -44,6 +44,9 @@ func loadSessionFileInRoot(path, root string, secure bool) (Session, error) {
 	if secure && info.Mode()&os.ModeSymlink != 0 {
 		return Session{}, fmt.Errorf("read OAuth session file: refusing symlink %s", path)
 	}
+	if (secure || info.Mode()&os.ModeSymlink == 0) && !info.Mode().IsRegular() {
+		return Session{}, fmt.Errorf("%w: OAuth session file %s is not a regular file", ErrSessionCorrupt, path)
+	}
 	// Windows does not report POSIX owner/group permission bits. The file
 	// backend is Linux-only; secure=false is used for test-controlled paths.
 	if (runtime.GOOS != "windows" || secure) && info.Mode().IsRegular() && info.Mode().Perm()&0o077 != 0 {

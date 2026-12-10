@@ -106,7 +106,7 @@ func validateStagingSite(raw string) (string, error) {
 		return "", fmt.Errorf("%s must be a hostname-only origin without credentials, port, path, query, or fragment", EnvStagingSite)
 	}
 	host := strings.ToLower(u.Hostname())
-	if err := validHostnameLabels(host); err != nil {
+	if err := ValidHostnameLabels(host); err != nil {
 		return "", fmt.Errorf("%s: %w", EnvStagingSite, err)
 	}
 	if net.ParseIP(host) != nil {
@@ -125,7 +125,7 @@ func validateStagingDomain(raw string) (string, error) {
 		(u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" {
 		return "", fmt.Errorf("%s must be a bare domain such as staging.test, without scheme, port, path, or credentials", EnvStagingDomain)
 	}
-	if err := validHostnameLabels(domain); err != nil {
+	if err := ValidHostnameLabels(domain); err != nil {
 		return "", fmt.Errorf("%s: %w", EnvStagingDomain, err)
 	}
 	if net.ParseIP(domain) != nil {
@@ -137,10 +137,9 @@ func validateStagingDomain(raw string) (string, error) {
 	return domain, nil
 }
 
-// validHostnameLabels enforces the hostname syntax the staging trust boundary
-// relies on: nonempty 1-63 byte labels of alphanumerics and inner hyphens
-// only, within the standard 253-byte total limit.
-func validHostnameLabels(host string) error {
+// ValidHostnameLabels enforces standard DNS hostname syntax: nonempty 1-63 byte
+// labels of alphanumerics and inner hyphens only, within the 253-byte limit.
+func ValidHostnameLabels(host string) error {
 	if host == "" {
 		return errors.New("hostname is empty")
 	}

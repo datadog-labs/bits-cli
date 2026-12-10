@@ -59,7 +59,9 @@ without replacing the default session (for example another org, site, staging
 environment, or user identity in the same org), pass `--org <name>` to
 `bits login` and select it later with `--org <name>` or `BITS_ORG=<name>`
 (`--org default` overrides `BITS_ORG`). Use `bits auth status [--org <name>]`
-and `bits logout [--org <name>]` to inspect or remove a saved login.
+and `bits logout [--org <name>]` to inspect or remove a saved login; when the
+OAuth callback included Datadog org metadata, `bits auth status` also prints a
+`Datadog org:` line alongside the local `Org:` alias.
 
 For API-key authentication, set both `DD_API_KEY` and `DD_APP_KEY`, then select
 the mode and API site explicitly:
