@@ -392,19 +392,21 @@ func TestDeepLinksReportWithoutRegistration(t *testing.T) {
 func TestPrintResumeHintPreservesOrg(t *testing.T) {
 	const id = "3fa85f64-5717-4562-b3fc-2c963f66afa6"
 	tests := []struct {
-		name string
-		opts ChatOptions
-		want string
+		name   string
+		envOrg string
+		opts   ChatOptions
+		want   string
 	}{
 		{
-			name: "default org omitted when not pinned",
+			name: "default org omitted when BITS_ORG unset",
 			opts: ChatOptions{AuthMode: auth.ModeAuto, Org: auth.DefaultOrg, ConversationID: id},
 			want: "Resume this conversation with: bits --conversation " + id + "\n",
 		},
 		{
-			name: "default org preserved when pinned",
-			opts: ChatOptions{AuthMode: auth.ModeAuto, Org: auth.DefaultOrg, PinDefaultOrg: true, ConversationID: id},
-			want: "Resume this conversation with: bits --org default --conversation " + id + "\n",
+			name:   "default org preserved when BITS_ORG set",
+			envOrg: "staging",
+			opts:   ChatOptions{AuthMode: auth.ModeAuto, Org: auth.DefaultOrg, ConversationID: id},
+			want:   "Resume this conversation with: bits --org default --conversation " + id + "\n",
 		},
 		{
 			name: "named org preserved",
@@ -414,6 +416,7 @@ func TestPrintResumeHintPreservesOrg(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv(auth.EnvOrg, tt.envOrg)
 			var out bytes.Buffer
 			if err := printResumeHint(&out, tt.opts); err != nil {
 				t.Fatal(err)

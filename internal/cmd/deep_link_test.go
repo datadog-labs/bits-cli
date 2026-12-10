@@ -20,7 +20,7 @@ import (
 func TestDeepLinkStartsInManualPermissions(t *testing.T) {
 	clearStagingEnv(t)
 	t.Setenv("BITS_FAKE_BACKEND", "1")
-	t.Setenv(EnvOrg, "")
+	t.Setenv(auth.EnvOrg, "")
 	t.Setenv("DD_API_KEY", "")
 	t.Setenv("DD_APP_KEY", "")
 	const id = "0b1c2d3e-4f50-6172-8394-a5b6c7d8e9f0"
@@ -81,26 +81,26 @@ func TestDeepLinkChangesToHomeOnlyAfterValidLink(t *testing.T) {
 func TestDeepLinkHonorsBitsOrgEnv(t *testing.T) {
 	const id = "0b1c2d3e-4f50-6172-8394-a5b6c7d8e9f0"
 	tests := []struct {
-		env     string
-		wantOrg string
-		wantPin bool
-		wantErr bool
+		env          string
+		wantOrg      string
+		wantExplicit bool
+		wantErr      bool
 	}{
 		{env: "", wantOrg: auth.DefaultOrg},
-		{env: "staging", wantOrg: "staging", wantPin: true},
+		{env: "staging", wantOrg: "staging", wantExplicit: true},
 		{env: "InvalidOrg", wantErr: true},
 	}
 	for _, tt := range tests {
-		t.Setenv(EnvOrg, tt.env)
+		t.Setenv(auth.EnvOrg, tt.env)
 		opts, err := deepLinkOptions(deeplink.Link{Conversation: id})
 		if tt.wantErr {
-			if err == nil || !strings.Contains(err.Error(), EnvOrg) {
-				t.Fatalf("env=%q err = %v, want %s error", tt.env, err, EnvOrg)
+			if err == nil || !strings.Contains(err.Error(), auth.EnvOrg) {
+				t.Fatalf("env=%q err = %v, want %s error", tt.env, err, auth.EnvOrg)
 			}
 			continue
 		}
-		if err != nil || opts.Org != tt.wantOrg || opts.OrgExplicit != tt.wantPin || opts.PinDefaultOrg != tt.wantPin {
-			t.Fatalf("env=%q got (%q, %v, %v, %v)", tt.env, opts.Org, opts.OrgExplicit, opts.PinDefaultOrg, err)
+		if err != nil || opts.Org != tt.wantOrg || opts.OrgExplicit != tt.wantExplicit {
+			t.Fatalf("env=%q got (%q, %v, %v)", tt.env, opts.Org, opts.OrgExplicit, err)
 		}
 	}
 }
@@ -110,7 +110,7 @@ func TestDeepLinkResolvesOrgTarget(t *testing.T) {
 	keyring.MockInit()
 	dir := t.TempDir()
 	t.Setenv("BITS_CONFIG_DIR", dir)
-	t.Setenv(EnvOrg, "")
+	t.Setenv(auth.EnvOrg, "")
 
 	const (
 		convID  = "0b1c2d3e-4f50-6172-8394-a5b6c7d8e9f0"

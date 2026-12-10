@@ -33,7 +33,7 @@ func noticeForErrorWithBackend(op string, backend assistant.BackendStatus, err e
 	if err == nil {
 		return chat.Notice{}
 	}
-	if authNotice, ok := noticeForAuthError(err, backend.Org, backend.PinOrg); ok {
+	if authNotice, ok := noticeForAuthError(err, backend.Org); ok {
 		return authNotice
 	}
 	apiErr, ok := errors.AsType[*assistant.APIError](err)
@@ -45,11 +45,11 @@ func noticeForErrorWithBackend(op string, backend assistant.BackendStatus, err e
 
 // noticeForAuthError takes precedence when a server response is joined with a
 // credential-state failure, preserving the original joined error for details.
-func noticeForAuthError(err error, org string, pinDefault bool) (chat.Notice, bool) {
-	loginCmd := auth.LoginCommand(org, pinDefault)
+func noticeForAuthError(err error, org string) (chat.Notice, bool) {
+	loginCmd := auth.LoginCommand(org)
 	switch {
 	case errors.Is(err, auth.ErrSessionCorrupt):
-		return notice(chat.NoticeError, err, "The stored Datadog login is unreadable. Run `%s`, then `%s`.", auth.LogoutCommand(org, true), auth.LoginCommand(org, true)), true
+		return notice(chat.NoticeError, err, "The stored Datadog login is unreadable. Run `%s`, then `%s`.", auth.LogoutCommand(org), auth.LoginCommand(org)), true
 	case errors.Is(err, auth.ErrReauthRequired):
 		return notice(chat.NoticeError, err, "Your Datadog login expired. Run `%s` again.", loginCmd), true
 	case errors.Is(err, auth.ErrSessionNotDurable):
@@ -118,7 +118,7 @@ func noticeForAPIError(apiErr *assistant.APIError, backend assistant.BackendStat
 		if backend.AuthenticationMode == "api-key" {
 			return notice(chat.NoticeError, apiErr, "Not authenticated. Refresh your Datadog API and application keys.")
 		}
-		return notice(chat.NoticeError, apiErr, "Not authenticated. Run `%s` again, or refresh your Datadog developer credentials.", auth.LoginCommand(backend.Org, backend.PinOrg))
+		return notice(chat.NoticeError, apiErr, "Not authenticated. Run `%s` again, or refresh your Datadog developer credentials.", auth.LoginCommand(backend.Org))
 	case errors.Is(apiErr, assistant.ErrForbidden):
 		return forbiddenNotice(apiErr)
 	case errors.Is(apiErr, assistant.ErrNotFound):

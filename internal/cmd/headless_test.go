@@ -94,6 +94,7 @@ func TestRunFakeBackendStreamsVersionedJSONL(t *testing.T) {
 // opens interactive login or a TUI.
 func TestRunMissingOAuthFailsFastWithLoginHint(t *testing.T) {
 	t.Setenv("BITS_FAKE_BACKEND", "")
+	t.Setenv(auth.EnvOrg, "")
 	var out bytes.Buffer
 
 	err := runRunWithStore(context.Background(), runOptions(), stubCredentialStore{err: auth.ErrNoSession}, &out)

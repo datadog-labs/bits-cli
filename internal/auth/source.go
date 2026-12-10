@@ -22,7 +22,6 @@ const (
 type Source struct {
 	gate         chan struct{}
 	org          string
-	pinDefault   bool
 	loginID      string // Pinned even when the current token is invalidated.
 	config       SiteConfig
 	store        CredentialStore
@@ -92,14 +91,6 @@ func (s *Source) Org() string {
 	return s.org
 }
 
-// SetPinDefaultOrg controls whether runtime re-authentication hints for the
-// default slot include "--org default" (needed when BITS_ORG is set in the
-// shell). Callers must configure this right after NewSource, before concurrent
-// AccessToken calls begin.
-func (s *Source) SetPinDefaultOrg(pin bool) {
-	s.pinDefault = pin
-}
-
 // Site is the Assistant base URL associated with this login.
 func (s *Source) Site() string {
 	return s.config.AssistantBase
@@ -129,7 +120,7 @@ func (s *Source) AccessToken(ctx context.Context) (string, error) {
 		} else {
 			if loadErr != nil {
 				if errors.Is(loadErr, ErrNoSession) {
-					return fmt.Errorf("%w: the stored session was removed; run `%s`", ErrReauthRequired, LoginCommand(s.Org(), s.pinDefault))
+					return fmt.Errorf("%w: the stored session was removed; run `%s`", ErrReauthRequired, LoginCommand(s.Org()))
 				}
 				return loadErr
 			}
@@ -206,7 +197,7 @@ func (s *Source) reconcileDirty(ctx context.Context, durable Session, loadErr er
 		}
 		if errors.Is(loadErr, ErrNoSession) {
 			s.queueDirtyGrantCleanup()
-			return fmt.Errorf("%w: the stored session was removed while a rotated token was pending; run `%s`", ErrReauthRequired, LoginCommand(s.Org(), s.pinDefault))
+			return fmt.Errorf("%w: the stored session was removed while a rotated token was pending; run `%s`", ErrReauthRequired, LoginCommand(s.Org()))
 		}
 		return fmt.Errorf("%w: %w", ErrSessionNotDurable, loadErr)
 	}
@@ -253,7 +244,7 @@ func (s *Source) invalidateLocked(ctx context.Context, reason error) error {
 	if deleteErr != nil {
 		return fmt.Errorf("%w: %w; also failed to remove the unusable stored session: %w", ErrReauthRequired, reason, deleteErr)
 	}
-	return fmt.Errorf("%w: %w; run `%s`", ErrReauthRequired, reason, LoginCommand(s.Org(), s.pinDefault))
+	return fmt.Errorf("%w: %w; run `%s`", ErrReauthRequired, reason, LoginCommand(s.Org()))
 }
 
 func (s *Source) acquire(ctx context.Context) error {

@@ -47,7 +47,7 @@ func newDeepLinkCommand(invoked *bool, stdout, stderr io.Writer) *cobra.Command 
 }
 
 func deepLinkOptions(link deeplink.Link) (ChatOptions, error) {
-	org, orgExplicit, pinDefault, err := validateOrgSelection(auth.ModeAuto, "", false)
+	org, orgExplicit, err := validateOrgSelection(auth.ModeAuto, "", false)
 	if err != nil {
 		return ChatOptions{}, err
 	}
@@ -73,13 +73,12 @@ func deepLinkOptions(link deeplink.Link) (ChatOptions, error) {
 			}
 		}
 		org = resolved
-		orgExplicit = !auth.IsDefaultOrg(resolved) || pinDefault
+		orgExplicit = !auth.IsDefaultOrg(resolved)
 	}
 	return withEnvironment(ChatOptions{
 		AuthMode:        auth.ModeAuto,
 		Org:             org,
 		OrgExplicit:     orgExplicit,
-		PinDefaultOrg:   pinDefault,
 		PermissionsMode: agent.ModeManual,
 		ConversationID:  link.Conversation,
 	}), nil

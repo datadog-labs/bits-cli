@@ -13,9 +13,6 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// EnvOrg selects the saved OAuth login session when --org is not passed.
-const EnvOrg = "BITS_ORG"
-
 const orgFlagUsage = "named login session (also BITS_ORG)"
 
 func resolveOrgFlag(flagValue string, flagChanged bool) (org string, explicit bool, source string, err error) {
@@ -26,40 +23,28 @@ func resolveOrgFlag(flagValue string, flagChanged bool) (org string, explicit bo
 		}
 		return validated, true, "flag", nil
 	}
-	if raw, ok := os.LookupEnv(EnvOrg); ok && raw != "" {
+	if raw, ok := os.LookupEnv(auth.EnvOrg); ok && raw != "" {
 		validated, err := auth.ValidateOrg(raw)
 		if err != nil {
-			return "", false, "", fmt.Errorf("%s: %w", EnvOrg, err)
+			return "", false, "", fmt.Errorf("%s: %w", auth.EnvOrg, err)
 		}
-		return validated, true, EnvOrg, nil
+		return validated, true, auth.EnvOrg, nil
 	}
 	return auth.DefaultOrg, false, "", nil
 }
 
-func validateOrgSelection(mode auth.Mode, flagValue string, flagChanged bool) (org string, explicit, pinDefault bool, err error) {
+func validateOrgSelection(mode auth.Mode, flagValue string, flagChanged bool) (org string, explicit bool, err error) {
 	if mode == auth.ModeAPIKey {
 		if flagChanged {
-			return "", false, false, fmt.Errorf("--org cannot be used with --auth %s", auth.ModeAPIKey)
+			return "", false, fmt.Errorf("--org cannot be used with --auth %s", auth.ModeAPIKey)
 		}
-		return "", false, false, nil
+		return "", false, nil
 	}
 	org, explicit, _, err = resolveOrgFlag(flagValue, flagChanged)
 	if err != nil {
-		return "", false, false, err
+		return "", false, err
 	}
-	return org, explicit, shouldPinDefaultOrg(flagChanged), nil
-}
-
-// shouldPinDefaultOrg reports whether generated commands for the default OAuth
-// slot must include "--org default" to avoid being redirected by BITS_ORG.
-//
-// NOTE: Human-facing hints (re-auth and resume commands) intentionally omit
-// "--org default" when BITS_ORG is unset so single-login users are not shown
-// redundant flags. Pasting such a command into a separate shell that exports
-// BITS_ORG is an accepted ambient-environment limit. Destructive corrupt-slot
-// recovery and machine-invoked ACP login commands always pin "--org".
-func shouldPinDefaultOrg(flagChanged bool) bool {
-	return flagChanged || os.Getenv(EnvOrg) != ""
+	return org, explicit, nil
 }
 
 func newAuthCommand(invoked *bool, stdout io.Writer) *cobra.Command {
@@ -88,29 +73,29 @@ func newAuthStatusCommand(invoked *bool, stdout io.Writer) *cobra.Command {
 				return err
 			}
 			*invoked = true
-			return runAuthStatus(org, source, shouldPinDefaultOrg(flagChanged), store, stdout)
+			return runAuthStatus(org, source, store, stdout)
 		},
 	}
 	command.Flags().StringVar(&orgFlag, "org", "", orgFlagUsage)
 	return command
 }
 
-func runAuthStatus(org, source string, pinDefault bool, store auth.Store, stdout io.Writer) error {
+func runAuthStatus(org, source string, store auth.Store, stdout io.Writer) error {
 	session, location, err := store.LoadWithLocation()
 	if err != nil {
 		if errors.Is(err, auth.ErrNoSession) {
-			return missingOrgError(org, pinDefault)
+			return missingOrgError(org)
 		}
 		if errors.Is(err, auth.ErrSessionCorrupt) {
 			return fmt.Errorf("stored Bits login (%s) is unreadable; run `%s`, then `%s`: %w",
-				org, auth.LogoutCommand(org, true), auth.LoginCommand(org, true), err)
+				org, auth.LogoutCommand(org), auth.LoginCommand(org), err)
 		}
 		return err
 	}
 
 	orgLabel := org
-	if source == EnvOrg {
-		orgLabel += " (from " + EnvOrg + ")"
+	if source == auth.EnvOrg {
+		orgLabel += " (from " + auth.EnvOrg + ")"
 	}
 	siteStatus := ""
 	if _, cfgErr := auth.ConfigForSite(session.Site, session.ClientID); cfgErr != nil {
@@ -148,8 +133,8 @@ func formatDatadogOrg(name, uuid string) string {
 	}
 }
 
-func missingOrgError(org string, pinDefault bool) error {
-	loginCmd := auth.LoginCommand(org, pinDefault)
+func missingOrgError(org string) error {
+	loginCmd := auth.LoginCommand(org)
 	if auth.IsDefaultOrg(org) {
 		return fmt.Errorf("no saved Bits CLI login; run `%s`", loginCmd)
 	}

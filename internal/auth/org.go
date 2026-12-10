@@ -23,6 +23,9 @@ var (
 )
 
 const (
+	// EnvOrg selects the saved OAuth login session when --org is not passed.
+	EnvOrg = "BITS_ORG"
+
 	// DefaultOrg names the default OAuth login slot. It maps to the legacy
 	// single-login credential entry so existing users upgrade without signing
 	// in again.
@@ -65,12 +68,18 @@ func ValidateOrg(raw string) (string, error) {
 	return raw, nil
 }
 
-// LoginCommand formats the user-facing login command for org. When pinDefault
-// is true, the default slot emits "--org default" so the command still targets
-// the default slot when BITS_ORG is set in the shell.
-func LoginCommand(org string, pinDefault bool) string {
+// LoginCommand formats the user-facing login command for org.
+//
+// NOTE: Suggested commands for the default slot omit `--org default` when
+// BITS_ORG is unset so single-login users keep seeing short commands
+// (`bits login`, `bits --resume <id>`). When BITS_ORG is set in the current
+// shell, `--org default` is included so pasting the hint still targets the
+// default slot. Machine-invoked ACP commands always pass `--org <alias>`.
+// Pasting a default-slot hint from a shell without BITS_ORG into another shell
+// that exports BITS_ORG is an accepted limit, matching standard env-var CLIs.
+func LoginCommand(org string) string {
 	if IsDefaultOrg(org) {
-		if pinDefault {
+		if os.Getenv(EnvOrg) != "" {
 			return "bits login --org " + DefaultOrg
 		}
 		return "bits login"
@@ -79,9 +88,9 @@ func LoginCommand(org string, pinDefault bool) string {
 }
 
 // LogoutCommand formats the user-facing logout command for org.
-func LogoutCommand(org string, pinDefault bool) string {
+func LogoutCommand(org string) string {
 	if IsDefaultOrg(org) {
-		if pinDefault {
+		if os.Getenv(EnvOrg) != "" {
 			return "bits logout --org " + DefaultOrg
 		}
 		return "bits logout"

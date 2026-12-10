@@ -24,7 +24,6 @@ func TestValidateOrgSelection(t *testing.T) {
 		flagChanged  bool
 		wantOrg      string
 		wantExplicit bool
-		wantPin      bool
 		wantErr      string
 	}{
 		{
@@ -38,7 +37,6 @@ func TestValidateOrgSelection(t *testing.T) {
 			envOrg:       "staging",
 			wantOrg:      "staging",
 			wantExplicit: true,
-			wantPin:      true,
 		},
 		{
 			name:         "flag overrides env",
@@ -48,17 +46,15 @@ func TestValidateOrgSelection(t *testing.T) {
 			flagChanged:  true,
 			wantOrg:      "prod-admin",
 			wantExplicit: true,
-			wantPin:      true,
 		},
 		{
-			name:         "explicit default overrides env and pins default",
+			name:         "explicit default overrides env",
 			mode:         auth.ModeAuto,
 			envOrg:       "staging",
 			flagValue:    "default",
 			flagChanged:  true,
 			wantOrg:      auth.DefaultOrg,
 			wantExplicit: true,
-			wantPin:      true,
 		},
 		{
 			name:        "empty explicit flag fails",
@@ -71,7 +67,7 @@ func TestValidateOrgSelection(t *testing.T) {
 			name:    "whitespace env fails",
 			mode:    auth.ModeAuto,
 			envOrg:  "   ",
-			wantErr: EnvOrg,
+			wantErr: auth.EnvOrg,
 		},
 		{
 			name:        "uppercase flag fails",
@@ -96,8 +92,8 @@ func TestValidateOrgSelection(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			t.Setenv(EnvOrg, tt.envOrg)
-			gotOrg, gotExplicit, gotPin, err := validateOrgSelection(tt.mode, tt.flagValue, tt.flagChanged)
+			t.Setenv(auth.EnvOrg, tt.envOrg)
+			gotOrg, gotExplicit, err := validateOrgSelection(tt.mode, tt.flagValue, tt.flagChanged)
 			if tt.wantErr != "" {
 				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
 					t.Fatalf("err = %v, want substring %q", err, tt.wantErr)
@@ -107,8 +103,8 @@ func TestValidateOrgSelection(t *testing.T) {
 			if err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
-			if gotOrg != tt.wantOrg || gotExplicit != tt.wantExplicit || gotPin != tt.wantPin {
-				t.Fatalf("got (%q, %v, %v), want (%q, %v, %v)", gotOrg, gotExplicit, gotPin, tt.wantOrg, tt.wantExplicit, tt.wantPin)
+			if gotOrg != tt.wantOrg || gotExplicit != tt.wantExplicit {
+				t.Fatalf("got (%q, %v), want (%q, %v)", gotOrg, gotExplicit, tt.wantOrg, tt.wantExplicit)
 			}
 		})
 	}
@@ -139,7 +135,7 @@ func TestAuthStatusAndRunMissingNamedOrg(t *testing.T) {
 	keyring.MockInit()
 	dir := t.TempDir()
 	t.Setenv("BITS_CONFIG_DIR", dir)
-	t.Setenv(EnvOrg, "")
+	t.Setenv(auth.EnvOrg, "")
 	clearStagingEnv(t)
 
 	seedSavedLogin(t, auth.DefaultOrg, "https://api.datadoghq.com", "https://app.datadoghq.com", time.Now().Add(time.Hour))
@@ -147,7 +143,7 @@ func TestAuthStatusAndRunMissingNamedOrg(t *testing.T) {
 	seedSavedLogin(t, "prod-admin", "https://api.datadoghq.com", "https://app.datadoghq.com", time.Now().Add(-time.Minute))
 
 	// auth status via BITS_ORG notes its source and sanitizes terminal controls.
-	t.Setenv(EnvOrg, "staging")
+	t.Setenv(auth.EnvOrg, "staging")
 	var out, errOut bytes.Buffer
 	if err := Execute(context.Background(), []string{"auth", "status"}, &out, &errOut); err != nil {
 		t.Fatalf("auth status via env: %v", err)
@@ -191,14 +187,18 @@ func TestAuthStatusAndRunMissingNamedOrg(t *testing.T) {
 		t.Fatalf("missing default under BITS_ORG err = %v, want bits login --org default", err)
 	}
 
-	// Corrupt default slot pins --org default in recovery commands even with BITS_ORG unset.
-	t.Setenv(EnvOrg, "")
+	// Corrupt default slot pins --org default when BITS_ORG is set and keeps commands short when unset.
 	if err := os.WriteFile(filepath.Join(dir, "oauth-session.json"), []byte("{not-json"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	err = Execute(context.Background(), []string{"auth", "status"}, &out, &errOut)
+	err = Execute(context.Background(), []string{"auth", "status", "--org", "default"}, &out, &errOut)
 	if !errors.Is(err, auth.ErrSessionCorrupt) || !strings.Contains(err.Error(), "bits logout --org default") || !strings.Contains(err.Error(), "bits login --org default") {
-		t.Fatalf("corrupt auth status err = %v, want pinned default recovery commands", err)
+		t.Fatalf("corrupt auth status under BITS_ORG err = %v, want pinned default recovery commands", err)
+	}
+	t.Setenv(auth.EnvOrg, "")
+	err = Execute(context.Background(), []string{"auth", "status"}, &out, &errOut)
+	if !errors.Is(err, auth.ErrSessionCorrupt) || !strings.Contains(err.Error(), "`bits logout`") || !strings.Contains(err.Error(), "`bits login`") {
+		t.Fatalf("corrupt auth status without BITS_ORG err = %v, want short recovery commands", err)
 	}
 
 	// --site in OAuth mode preserves --org in the suggested login command.
@@ -238,34 +238,6 @@ func TestFakeBackendDoesNotImplyDefaultLogin(t *testing.T) {
 		BackendStatus() assistant.BackendStatus
 	}).BackendStatus().Org; got != "staging" {
 		t.Fatalf("fake backend named Org = %q, want staging", got)
-	}
-}
-
-func TestAuthenticatedClientPinsDefaultOrgInRuntimeSourceHints(t *testing.T) {
-	keyring.MockInit()
-	t.Setenv("BITS_CONFIG_DIR", t.TempDir())
-	clearStagingEnv(t)
-
-	seedSavedLogin(t, auth.DefaultOrg, "https://api.datadoghq.com", "https://app.datadoghq.com", time.Now().Add(time.Hour))
-	defStore, err := auth.StoreFor(auth.DefaultOrg)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	client, err := NewAuthenticatedClient(context.Background(), ClientOptions{
-		Mode:          auth.ModeAuto,
-		Store:         defStore,
-		Org:           auth.DefaultOrg,
-		PinDefaultOrg: true,
-	})
-	if err != nil {
-		t.Fatalf("NewAuthenticatedClient: %v", err)
-	}
-	if err := defStore.Delete(); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := client.TokenSource.AccessToken(context.Background()); !errors.Is(err, auth.ErrReauthRequired) || !strings.Contains(err.Error(), "bits login --org default") {
-		t.Fatalf("runtime AccessToken after delete = %v, want ErrReauthRequired mentioning bits login --org default", err)
 	}
 }
 
