@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -219,6 +220,7 @@ func TestMultiOrgRefreshReplaceAndLogoutIsolation(t *testing.T) {
 	}
 
 	var refreshCalls atomic.Int32
+	var revokedMu sync.Mutex
 	var revoked []string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -239,7 +241,9 @@ func TestMultiOrgRefreshReplaceAndLogoutIsolation(t *testing.T) {
 			if err := r.ParseForm(); err != nil {
 				t.Errorf("ParseForm: %v", err)
 			}
+			revokedMu.Lock()
 			revoked = append(revoked, r.Form.Get("token"))
+			revokedMu.Unlock()
 			w.WriteHeader(http.StatusOK)
 		default:
 			w.WriteHeader(http.StatusNotFound)
@@ -312,8 +316,11 @@ func TestMultiOrgRefreshReplaceAndLogoutIsolation(t *testing.T) {
 	if defTok, err := defSrc.AccessToken(ctx); err != nil || defTok != "acc-def" {
 		t.Fatalf("default affected by staging replacement: %q, %v", defTok, err)
 	}
-	if len(revoked) != 1 || revoked[0] != "ref-stg-2" {
-		t.Fatalf("revoked after staging replacement = %v, want [ref-stg-2]", revoked)
+	revokedMu.Lock()
+	gotRevoked := append([]string(nil), revoked...)
+	revokedMu.Unlock()
+	if len(gotRevoked) != 1 || gotRevoked[0] != "ref-stg-2" {
+		t.Fatalf("revoked after staging replacement = %v, want [ref-stg-2]", gotRevoked)
 	}
 
 	// Logout staging leaves default intact and mentions --org staging on stale source.

@@ -203,7 +203,9 @@ exit codes, and authentication details.
 
 `bits acp` exposes Bits as an [Agent Client Protocol](https://agentclientprotocol.com)
 agent so ACP-compatible editors can run Bits directly in your workspace. Sign in
-with `bits login` first, or sign in from your editor when prompted.
+with `bits login` first, or sign in from your editor when prompted; pass
+`--org <name>` (and `--site` for non-US1 regions) in your editor's `bits acp`
+arguments to target a named login.
 
 ## Contributing
 

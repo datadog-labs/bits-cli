@@ -31,6 +31,7 @@ func TestMain(m *testing.M) {
 		"BITS_FAKE_BACKEND":              "1",
 		"BITS_NO_DEEP_LINK_REGISTRATION": "1",
 		"BITS_NO_UPDATE_CHECK":           "1",
+		"BITS_ORG":                       "",
 		"BROWSER":                        "/bin/false",
 		"DD_API_KEY":                     "",
 		"DD_APP_KEY":                     "",
