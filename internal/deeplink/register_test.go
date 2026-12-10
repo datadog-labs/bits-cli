@@ -75,7 +75,7 @@ func TestEnsure(t *testing.T) {
 		{name: "executable changed", prev: &old, mime: true, wantCalls: 1, want: done},
 		{name: "handler changed", prev: with(done, func(s *stamp) { s.HandlerVersion++ }), mime: true, wantCalls: 1, want: done},
 		{name: "target changed", prev: with(done, func(s *stamp) { s.Target = "/old/apps/bits.desktop" }), mime: true, wantCalls: 1, want: done},
-		{name: "matching stamp clears a reported failure", prev: with(done, func(s *stamp) { s.Failure = "earlier" }), wantCalls: 0, want: done},
+		{name: "matching stamp with reported failure", prev: with(done, func(s *stamp) { s.Failure = "earlier" }), wantCalls: 0, want: *with(done, func(s *stamp) { s.Failure = "earlier" })},
 		{name: "corrupt stamp", corrupt: true, mime: true, wantCalls: 1, want: done},
 		{name: "matching stamp without default retries", prev: with(done, func(s *stamp) { s.MimeDefault = false }), mime: true, wantCalls: 1, want: done},
 		{name: "install without default", wantCalls: 1, want: *with(done, func(s *stamp) { s.MimeDefault = false })},
@@ -351,49 +351,76 @@ func TestLocate(t *testing.T) {
 }
 
 // A binary that does not resolve is reported once per path and reason, like
-// a failed install, and a later registration clears it.
+// a failed install, until it resolves again. Failures of other binaries stay
+// reported once.
 func TestRegisterReportsLocateFailureOnce(t *testing.T) {
 	root := t.TempDir()
 	dir := filepath.Join(root, "cfg")
 	tmp := filepath.Join(root, "tmp")
 	first := filepath.Join(root, "a", "bits")
 	second := filepath.Join(root, "b", "bits")
+	unregistrable := filepath.Join(root, "c", "bits")
+	// launched resolves to second, as through a junction or a link.
+	launched := filepath.Join(root, "current", "bits")
 	denied := fmt.Errorf("open: %w", os.ErrPermission)
+	errUnregistrable := errors.New("bits path cannot be registered")
 	var calls int
 	h := fakeHandler(&calls, true, nil)
+	h.prepare = func(executable, _ string) (string, []byte, string, error) {
+		if executable == unregistrable {
+			return "", nil, "", errUnregistrable
+		}
+		return testTarget, nil, "", nil
+	}
 	h.present = func(string, []byte) error { return nil }
 	steps := []struct {
 		name       string
 		executable string
-		err        error
-		reported   bool
+		resolveErr error
+		// wantErr is the failure register reports, if any.
+		wantErr error
 	}{
 		{name: "registers", executable: second},
-		{name: "first failure", executable: first, err: denied, reported: true},
-		{name: "same failure", executable: first, err: denied},
-		{name: "another reason", executable: first, err: os.ErrNotExist, reported: true},
-		{name: "another binary", executable: second, err: os.ErrNotExist, reported: true},
-		{name: "same failure again", executable: second, err: os.ErrNotExist},
+		{name: "first failure", executable: first, resolveErr: denied, wantErr: denied},
+		{name: "same failure", executable: first, resolveErr: denied},
+		{name: "another reason", executable: first, resolveErr: os.ErrNotExist, wantErr: os.ErrNotExist},
+		{name: "another binary", executable: second, resolveErr: os.ErrNotExist, wantErr: os.ErrNotExist},
+		{name: "same failure again", executable: second, resolveErr: os.ErrNotExist},
 		// The handler is still in place, so this clears the failure without
 		// installing again.
 		{name: "resolves", executable: second},
-		{name: "fails after a registration", executable: second, err: os.ErrNotExist, reported: true},
+		{name: "fails after it resolved", executable: second, resolveErr: os.ErrNotExist, wantErr: os.ErrNotExist},
+		{name: "another binary cannot be registered", executable: unregistrable, wantErr: errUnregistrable},
+		{name: "same failure of that binary", executable: unregistrable},
+		{name: "registered binary resolves", executable: second},
+		{name: "that binary still cannot be registered", executable: unregistrable},
+		{name: "another binary does not resolve", executable: first, resolveErr: denied, wantErr: denied},
+		{name: "registered binary resolves again", executable: second},
+		{name: "that binary still does not resolve", executable: first, resolveErr: denied},
+		{name: "linked binary does not resolve", executable: launched, resolveErr: denied, wantErr: denied},
+		{name: "linked binary resolves", executable: launched},
+		{name: "linked binary fails after it resolved", executable: launched, resolveErr: denied, wantErr: denied},
 	}
 	for _, step := range steps {
 		resolve := func(path string) (string, error) {
-			if path == tmp {
+			switch {
+			case path == tmp:
 				return tmp, nil
+			case step.resolveErr != nil:
+				return "", step.resolveErr
+			case path == launched:
+				return second, nil
 			}
-			return path, step.err
+			return path, nil
 		}
 		before := loadStamp(filepath.Join(dir, stampFile))
 		err := register(context.Background(), dir, step.executable, tmp, resolve, h)
-		if step.reported != (err != nil) || (err != nil && !errors.Is(err, step.err)) {
-			t.Fatalf("%s: register error = %v, want reported %v", step.name, err, step.reported)
+		if !errors.Is(err, step.wantErr) || (err == nil) != (step.wantErr == nil) {
+			t.Fatalf("%s: register error = %v, want %v", step.name, err, step.wantErr)
 		}
 		// A failure to resolve changes only which failure was reported.
 		after := loadStamp(filepath.Join(dir, stampFile))
-		if step.err != nil {
+		if step.resolveErr != nil {
 			before.Failure, after.Failure = "", ""
 			if before != after {
 				t.Fatalf("%s: stamp = %+v, want %+v apart from the failure", step.name, after, before)
@@ -402,5 +429,43 @@ func TestRegisterReportsLocateFailureOnce(t *testing.T) {
 	}
 	if calls != 1 {
 		t.Fatalf("install calls = %d, want 1", calls)
+	}
+}
+
+// Forgetting a failure to resolve is best-effort: a registration that works
+// does not fail because the stamp cannot be saved.
+func TestRegisterIgnoresStampItCannotClear(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("a read-only directory still accepts new files here")
+	}
+	root := t.TempDir()
+	dir := filepath.Join(root, "cfg")
+	tmp := filepath.Join(root, "tmp")
+	exe := filepath.Join(root, "bin", "bits")
+	var calls int
+	h := fakeHandler(&calls, true, nil)
+	h.present = func(string, []byte) error { return nil }
+	resolves := func(path string) (string, error) { return path, nil }
+	if err := register(context.Background(), dir, exe, tmp, resolves, h); err != nil {
+		t.Fatal(err)
+	}
+	fails := func(string) (string, error) { return "", os.ErrPermission }
+	if err := register(context.Background(), dir, exe, tmp, fails, h); err == nil {
+		t.Fatal("register reported no failure to resolve")
+	}
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.Chmod(dir, 0o700); err != nil {
+			t.Error(err)
+		}
+	})
+	if err := register(context.Background(), dir, exe, tmp, resolves, h); err != nil {
+		t.Fatalf("register error = %v, want nil", err)
+	}
+	// The directory really was read-only: the failure stays recorded.
+	if s := loadStamp(filepath.Join(dir, stampFile)); s.Failure == "" {
+		t.Fatalf("stamp = %+v, want the failure still recorded", s)
 	}
 }

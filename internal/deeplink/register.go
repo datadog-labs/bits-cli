@@ -20,6 +20,8 @@ const (
 	stampFile = "deeplink.json"
 	// maxReason bounds the error text kept to recognize a repeated failure.
 	maxReason = 200
+	// locateFailed starts the error of a binary that does not resolve.
+	locateFailed = "locate bits"
 )
 
 // stamp records the last registration, so a chat redoes it only when the
@@ -67,7 +69,7 @@ type handler struct {
 func Register(ctx context.Context) error {
 	exe, err := os.Executable()
 	if err != nil {
-		return fmt.Errorf("locate bits: %w", err)
+		return fmt.Errorf("%s: %w", locateFailed, err)
 	}
 	dir, err := config.Dir()
 	if err != nil {
@@ -87,7 +89,31 @@ func register(ctx context.Context, dir, executable, tempDir string, resolve func
 	if isTransient {
 		return nil
 	}
+	if err := withLock(dir, func(path string) error {
+		clearLocateFailure(path, executable)
+		return nil
+	}); err != nil {
+		return err
+	}
 	return ensure(ctx, dir, resolved, linkTerminal(), h)
+}
+
+// clearLocateFailure forgets that executable did not resolve, now that it
+// does, so the failure is reported again if it comes back. Failures of other
+// binaries, and install failures, stay recorded so they are still reported
+// once.
+func clearLocateFailure(path, executable string) {
+	s := loadStamp(path)
+	if !strings.HasPrefix(s.Failure, failurePrefix(executable)+locateFailed+": ") {
+		return
+	}
+	s.Failure = ""
+	if err := saveStamp(path, s); err != nil {
+		// NOTE: a stamp that cannot be saved keeps the failure, which is then
+		// not reported again if it comes back. That beats failing a
+		// registration that works.
+		return
+	}
 }
 
 // locate returns the path to register for executable, as resolve finds it,
@@ -99,7 +125,7 @@ func register(ctx context.Context, dir, executable, tempDir string, resolve func
 func locate(executable, tempDir string, resolve func(string) (string, error)) (path string, isTransient bool, err error) {
 	resolved, err := resolve(executable)
 	if err != nil {
-		return "", false, fmt.Errorf("locate bits: %w", err)
+		return "", false, fmt.Errorf("%s: %w", locateFailed, err)
 	}
 	// A temporary directory that does not resolve is compared as given
 	// rather than failing registration.
@@ -195,11 +221,6 @@ func replaceHandler(ctx context.Context, path string, prev stamp, executable, te
 	// replaced it and failed midway.
 	if current == want {
 		err := h.present(target, entry)
-		// A failure reported since, such as one to resolve bits, is
-		// cleared, so it is reported again if it comes back.
-		if err == nil && prev.Failure != "" {
-			return saveStamp(path, want)
-		}
 		if err == nil {
 			return nil
 		}
@@ -229,7 +250,12 @@ func failureKey(executable string, err error) string {
 	}
 	// JSON would replace invalid UTF-8, and the key would never match again.
 	reason = strings.ToValidUTF8(reason, "")
-	return fmt.Sprintf("%s v%d: %s", executable, handlerVersion, reason)
+	return failurePrefix(executable) + reason
+}
+
+// failurePrefix starts the key of every failure of executable.
+func failurePrefix(executable string) string {
+	return fmt.Sprintf("%s v%d: ", executable, handlerVersion)
 }
 
 // loadStamp treats a missing or corrupt stamp as no registration.
