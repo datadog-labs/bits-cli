@@ -69,31 +69,36 @@ func Register(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("locate bits: %w", err)
 	}
-	exe, isTransient, err := locate(exe, os.TempDir(), update.ResolveExecutable)
-	if err != nil {
-		return err
-	}
-	if isTransient {
-		return nil
-	}
 	dir, err := config.Dir()
 	if err != nil {
 		return err
 	}
-	return ensure(ctx, dir, exe, linkTerminal(), handler{prepare: prepareHandler, install: installHandler, present: handlerPresent})
+	return register(ctx, dir, exe, os.TempDir(), update.ResolveExecutable, handler{prepare: prepareHandler, install: installHandler, present: handlerPresent})
+}
+
+// register installs the handler for executable, as resolve finds it, unless
+// it is transient. A failure to resolve it is reported once, like a failed
+// install, under the unresolved path.
+func register(ctx context.Context, dir, executable, tempDir string, resolve func(string) (string, error), h handler) error {
+	resolved, isTransient, err := locate(executable, tempDir, resolve)
+	if err != nil {
+		return withLock(dir, func(path string) error { return reportOnce(path, executable, err) })
+	}
+	if isTransient {
+		return nil
+	}
+	return ensure(ctx, dir, resolved, linkTerminal(), h)
 }
 
 // locate returns the path to register for executable, as resolve finds it,
 // and whether it is a transient build.
+//
+// NOTE: if Windows refuses to resolve bits.exe (for example, no rights to
+// query a parent folder on a share), registration is skipped and the error is
+// reported once.
 func locate(executable, tempDir string, resolve func(string) (string, error)) (path string, isTransient bool, err error) {
 	resolved, err := resolve(executable)
-	switch {
-	case err == nil:
-		executable = resolved
-	// A share may let bits run but deny opening it to find its final path;
-	// the absolute path it started from still runs it.
-	case errors.Is(err, fs.ErrPermission) && filepath.IsAbs(executable):
-	default:
+	if err != nil {
 		return "", false, fmt.Errorf("locate bits: %w", err)
 	}
 	// A temporary directory that does not resolve is compared as given
@@ -101,7 +106,7 @@ func locate(executable, tempDir string, resolve func(string) (string, error)) (p
 	if resolved, err := resolve(tempDir); err == nil {
 		tempDir = resolved
 	}
-	return executable, transient(executable, tempDir), nil
+	return resolved, transient(resolved, tempDir), nil
 }
 
 // transient reports whether executable is a build that is deleted when it
@@ -123,12 +128,25 @@ func transient(executable, tempDir string) bool {
 // ensure installs the handler for executable and terminal unless the stamp in
 // dir shows it is in place. An empty terminal keeps the previous one. When it
 // did not become the default, the next chat tries again.
-func ensure(ctx context.Context, dir, executable, terminal string, h handler) (err error) {
+func ensure(ctx context.Context, dir, executable, terminal string, h handler) error {
+	return withLock(dir, func(path string) error {
+		installErr := replaceHandler(ctx, path, loadStamp(path), executable, terminal, h)
+		// A chat that ended and cut the install short did not fail: the
+		// stamp is unverified, so the next chat retries.
+		if installErr == nil || ctx.Err() != nil {
+			return nil
+		}
+		return reportOnce(path, executable, installErr)
+	})
+}
+
+// withLock runs f with the stamp's path in dir unless another chat holds the
+// registration lock. That chat does the work; this one never waits for it and
+// checks again next time.
+func withLock(dir string, f func(path string) error) (err error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	// Another chat registering the same handler does the work; this one never
-	// waits for it and checks again next time.
 	lock := flock.New(filepath.Join(dir, stampFile+".lock"))
 	locked, err := lock.TryLock()
 	if err != nil {
@@ -142,24 +160,20 @@ func ensure(ctx context.Context, dir, executable, terminal string, h handler) (e
 			err = errors.Join(err, fmt.Errorf("unlock link registration: %w", unlockErr))
 		}
 	}()
+	return f(filepath.Join(dir, stampFile))
+}
 
-	path := filepath.Join(dir, stampFile)
-	prev := loadStamp(path)
-	installErr := replaceHandler(ctx, path, prev, executable, terminal, h)
-	// A chat that ended and cut the install short did not fail: the stamp
-	// is unverified, so the next chat retries.
-	if installErr == nil || ctx.Err() != nil {
+// reportOnce returns err unless the stamp at path shows it was already
+// reported for executable, and records it there. Only the failure changes:
+// the rest of the stamp is whatever was saved before err.
+func reportOnce(path, executable string, err error) error {
+	failure := failureKey(executable, err)
+	s := loadStamp(path)
+	if failure == s.Failure {
 		return nil
 	}
-	failure := failureKey(executable, installErr)
-	if failure == prev.Failure {
-		return nil
-	}
-	// The saved stamp says what changed before the failure: nothing, or the
-	// handler, if replaceHandler got far enough to mark it unverified.
-	failed := loadStamp(path)
-	failed.Failure = failure
-	return errors.Join(installErr, saveStamp(path, failed))
+	s.Failure = failure
+	return errors.Join(err, saveStamp(path, s))
 }
 
 // replaceHandler installs the handler for executable unless prev shows it in
@@ -181,6 +195,11 @@ func replaceHandler(ctx context.Context, path string, prev stamp, executable, te
 	// replaced it and failed midway.
 	if current == want {
 		err := h.present(target, entry)
+		// A failure reported since, such as one to resolve bits, is
+		// cleared, so it is reported again if it comes back.
+		if err == nil && prev.Failure != "" {
+			return saveStamp(path, want)
+		}
 		if err == nil {
 			return nil
 		}

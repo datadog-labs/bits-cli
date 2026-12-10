@@ -75,7 +75,7 @@ func TestEnsure(t *testing.T) {
 		{name: "executable changed", prev: &old, mime: true, wantCalls: 1, want: done},
 		{name: "handler changed", prev: with(done, func(s *stamp) { s.HandlerVersion++ }), mime: true, wantCalls: 1, want: done},
 		{name: "target changed", prev: with(done, func(s *stamp) { s.Target = "/old/apps/bits.desktop" }), mime: true, wantCalls: 1, want: done},
-		{name: "matching stamp with reported failure", prev: with(done, func(s *stamp) { s.Failure = "earlier" }), wantCalls: 0, want: *with(done, func(s *stamp) { s.Failure = "earlier" })},
+		{name: "matching stamp clears a reported failure", prev: with(done, func(s *stamp) { s.Failure = "earlier" }), wantCalls: 0, want: done},
 		{name: "corrupt stamp", corrupt: true, mime: true, wantCalls: 1, want: done},
 		{name: "matching stamp without default retries", prev: with(done, func(s *stamp) { s.MimeDefault = false }), mime: true, wantCalls: 1, want: done},
 		{name: "install without default", wantCalls: 1, want: *with(done, func(s *stamp) { s.MimeDefault = false })},
@@ -319,21 +319,17 @@ func TestLocate(t *testing.T) {
 	// The temporary directory is reached through a link to tmp.
 	tmpLink := filepath.Join(root, "tmp-link")
 	installed := filepath.Join(root, "bin", "bits")
-	resolved := filepath.Join(root, "versions", "1.2.3", "bits")
-	denied := fmt.Errorf("open: %w", os.ErrPermission)
 	cases := []struct {
 		name          string
 		executable    string
+		resolved      string
 		err           error
-		wantPath      string
 		wantTransient bool
-		wantErr       bool
 	}{
-		{name: "resolves", executable: installed, wantPath: resolved},
-		{name: "access denied keeps the absolute path", executable: installed, err: denied, wantPath: installed},
-		{name: "access denied to a relative path", executable: filepath.Join("bin", "bits"), err: denied, wantErr: true},
-		{name: "access denied in the temporary directory", executable: filepath.Join(tmp, "bits"), err: denied, wantPath: filepath.Join(tmp, "bits"), wantTransient: true},
-		{name: "other error", executable: installed, err: os.ErrNotExist, wantErr: true},
+		{name: "resolves", executable: installed, resolved: filepath.Join(root, "versions", "1.2.3", "bits")},
+		{name: "resolves into the temporary directory", executable: filepath.Join(tmpLink, "bits"), resolved: filepath.Join(tmp, "bits"), wantTransient: true},
+		{name: "access denied", executable: installed, err: fmt.Errorf("open: %w", os.ErrPermission)},
+		{name: "other error", executable: installed, err: os.ErrNotExist},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -344,12 +340,67 @@ func TestLocate(t *testing.T) {
 				case tc.err != nil:
 					return "", tc.err
 				}
-				return resolved, nil
+				return tc.resolved, nil
 			}
 			path, isTransient, err := locate(tc.executable, tmpLink, resolve)
-			if path != tc.wantPath || isTransient != tc.wantTransient || (err != nil) != tc.wantErr {
-				t.Fatalf("locate(%q) = %q, %v, %v; want %q, %v, error %v", tc.executable, path, isTransient, err, tc.wantPath, tc.wantTransient, tc.wantErr)
+			if path != tc.resolved || isTransient != tc.wantTransient || !errors.Is(err, tc.err) {
+				t.Fatalf("locate(%q) = %q, %v, %v; want %q, %v, error %v", tc.executable, path, isTransient, err, tc.resolved, tc.wantTransient, tc.err)
 			}
 		})
+	}
+}
+
+// A binary that does not resolve is reported once per path and reason, like
+// a failed install, and a later registration clears it.
+func TestRegisterReportsLocateFailureOnce(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "cfg")
+	tmp := filepath.Join(root, "tmp")
+	first := filepath.Join(root, "a", "bits")
+	second := filepath.Join(root, "b", "bits")
+	denied := fmt.Errorf("open: %w", os.ErrPermission)
+	var calls int
+	h := fakeHandler(&calls, true, nil)
+	h.present = func(string, []byte) error { return nil }
+	steps := []struct {
+		name       string
+		executable string
+		err        error
+		reported   bool
+	}{
+		{name: "registers", executable: second},
+		{name: "first failure", executable: first, err: denied, reported: true},
+		{name: "same failure", executable: first, err: denied},
+		{name: "another reason", executable: first, err: os.ErrNotExist, reported: true},
+		{name: "another binary", executable: second, err: os.ErrNotExist, reported: true},
+		{name: "same failure again", executable: second, err: os.ErrNotExist},
+		// The handler is still in place, so this clears the failure without
+		// installing again.
+		{name: "resolves", executable: second},
+		{name: "fails after a registration", executable: second, err: os.ErrNotExist, reported: true},
+	}
+	for _, step := range steps {
+		resolve := func(path string) (string, error) {
+			if path == tmp {
+				return tmp, nil
+			}
+			return path, step.err
+		}
+		before := loadStamp(filepath.Join(dir, stampFile))
+		err := register(context.Background(), dir, step.executable, tmp, resolve, h)
+		if step.reported != (err != nil) || (err != nil && !errors.Is(err, step.err)) {
+			t.Fatalf("%s: register error = %v, want reported %v", step.name, err, step.reported)
+		}
+		// A failure to resolve changes only which failure was reported.
+		after := loadStamp(filepath.Join(dir, stampFile))
+		if step.err != nil {
+			before.Failure, after.Failure = "", ""
+			if before != after {
+				t.Fatalf("%s: stamp = %+v, want %+v apart from the failure", step.name, after, before)
+			}
+		}
+	}
+	if calls != 1 {
+		t.Fatalf("install calls = %d, want 1", calls)
 	}
 }
