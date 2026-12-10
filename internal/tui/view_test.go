@@ -36,6 +36,10 @@ func TestLayoutTilesTheScreen(t *testing.T) {
 		setConversationInput(m, "from a link")
 		m.externalPrompt.marked = true
 	}
+	externalLines := func(m *Model) {
+		setConversationInput(m, "1\n2\n3\n4\n5")
+		m.externalPrompt.marked = true
+	}
 	tasks := func(n int) func(*Model) {
 		return func(m *Model) {
 			for range n {
@@ -74,6 +78,8 @@ func TestLayoutTilesTheScreen(t *testing.T) {
 		{"external draft", 80, 24, []func(*Model){external}, false},
 		{"external draft beside an approval", 80, 12, []func(*Model){external, approval}, false},
 		{"external draft under a replacing tool UI", 80, 24, []func(*Model){external, toolUI}, false},
+		{"tall draft on the shortest screen", 80, minimumChatHeight, []func(*Model){draft}, false},
+		{"external draft on the shortest screen", 80, minimumChatHeight, []func(*Model){externalLines}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m := newBareModel(t)

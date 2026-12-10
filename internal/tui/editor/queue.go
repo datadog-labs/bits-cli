@@ -128,29 +128,36 @@ func (e *Editor) ComposeQueued(queued []QueuedPrompt) (HistoryEntry, bool) {
 	}
 	if draft := e.ta.Value(); draft != "" {
 		start := appendText(draft, e.completedMentions)
-		entry.caret = &textarea.Position{Row: start + e.ta.Line(), Col: e.ta.Column()}
+		entry.Caret = &textarea.Position{Row: start + e.ta.Line(), Col: e.ta.Column()}
 	}
 	entry.Text = text.String()
-	return entry, e.fits(entry.Text)
+	return entry, e.Fits(entry.Text)
 }
 
-// fits reports whether the composer would hold text unchanged at its current
+// Fits reports whether the composer would hold text unchanged at its current
 // width, without touching the live textarea.
-func (e *Editor) fits(text string) bool {
+func (e *Editor) Fits(text string) bool {
 	// Each logical line takes at least one row, and the textarea is slow to
 	// trim input far over its row limit.
 	if strings.Count(text, "\n") >= e.ta.MaxContentHeight {
 		return false
 	}
+	return e.probe(text).Value() == text
+}
+
+// probe is a textarea holding text as the composer would at its current
+// width, tall enough to show all of it.
+func (e *Editor) probe(text string) textarea.Model {
 	probe := textarea.New()
 	probe.ShowLineNumbers = false
 	probe.Prompt = ""
 	probe.CharLimit = e.ta.CharLimit
-	probe.MaxHeight = e.ta.MaxHeight
+	probe.MaxHeight = e.ta.MaxContentHeight
 	probe.MaxContentHeight = e.ta.MaxContentHeight
+	probe.DynamicHeight = true
 	probe.SetWidth(e.ta.Width())
 	probe.SetValue(text)
-	return probe.Value() == text
+	return probe
 }
 
 // SetQueueRemover receives the prompts the user removes from the queue.
