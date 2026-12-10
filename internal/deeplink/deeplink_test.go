@@ -2,11 +2,25 @@ package deeplink
 
 import (
 	"errors"
+	"net/url"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
 
 const id = "0b1c2d3e-4f50-6172-8394-a5b6c7d8e9f0"
+
+// root and escapedRoot are the filesystem root of the GOOS running the test,
+// plain and as Build encodes it.
+var root, escapedRoot = func() (string, string) {
+	if runtime.GOOS == "windows" {
+		return `C:\`, "C%3A%5C"
+	}
+	return "/", "%2F"
+}()
+
+const sep = string(filepath.Separator)
 
 var parseCases = []struct {
 	name string
@@ -18,7 +32,7 @@ var parseCases = []struct {
 	{"uppercase scheme and host", "DATADOG-BITS-CLI://OPEN?conversation=" + id, nil},
 	{"root path", "datadog-bits-cli://open/?conversation=" + id, nil},
 	{"percent-encoded id", "datadog-bits-cli://open?conversation=" + strings.ReplaceAll(id, "-", "%2D"), nil},
-	{"ignored params", "datadog-bits-cli://open?q=hello&conversation=" + id + "&cwd=%2Ftmp&repo=x", nil},
+	{"ignored params", "datadog-bits-cli://open?q=hello&conversation=" + id + "&repo=x", nil},
 
 	{"https", "https://open?conversation=" + id, errInvalidLink},
 	{"unparsable URL", "datadog-bits-cli://op%zzen?conversation=" + id, errInvalidLink},
@@ -33,6 +47,7 @@ var parseCases = []struct {
 	{"bare fragment", "datadog-bits-cli://open?conversation=" + id + "#", errInvalidLink},
 	{"missing conversation", "datadog-bits-cli://open", errConversationCount},
 	{"empty conversation", "datadog-bits-cli://open?conversation=", errInvalidConversation},
+	{"duplicate cwd", "datadog-bits-cli://open?conversation=" + id + "&cwd=%2F&cwd=%2F", errInvalidCwd},
 	{"duplicate conversation", "datadog-bits-cli://open?conversation=" + id + "&conversation=" + id, errConversationCount},
 	{"short id", "datadog-bits-cli://open?conversation=" + id[:len(id)-1], errInvalidConversation},
 	{"long id", "datadog-bits-cli://open?conversation=" + id + "0", errInvalidConversation},
@@ -65,15 +80,89 @@ func TestParse(t *testing.T) {
 	}
 }
 
+var cwdCases = []struct {
+	name string
+	cwd  string
+	// want is the parsed Cwd; empty means Parse rejects cwd with errInvalidCwd.
+	want string
+}{
+	{"folder", root + "work", root + "work"},
+	{"root", root, root},
+	{"trailing separator", root + "work" + sep, root + "work"},
+	{"spaces and unicode", root + "my work" + sep + "café", root + "my work" + sep + "café"},
+	{"query characters", root + "a&b=c+d%2F", root + "a&b=c+d%2F"},
+
+	{"empty", "", ""},
+	{"relative", "work", ""},
+	{"dot", ".", ""},
+	{"drive relative", "C:work", ""},
+	{"rooted without drive", `\work`, ""},
+	{"parent segment", root + "work" + sep + ".." + sep + "etc", ""},
+	{"trailing parent", root + "work" + sep + "..", ""},
+	{"parent behind other separator", root + `work/..\etc`, ""},
+	{"double separator", root + "a" + sep + sep + "b", ""},
+	{"dot segment", root + "a" + sep + "." + sep + "b", ""},
+	{"UNC", `\\server\share`, ""},
+	{"UNC with slashes", "//server/share", ""},
+	{"device", `\\?\C:\work`, ""},
+	{"device with slashes", "//?/C:/work", ""},
+	{"local device", `\\.\pipe\x`, ""},
+	{"NT object path", `\??\C:\work`, ""},
+	{"nul", root + "a\x00", ""},
+	{"escape", root + "a\x1b[31m", ""},
+	{"newline", root + "a\nb", ""},
+	{"bidi override", root + "a\u202eb", ""},
+	{"zero-width space", root + "a\u200bb", ""},
+	{"byte order mark", root + "\ufeffa", ""},
+	{"line separator", root + "a\u2028b", ""},
+	{"paragraph separator", root + "a\u2029b", ""},
+	{"too long", root + strings.Repeat("a", 4096), ""},
+	{"invalid UTF-8", root + "a\xff", ""},
+}
+
+func cwdLink(cwd string) string {
+	return "datadog-bits-cli://open?conversation=" + id + "&cwd=" + url.QueryEscape(cwd)
+}
+
+func TestParseCwd(t *testing.T) {
+	for _, tc := range cwdCases {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := cwdLink(tc.cwd)
+			link, err := Parse(raw)
+			if tc.want == "" {
+				if !errors.Is(err, errInvalidCwd) {
+					t.Fatalf("Parse(%q) = %+v, %v; want %v", raw, link, err, errInvalidCwd)
+				}
+				return
+			}
+			if err != nil || link != (Link{Conversation: id, Cwd: tc.want}) {
+				t.Fatalf("Parse(%q) = %+v, %v; want cwd %q", raw, link, err, tc.want)
+			}
+		})
+	}
+}
+
 func TestBuild(t *testing.T) {
-	if got, want := Build(Link{Conversation: id}), "datadog-bits-cli://open?conversation="+id; got != want {
-		t.Fatalf("Build = %q, want %q", got, want)
+	cases := []struct {
+		link Link
+		want string
+	}{
+		{Link{Conversation: id}, "datadog-bits-cli://open?conversation=" + id},
+		{Link{Conversation: id, Cwd: root + "my work"}, "datadog-bits-cli://open?conversation=" + id + "&cwd=" + escapedRoot + "my+work"},
+	}
+	for _, tc := range cases {
+		if got := Build(tc.link); got != tc.want {
+			t.Fatalf("Build(%+v) = %q, want %q", tc.link, got, tc.want)
+		}
 	}
 }
 
 func FuzzParse(f *testing.F) {
 	for _, tc := range parseCases {
 		f.Add(tc.raw)
+	}
+	for _, tc := range cwdCases {
+		f.Add(cwdLink(tc.cwd))
 	}
 	f.Fuzz(func(t *testing.T, raw string) {
 		link, err := Parse(raw)

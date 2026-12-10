@@ -11,6 +11,7 @@ import (
 	"github.com/datadog-labs/bits-cli/internal/agent"
 	"github.com/datadog-labs/bits-cli/internal/assistant"
 	"github.com/datadog-labs/bits-cli/internal/auth"
+	"github.com/datadog-labs/bits-cli/internal/tui/chat"
 	"github.com/datadog-labs/bits-cli/internal/version"
 	"github.com/spf13/cobra"
 )
@@ -30,6 +31,9 @@ type ChatOptions struct {
 	NoUpdateCheck          bool
 	NoDeepLinkRegistration bool
 	InitialPrompt          string
+	// StartupNotice is shown in the transcript once the chat is ready; zero
+	// shows nothing.
+	StartupNotice chat.Notice
 	// reconnect follows a turn whose response stream broke, as the TUI
 	// does; a headless run fails instead.
 	reconnect bool
