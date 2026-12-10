@@ -56,6 +56,8 @@ var parseCases = []struct {
 	{"invalid UTF-8 in prompt", "datadog-bits-cli://open?conversation=" + id + "&q=a%FF", errInvalidPrompt},
 	{"zero-width space in prompt", "datadog-bits-cli://open?conversation=" + id + "&q=hi%E2%80%8B", errInvalidPrompt},
 	{"tag character in prompt", "datadog-bits-cli://open?conversation=" + id + "&q=hi%F3%A0%81%B2%F3%A0%81%AD", errInvalidPrompt},
+	{"hangul filler in prompt", "datadog-bits-cli://open?conversation=" + id + "&q=hi%E3%85%A4", errInvalidPrompt},
+	{"grapheme joiner in prompt", "datadog-bits-cli://open?conversation=" + id + "&q=hi%CD%8F", errInvalidPrompt},
 	{"duplicate prompt", "datadog-bits-cli://open?conversation=" + id + "&q=a&q=b", errInvalidPrompt},
 	{"missing conversation, empty prompt", "datadog-bits-cli://open?q=", errInvalidLink},
 	{"missing conversation, other params", "datadog-bits-cli://open?cwd=%2Ftmp", errInvalidLink},

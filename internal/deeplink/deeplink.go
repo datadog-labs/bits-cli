@@ -95,7 +95,7 @@ func validPrompt(prompt string) bool {
 		if unicode.IsControl(r) && r != '\n' && r != '\t' {
 			return false
 		}
-		if textsafe.IsBidiControl(r) || (unicode.Is(unicode.Cf, r) && !joiner(r)) {
+		if textsafe.IsBidiControl(r) || (unicode.In(r, unicode.Cf, unicode.Other_Default_Ignorable_Code_Point) && !joiner(r)) {
 			return false
 		}
 	}
