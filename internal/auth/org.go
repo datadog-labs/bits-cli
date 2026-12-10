@@ -3,7 +3,23 @@ package auth
 import (
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"github.com/datadog-labs/bits-cli/internal/config"
+	"github.com/datadog-labs/bits-cli/internal/site"
+)
+
+var (
+	// ErrNoMatchingOrg reports that no saved OAuth login matches the requested
+	// Datadog site and/or org UUID.
+	ErrNoMatchingOrg = errors.New("no saved login matches the requested Datadog org")
+	// ErrAmbiguousOrg reports that multiple saved OAuth logins match the
+	// requested Datadog site and/or org UUID.
+	ErrAmbiguousOrg = errors.New("multiple saved logins match the requested Datadog org")
 )
 
 const (
@@ -87,4 +103,186 @@ func storeOrg(store CredentialStore) string {
 		return builtIn.Org()
 	}
 	return DefaultOrg
+}
+
+// ValidOrgUUID reports whether id is a canonical lowercase UUID.
+func ValidOrgUUID(id string) bool {
+	if len(id) != 36 || id[8] != '-' || id[13] != '-' || id[18] != '-' || id[23] != '-' || id != strings.ToLower(id) {
+		return false
+	}
+	for i, r := range id {
+		if i == 8 || i == 13 || i == 18 || i == 23 {
+			continue
+		}
+		if (r < '0' || r > '9') && (r < 'a' || r > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+// ValidateSiteHost validates raw as a non-empty Datadog site hostname or https
+// URL (including the configured staging callback domain) and returns its
+// canonical lowercase hostname.
+func ValidateSiteHost(raw string) (string, error) {
+	staging, err := stagingSnapshot()
+	if err != nil {
+		return "", fmt.Errorf("%w: %w", ErrSiteConfiguration, err)
+	}
+	return normalizeTargetSiteHost(raw, staging)
+}
+
+func normalizeTargetSiteHost(raw string, staging *site.StagingConfig) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", errors.New("datadog site must not be empty")
+	}
+	candidate := trimmed
+	if !strings.Contains(candidate, "://") {
+		candidate = "https://" + candidate
+	}
+	u, err := url.Parse(candidate)
+	if err != nil {
+		return "", fmt.Errorf("parse Datadog site: %w", err)
+	}
+	if u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Port() != "" ||
+		strings.HasSuffix(u.Host, ":") || strings.ContainsAny(candidate, "?#") ||
+		(u.Path != "" && u.Path != "/") || u.EscapedPath() != u.Path {
+		return "", errors.New("datadog site must be an https URL or hostname without credentials, port, path, query, or fragment")
+	}
+	domain := strings.ToLower(u.Hostname())
+	if err := site.ValidHostnameLabels(domain); err != nil {
+		return "", err
+	}
+	if isDatadogDomain(domain) || isStagingHost(domain, staging) || (staging != nil && domain == staging.Domain) {
+		return domain, nil
+	}
+	return "", fmt.Errorf("datadog site must use a Datadog-owned hostname; a staging host is reachable only by configuring %s and %s", site.EnvStagingSite, site.EnvStagingDomain)
+}
+
+// ListCandidateOrgs returns the default alias followed by every valid named
+// alias that has a lock or fallback file under the config directory.
+//
+// NOTE: Discovery uses the local oauth-sessions directory rather than native OS
+// keyring enumeration, so named credentials saved under a different
+// BITS_CONFIG_DIR are only discovered if passed explicitly as preferredOrg.
+func ListCandidateOrgs() ([]string, error) {
+	dir, err := config.Dir()
+	if err != nil {
+		return nil, err
+	}
+	return listCandidateOrgsInDir(dir)
+}
+
+func listCandidateOrgsInDir(configDir string) ([]string, error) {
+	seen := map[string]struct{}{DefaultOrg: {}}
+	entries, err := os.ReadDir(filepath.Join(configDir, sessionsDirName))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		if !strings.HasPrefix(name, sessionFilePrefix) {
+			continue
+		}
+		alias, ok := strings.CutSuffix(strings.TrimPrefix(name, sessionFilePrefix), ".lock")
+		if !ok {
+			alias, ok = strings.CutSuffix(strings.TrimPrefix(name, sessionFilePrefix), ".json")
+		}
+		if !ok {
+			continue
+		}
+		if _, err := ValidateOrg(alias); err != nil {
+			continue
+		}
+		seen[alias] = struct{}{}
+	}
+	orgs := make([]string, 0, len(seen))
+	for alias := range seen {
+		if alias != DefaultOrg {
+			orgs = append(orgs, alias)
+		}
+	}
+	slices.Sort(orgs)
+	return append([]string{DefaultOrg}, orgs...), nil
+}
+
+// ResolveOrgByUUID resolves a Datadog org UUID to a saved local login alias.
+// When multiple aliases match, preferredOrg (if set) and then DefaultOrg break
+// the tie; otherwise ErrAmbiguousOrg is returned alongside all matching aliases.
+func ResolveOrgByUUID(orgUUID, preferredOrg string) (string, []string, error) {
+	candidates, err := ListCandidateOrgs()
+	if err != nil {
+		return "", nil, err
+	}
+	if preferredOrg != "" && !slices.Contains(candidates, preferredOrg) {
+		if _, err := ValidateOrg(preferredOrg); err == nil {
+			candidates = append(candidates, preferredOrg)
+		}
+	}
+	return resolveOrgByUUID(orgUUID, preferredOrg, candidates, func(org string) (Session, error) {
+		store, err := StoreFor(org)
+		if err != nil {
+			return Session{}, err
+		}
+		return store.Load()
+	})
+}
+
+func resolveOrgByUUID(orgUUID, preferredOrg string, candidates []string, load func(string) (Session, error)) (string, []string, error) {
+	if !ValidOrgUUID(orgUUID) {
+		return "", nil, errors.New("invalid org uuid")
+	}
+
+	var matches []string
+	var firstReadErr, preferredReadErr, defaultReadErr error
+	for _, alias := range candidates {
+		sess, err := load(alias)
+		if err != nil {
+			if !errors.Is(err, ErrNoSession) {
+				if firstReadErr == nil {
+					firstReadErr = err
+				}
+				if alias == preferredOrg {
+					preferredReadErr = err
+				}
+				if alias == DefaultOrg {
+					defaultReadErr = err
+				}
+			}
+			continue
+		}
+		if strings.EqualFold(sess.OrgUUID, orgUUID) {
+			matches = append(matches, alias)
+		}
+	}
+
+	if preferredReadErr != nil {
+		return "", nil, preferredReadErr
+	}
+	if defaultReadErr != nil && (preferredOrg == "" || !slices.Contains(matches, preferredOrg)) {
+		return "", nil, defaultReadErr
+	}
+	if len(matches) == 1 {
+		if firstReadErr != nil && matches[0] != preferredOrg && matches[0] != DefaultOrg {
+			return "", nil, firstReadErr
+		}
+		return matches[0], matches, nil
+	}
+	if len(matches) > 1 {
+		if preferredOrg != "" && slices.Contains(matches, preferredOrg) {
+			return preferredOrg, matches, nil
+		}
+		if slices.Contains(matches, DefaultOrg) {
+			return DefaultOrg, matches, nil
+		}
+		return "", matches, ErrAmbiguousOrg
+	}
+	if firstReadErr != nil {
+		return "", nil, firstReadErr
+	}
+	return "", nil, ErrNoMatchingOrg
 }

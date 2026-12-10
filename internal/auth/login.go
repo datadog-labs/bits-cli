@@ -16,8 +16,10 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/datadog-labs/bits-cli/internal/browser"
+	"github.com/datadog-labs/bits-cli/internal/textsafe"
 	"golang.org/x/oauth2"
 )
 
@@ -121,7 +123,7 @@ func login(ctx context.Context, cfg SiteConfig, opts LoginOptions) (Session, err
 	}
 	pastedURLs := opts.CallbackURLs
 
-	var code, callbackDomain, callbackSite string
+	var cb callbackResult
 waiting:
 	for {
 		select {
@@ -134,8 +136,7 @@ waiting:
 			if result.err != nil {
 				return Session{}, result.err
 			}
-			code = result.code
-			callbackDomain, callbackSite = result.domain, result.site
+			cb = result
 			break waiting
 		case raw, ok := <-pastedURLs:
 			if !ok {
@@ -154,11 +155,11 @@ waiting:
 			if result.err != nil {
 				return Session{}, result.err
 			}
-			code, callbackDomain, callbackSite = result.code, result.domain, result.site
+			cb = result
 			break waiting
 		}
 	}
-	cfg, err = cfg.WithCallbackDomain(callbackDomain, callbackSite)
+	cfg, err = cfg.WithCallbackDomain(cb.domain, cb.site)
 	if err != nil {
 		return Session{}, err
 	}
@@ -167,12 +168,14 @@ waiting:
 	exchangeCtx, exchangeCancel := context.WithTimeout(ctx, 30*time.Second)
 	defer exchangeCancel()
 	exchangeCtx = context.WithValue(exchangeCtx, oauth2.HTTPClient, opts.HTTPClient)
-	token, err := cfg.OAuth2Config().Exchange(exchangeCtx, code, oauth2.VerifierOption(verifier))
+	token, err := cfg.OAuth2Config().Exchange(exchangeCtx, cb.code, oauth2.VerifierOption(verifier))
 	if err != nil {
 		return Session{}, sanitizedOAuthError("exchange Datadog OAuth code", err)
 	}
 	session := sessionFromToken(cfg, token)
 	session.LoginID = rand.Text()
+	session.OrgUUID = cb.orgUUID
+	session.OrgName = cb.orgName
 	var previous Session
 	var hadPrevious, saveCommitted bool
 	lockCtx, lockCancel := context.WithTimeout(ctx, sessionLockTimeout)
@@ -237,10 +240,12 @@ waiting:
 }
 
 type callbackResult struct {
-	code   string
-	domain string
-	site   string
-	err    error
+	code    string
+	domain  string
+	site    string
+	orgUUID string
+	orgName string
+	err     error
 }
 
 func parseCallbackURL(raw, redirectURI, wantState string) (callbackResult, error) {
@@ -274,7 +279,34 @@ func validateCallbackQuery(query url.Values, wantState string) (callbackResult, 
 	if query.Get("code") == "" {
 		return callbackResult{}, errCallbackCode
 	}
-	return callbackResult{code: query.Get("code"), domain: strings.TrimSpace(query.Get("domain")), site: query.Get("site")}, nil
+	return callbackResult{
+		code:    query.Get("code"),
+		domain:  strings.TrimSpace(query.Get("domain")),
+		site:    query.Get("site"),
+		orgUUID: normalizeOrgUUID(query.Get("dd_oid")),
+		orgName: sanitizeOrgName(query.Get("dd_org_name")),
+	}, nil
+}
+
+func normalizeOrgUUID(raw string) string {
+	id := strings.ToLower(strings.TrimSpace(raw))
+	if !ValidOrgUUID(id) {
+		return ""
+	}
+	return id
+}
+
+func sanitizeOrgName(raw string) string {
+	name := strings.TrimSpace(raw)
+	if name == "" || len(name) > 128 {
+		return ""
+	}
+	for _, r := range name {
+		if unicode.IsControl(r) || textsafe.IsBidiControl(r) {
+			return ""
+		}
+	}
+	return name
 }
 
 type callbackListener struct {
