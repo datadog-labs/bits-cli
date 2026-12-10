@@ -12,9 +12,9 @@ import (
 
 const executableName = "bits.exe"
 
-// resolveExecutable follows the current junction to the version that runs.
+// ResolveExecutable follows the current junction to the version that runs.
 // filepath.EvalSymlinks fails on any path through a junction since Go 1.23.
-func resolveExecutable(path string) (resolved string, err error) {
+func ResolveExecutable(path string) (resolved string, err error) {
 	name, err := windows.UTF16PtrFromString(path)
 	if err != nil {
 		return "", err
@@ -31,7 +31,12 @@ func resolveExecutable(path string) (resolved string, err error) {
 	if err != nil {
 		return "", err
 	}
-	return strings.TrimPrefix(windows.UTF16ToString(buf[:n]), `\\?\`), nil
+	resolved = windows.UTF16ToString(buf[:n])
+	// A file on a network share resolves to \\?\UNC\server\share\...
+	if share, ok := strings.CutPrefix(resolved, `\\?\UNC\`); ok {
+		return `\\` + share, nil
+	}
+	return strings.TrimPrefix(resolved, `\\?\`), nil
 }
 
 func runInstaller(ctx context.Context, cmd *exec.Cmd) error {

@@ -86,9 +86,14 @@ func keepHTTPS(req *http.Request, via []*http.Request) error {
 }
 
 func detectStandalone(executable, buildVersion string) (backend, error) {
-	resolved, err := resolveExecutable(executable)
+	resolved, err := ResolveExecutable(executable)
 	if err != nil {
 		return nil, fmt.Errorf("%w: resolve executable: %w", ErrUnsupportedInstallation, err)
+	}
+	// The installer activates an update by repointing the current junction,
+	// which cannot point to a network share, so an update could never apply.
+	if runtime.GOOS == "windows" && strings.HasPrefix(resolved, `\\`) {
+		return nil, fmt.Errorf("%w: installed on a network share", ErrUnsupportedInstallation)
 	}
 	bin := filepath.Dir(resolved)
 	dir := filepath.Dir(bin)

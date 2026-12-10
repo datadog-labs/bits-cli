@@ -12,7 +12,8 @@ import (
 
 const executableName = "bits"
 
-func resolveExecutable(path string) (string, error) {
+// ResolveExecutable follows symbolic links to the binary that runs.
+func ResolveExecutable(path string) (string, error) {
 	return filepath.EvalSymlinks(path)
 }
 

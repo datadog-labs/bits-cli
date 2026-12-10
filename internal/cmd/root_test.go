@@ -116,6 +116,11 @@ func TestCommandUsageErrors(t *testing.T) {
 		{[]string{"deep-link", "--permissions", "skip-permissions", "datadog-bits-cli://open?conversation=0b1c2d3e-4f50-6172-8394-a5b6c7d8e9f0"}, "unknown flag: --permissions"},
 		{[]string{"--permissions", "skip-permissions", "deep-link", "datadog-bits-cli://open?conversation=0b1c2d3e-4f50-6172-8394-a5b6c7d8e9f0"}, "unknown flag: --permissions"},
 		{[]string{"deep-link", "--disable-local-access", "datadog-bits-cli://open?conversation=0b1c2d3e-4f50-6172-8394-a5b6c7d8e9f0"}, "unknown flag: --disable-local-access"},
+		// Argv as Windows splits a link that breaks out of its quotes: the --
+		// the handler passes keeps every piece positional.
+		{[]string{"deep-link", "--", "datadog-bits-cli://open?conversation=0b1c2d3e-4f50-6172-8394-a5b6c7d8e9f0", "--permissions", "skip-permissions"}, "accepts 1 arg(s), received 3"},
+		{[]string{"deep-link", "--", "datadog-bits-cli://open?conversation=0b1c2d3e-4f50-6172-8394-a5b6c7d8e9f0", "--help", "x"}, "accepts 1 arg(s), received 3"},
+		{[]string{"deep-link", "--", "datadog-bits-cli://open?conversation=0b1c2d3e-4f50-6172-8394-a5b6c7d8e9f0", "--", "--permissions", "skip-permissions"}, "accepts 1 arg(s), received 4"},
 	}
 	for _, tc := range cases {
 		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {

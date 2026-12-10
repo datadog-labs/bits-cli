@@ -13,7 +13,7 @@ import (
 	"unicode"
 )
 
-var update = flag.Bool("update", false, "rewrite golden files")
+var updateGolden = flag.Bool("update", false, "rewrite golden files")
 
 // inLinkChars reports whether link has only characters the applet accepts.
 func inLinkChars(link string) bool {
@@ -38,7 +38,7 @@ func TestHandlerScript(t *testing.T) {
 			t.Fatal(err)
 		}
 		path := filepath.Join("testdata", tc.golden)
-		if *update {
+		if *updateGolden {
 			if err := os.WriteFile(path, []byte(got), 0o644); err != nil {
 				t.Fatal(err)
 			}
@@ -367,7 +367,7 @@ func TestTerminalFor(t *testing.T) {
 func TestInfoPlist(t *testing.T) {
 	got := infoPlist(1)
 	path := filepath.Join("testdata", "Info.plist")
-	if *update {
+	if *updateGolden {
 		if err := os.WriteFile(path, []byte(got), 0o644); err != nil {
 			t.Fatal(err)
 		}
