@@ -82,6 +82,21 @@ func (e *Editor) LoadDraft(entry HistoryEntry) tea.Cmd {
 	return e.recall(entry)
 }
 
+// LoadDraftForReview loads entry as LoadDraft does, but a draft that fills the
+// composer puts the caret at its head, so a reader starts at the top rather
+// than at a tail that hides it.
+//
+// NOTE: the textarea does not report its wrapped row count, so a draft that
+// exactly fills the composer also opens at its head.
+func (e *Editor) LoadDraftForReview(entry HistoryEntry) tea.Cmd {
+	cmd := e.LoadDraft(entry)
+	if e.ta.Height() >= e.ta.MaxHeight {
+		e.ta.MoveToBegin()
+		e.invalidateBody()
+	}
+	return cmd
+}
+
 // recall loads an entry as a fresh prompt, with the cursor at its end unless
 // the entry places it. The value is marked dismissed so a trailing @mention or
 // leading /command is not treated as a completion trigger.
