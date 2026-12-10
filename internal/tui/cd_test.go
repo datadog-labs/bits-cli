@@ -9,6 +9,8 @@ import (
 	"sync"
 	"testing"
 
+	tea "charm.land/bubbletea/v2"
+
 	"github.com/datadog-labs/bits-cli/internal/agent"
 	"github.com/datadog-labs/bits-cli/internal/agent/env"
 	"github.com/datadog-labs/bits-cli/internal/assistant"
@@ -220,7 +222,9 @@ func TestCdWithoutTargetOrDuringATurnChangesNothing(t *testing.T) {
 		t.Fatalf("/cd notice = %+v", got)
 	}
 	// The target loads off the event loop; until it is applied, nothing
-	// changes and a second /cd waits.
+	// changes, a second /cd waits, and a prompt stays in the composer rather
+	// than run in the old directory. The spy backend fails the test if it
+	// reaches the model.
 	setConversationInput(m, "/cd other")
 	_, prepare := m.submit()
 	if m.workspace.Path() != start || prepare == nil {
@@ -229,9 +233,26 @@ func TestCdWithoutTargetOrDuringATurnChangesNothing(t *testing.T) {
 	if got := submitInput(t, m, "/cd other"); got.Level != chat.NoticeWarn || got.Text != "Wait for the current /cd to finish." {
 		t.Fatalf("second /cd: notice = %+v", got)
 	}
+	setConversationInput(m, "edit main.go")
+	_, _ = m.submit()
+	if m.op.busy() || m.editor.Value() != "edit main.go" {
+		t.Fatalf("prompt during /cd: busy = %v, draft = %q; want it held", m.op.busy(), m.editor.Value())
+	}
+	m.editor.Reset()
 	_, _ = m.Update(prepare())
 	if m.workspace.Path() != filepath.Join(start, "other") {
 		t.Fatalf("workspace after the target loaded = %q", m.workspace.Path())
+	}
+
+	// A result arriving once logout has cleared the engine is dropped.
+	setConversationInput(m, "/cd ..")
+	_, prepare = m.submit()
+	engine := m.engine
+	m.engine = nil
+	_, _ = m.Update(prepare())
+	m.engine = engine
+	if m.workspace.Path() != filepath.Join(start, "other") || m.changingDirectory {
+		t.Fatalf("/cd after logout: workspace = %q, pending = %v", m.workspace.Path(), m.changingDirectory)
 	}
 
 	m.op = operation{kind: opTurn, run: 1}
@@ -264,5 +285,41 @@ func TestCdResolvesParentOfASymlinkLogically(t *testing.T) {
 	m := newCdModel(t, &spyBackend{t: t}, start)
 	if got := submitInput(t, m, "/cd link/../b"); m.workspace.Path() != filepath.Join(start, "b") {
 		t.Fatalf("/cd link/../b: workspace = %q, notice %+v; want %q", m.workspace.Path(), got, filepath.Join(start, "b"))
+	}
+}
+
+// /status open while /cd loads shows the new directory once it commits.
+func TestCdRefreshesOpenStatus(t *testing.T) {
+	isolateHome(t)
+	start := t.TempDir()
+	next := filepath.Join(start, "other")
+	if err := os.Mkdir(next, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	m := newCdModel(t, &spyBackend{t: t}, start)
+	setConversationInput(m, "/cd other")
+	_, prepare := m.submit()
+	_ = m.openStatus()
+	_, cmd := m.Update(prepare())
+	var paths []string
+	var collect func(tea.Cmd)
+	collect = func(cmd tea.Cmd) {
+		if cmd == nil {
+			return
+		}
+		switch msg := cmd().(type) {
+		case tea.BatchMsg:
+			for _, c := range msg {
+				collect(c)
+			}
+		case statusWorkspaceMsg:
+			if msg.generation == m.statusTask.gen {
+				paths = append(paths, msg.snapshot.Path)
+			}
+		}
+	}
+	collect(cmd)
+	if len(paths) != 1 || paths[0] != next {
+		t.Fatalf("status workspace after /cd = %q, want %q", paths, next)
 	}
 }

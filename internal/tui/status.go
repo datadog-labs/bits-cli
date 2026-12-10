@@ -37,11 +37,12 @@ func (m *Model) openStatus() tea.Cmd {
 	m.status.SetSize(m.width, m.height)
 	m.status.Open(m.statusRuntime())
 	m.setMode(ModeStatus)
-	engine := m.engine
+	// Read on the event loop: /cd replaces the workspace there.
+	engine, ws := m.engine, m.workspace
 	workspaceCommand := func() tea.Msg {
 		snapshot := workspace.Environment{}
-		if m.workspace != nil {
-			snapshot = m.workspace.Snapshot(statusContext)
+		if ws != nil {
+			snapshot = ws.Snapshot(statusContext)
 		}
 		return statusWorkspaceMsg{
 			generation: generation,

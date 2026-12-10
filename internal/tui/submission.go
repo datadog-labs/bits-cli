@@ -65,9 +65,10 @@ func (m *Model) submit() (tea.Model, tea.Cmd) {
 		m.stopEntitySearch()
 		return m.dispatchCommand(name, argument)
 	}
-	// Only a turn accepts prompts behind it; other operations and a pending
-	// follow-up keep the draft.
-	if m.op.then != thenNothing || (m.op.busy() && m.op.kind != opTurn) {
+	// Only a turn accepts prompts behind it; other operations, a pending
+	// follow-up, and a /cd still loading, which would leave the prompt in
+	// the old directory, keep the draft.
+	if m.op.then != thenNothing || (m.op.busy() && m.op.kind != opTurn) || m.changingDirectory {
 		return m, nil
 	}
 	// Once the menu has loaded, an unknown name keeps the draft for correction.

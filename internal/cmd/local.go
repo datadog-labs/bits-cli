@@ -83,8 +83,8 @@ func (l localResources) backgroundCommands() tui.Commands {
 // the instructions as loaded here; on error, commit too changes nothing,
 // including while a turn is active, and closes the new workspace. Commands
 // keep running: they are not bound to a workspace.
-// NOTE: a prepared directory never committed, as when the chat ends first,
-// stays open until the process exits.
+// NOTE: a prepared directory never committed, as when the chat ends or logs
+// out first, stays open until the process exits.
 func (l *localResources) prepareDirectory(ctx context.Context, dir string, skillDirs []string, toolSet func(localResources) (*agent.ToolSet, error)) (func(*agent.Engine) (tui.Directory, error), error) {
 	ws, err := workspace.Open(dir)
 	if err != nil {

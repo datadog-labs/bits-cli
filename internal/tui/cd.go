@@ -67,9 +67,14 @@ func (m *Model) cd(argument string) tea.Cmd {
 	}
 }
 
-// applyDirectory commits a prepared /cd target, unless preparing it failed.
+// applyDirectory commits a prepared /cd target, unless preparing it failed
+// or the engine is gone, as after logout. An open /status collects again for
+// the new directory.
 func (m *Model) applyDirectory(msg directoryPreparedMsg) tea.Cmd {
 	m.changingDirectory = false
+	if m.engine == nil {
+		return nil
+	}
 	if msg.err != nil {
 		return m.cdFailed(msg.argument, msg.err)
 	}
@@ -92,7 +97,11 @@ func (m *Model) applyDirectory(msg directoryPreparedMsg) tea.Cmd {
 		instructions = strings.Join(names, ", ")
 	}
 	changed := notice(chat.NoticeInfo, nil, "Changed directory to %s. Project instructions: %s. Client skills: %d.", escape.Inline(m.workspaceDisplayPath), escape.Inline(instructions), dir.Skills)
-	return tea.Batch(closeSearch, m.loadClientSkillMenu(), m.postNotice(changed))
+	var status tea.Cmd
+	if m.mode == ModeStatus {
+		status = m.openStatus()
+	}
+	return tea.Batch(closeSearch, m.loadClientSkillMenu(), status, m.postNotice(changed))
 }
 
 // cdFailed reports why /cd could not move to argument.
