@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/datadog-labs/bits-cli/internal/agent"
+	"github.com/datadog-labs/bits-cli/internal/auth"
 	"github.com/datadog-labs/bits-cli/internal/textsafe"
 )
 
@@ -22,12 +23,18 @@ const (
 // field.
 type Link struct {
 	Conversation string
+	OrgUUID      string
+	Site         string
 }
 
 var (
 	errInvalidLink         = errors.New("invalid link")
 	errConversationCount   = errors.New("link needs exactly one conversation parameter")
 	errInvalidConversation = errors.New("invalid conversation id")
+	errOrgUUIDCount        = errors.New("link must have at most one org_uuid parameter")
+	errInvalidOrgUUID      = errors.New("invalid org uuid")
+	errSiteCount           = errors.New("link must have at most one site parameter")
+	errInvalidSite         = errors.New("invalid site")
 )
 
 // Parse validates raw as datadog-bits-cli://open?conversation=<id> and returns
@@ -70,15 +77,42 @@ func Parse(raw string) (Link, error) {
 	if !agent.ValidConversationID(ids[0]) {
 		return Link{}, errInvalidConversation
 	}
-	return Link{Conversation: ids[0]}, nil
+	link := Link{Conversation: ids[0]}
+	if orgUUIDs := query["org_uuid"]; len(orgUUIDs) > 0 {
+		if len(orgUUIDs) > 1 {
+			return Link{}, errOrgUUIDCount
+		}
+		if !auth.ValidOrgUUID(orgUUIDs[0]) {
+			return Link{}, errInvalidOrgUUID
+		}
+		link.OrgUUID = orgUUIDs[0]
+	}
+	if sites := query["site"]; len(sites) > 0 {
+		if len(sites) > 1 {
+			return Link{}, errSiteCount
+		}
+		siteHost, err := auth.ValidateSiteHost(sites[0])
+		if err != nil {
+			return Link{}, errInvalidSite
+		}
+		link.Site = siteHost
+	}
+	return link, nil
 }
 
 // Build returns the canonical link for l.
 func Build(l Link) string {
+	values := url.Values{"conversation": {l.Conversation}}
+	if l.OrgUUID != "" {
+		values.Set("org_uuid", l.OrgUUID)
+	}
+	if l.Site != "" {
+		values.Set("site", l.Site)
+	}
 	u := url.URL{
 		Scheme:   scheme,
 		Host:     host,
-		RawQuery: url.Values{"conversation": {l.Conversation}}.Encode(),
+		RawQuery: values.Encode(),
 	}
 	return u.String()
 }

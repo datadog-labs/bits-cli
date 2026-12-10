@@ -290,21 +290,25 @@ func TestMultiOrgRefreshReplaceAndLogoutIsolation(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg.AuthorizeURL = server.URL + "/authorize"
-	if _, err := login(ctx, cfg, LoginOptions{
+	loggedIn, err := login(ctx, cfg, LoginOptions{
 		Store:      stgStore,
 		HTTPClient: client,
 		OpenURL: func(raw string) error {
 			u, _ := url.Parse(raw)
 			q := u.Query()
-			cb := q.Get("redirect_uri") + "?code=code-1&domain=us3.datadoghq.com&state=" + url.QueryEscape(q.Get("state"))
+			cb := q.Get("redirect_uri") + "?code=code-1&domain=us3.datadoghq.com&dd_oid=11111111-2222-3333-4444-555555555555&dd_org_name=Staging+Org&state=" + url.QueryEscape(q.Get("state"))
 			resp, err := http.Get(cb) //nolint:gosec // loopback test callback
 			if err != nil {
 				return err
 			}
 			return resp.Body.Close()
 		},
-	}); err != nil {
+	})
+	if err != nil {
 		t.Fatalf("replacement login staging: %v", err)
+	}
+	if loggedIn.OrgUUID != "11111111-2222-3333-4444-555555555555" || loggedIn.OrgName != "Staging Org" {
+		t.Fatalf("logged in org metadata = (%q, %q)", loggedIn.OrgUUID, loggedIn.OrgName)
 	}
 	if _, err := stgSrc1.AccessToken(ctx); !errors.Is(err, ErrSessionReplaced) {
 		t.Fatalf("stgSrc1 after replacement = %v, want ErrSessionReplaced", err)
@@ -349,5 +353,96 @@ func TestNamedSessionRefusesSymlinkDir(t *testing.T) {
 	}
 	if _, err := loadSessionFileInRoot(path, root, true); err == nil || !strings.Contains(err.Error(), "symlink") {
 		t.Fatalf("loadSessionFileInRoot through symlink = %v, want symlink error", err)
+	}
+}
+
+func TestListCandidateOrgsAndResolveTarget(t *testing.T) {
+	dir := t.TempDir()
+	sessionsDir := filepath.Join(dir, sessionsDirName)
+	if err := os.MkdirAll(sessionsDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{
+		"session-staging.lock",
+		"session-staging.json",
+		"session-alpha.json",
+		"session-Invalid.lock",
+		"other.txt",
+	} {
+		if err := os.WriteFile(filepath.Join(sessionsDir, name), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := listCandidateOrgsInDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{DefaultOrg, "alpha", "staging"}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("listCandidateOrgsInDir = %v, want %v", got, want)
+	}
+
+	const (
+		us1Org  = "11111111-2222-3333-4444-555555555555"
+		us3Org  = "22222222-3333-4444-5555-666666666666"
+		sameOrg = "33333333-4444-5555-6666-777777777777"
+	)
+	base := map[string]Session{
+		DefaultOrg: {Site: "https://api.datadoghq.com", OrgUUID: us1Org},
+		"staging":  {Site: "https://api.us3.datadoghq.com", OrgUUID: us3Org},
+		"admin":    {Site: "https://api.datadoghq.com", OrgUUID: sameOrg},
+		"readonly": {Site: "https://api.datadoghq.com", OrgUUID: sameOrg},
+	}
+	candidates := []string{DefaultOrg, "admin", "readonly", "staging"}
+	load := func(org string) (Session, error) {
+		s, ok := base[org]
+		if !ok {
+			return Session{}, ErrNoSession
+		}
+		return s, nil
+	}
+
+	tests := []struct {
+		name      string
+		site      string
+		orgUUID   string
+		preferred string
+		wantOrg   string
+		wantErr   error
+	}{
+		{name: "single match by org and region", site: "us3.datadoghq.com", orgUUID: us3Org, wantOrg: "staging"},
+		{name: "customer subdomain matches region not US1", site: "acme.us3.datadoghq.com", orgUUID: us3Org, wantOrg: "staging"},
+		{name: "US3 site does not match US1 org", site: "us3.datadoghq.com", orgUUID: us1Org, wantErr: ErrNoMatchingOrg},
+		{name: "app host matches US1", site: "app.datadoghq.com", orgUUID: us1Org, wantOrg: DefaultOrg},
+		{name: "ambiguous org without preference", site: "datadoghq.com", orgUUID: sameOrg, wantErr: ErrAmbiguousOrg},
+		{name: "ambiguous org broken by preferred", site: "datadoghq.com", orgUUID: sameOrg, preferred: "readonly", wantOrg: "readonly"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			org, _, err := resolveOrgForTarget(tt.site, tt.orgUUID, tt.preferred, candidates, load)
+			if tt.wantErr != nil {
+				if !errors.Is(err, tt.wantErr) {
+					t.Fatalf("got (%q, %v), want error %v", org, err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil || org != tt.wantOrg {
+				t.Fatalf("got (%q, %v), want %q", org, err, tt.wantOrg)
+			}
+		})
+	}
+
+	// Legacy session without OrgUUID falls back only when site matches.
+	legacyLoad := func(org string) (Session, error) {
+		if org == DefaultOrg {
+			return Session{Site: "https://api.datadoghq.com"}, nil
+		}
+		return Session{}, ErrNoSession
+	}
+	if org, _, err := resolveOrgForTarget("app.datadoghq.com", us1Org, "", []string{DefaultOrg}, legacyLoad); err != nil || org != DefaultOrg {
+		t.Fatalf("legacy fallback = (%q, %v), want %q", org, err, DefaultOrg)
+	}
+	if _, _, err := resolveOrgForTarget("us3.datadoghq.com", us3Org, "", []string{DefaultOrg}, legacyLoad); !errors.Is(err, ErrNoMatchingOrg) {
+		t.Fatalf("legacy wrong site = %v, want ErrNoMatchingOrg", err)
 	}
 }

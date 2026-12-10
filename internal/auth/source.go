@@ -171,6 +171,8 @@ func (s *Source) AccessToken(ctx context.Context) (string, error) {
 		s.session.LoginID = before.LoginID
 		// Preserve metadata from the latest adopted token generation.
 		s.session.WebOrigin = before.WebOrigin
+		s.session.OrgUUID = before.OrgUUID
+		s.session.OrgName = before.OrgName
 		s.dirty = true
 		s.persistBase = before
 		persistCtx, persistCancel := context.WithTimeout(context.WithoutCancel(ctx), sessionPersistTimeout)

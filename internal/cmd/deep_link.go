@@ -1,9 +1,11 @@
 package cmd
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
+	"strings"
 
 	"github.com/datadog-labs/bits-cli/internal/agent"
 	"github.com/datadog-labs/bits-cli/internal/auth"
@@ -48,6 +50,30 @@ func deepLinkOptions(link deeplink.Link) (ChatOptions, error) {
 	org, orgExplicit, pinDefault, err := validateOrgSelection(auth.ModeAuto, "", false)
 	if err != nil {
 		return ChatOptions{}, err
+	}
+	if link.OrgUUID != "" || link.Site != "" {
+		preferred := ""
+		if orgExplicit {
+			preferred = org
+		}
+		resolved, matches, err := auth.ResolveOrgForTarget(link.Site, link.OrgUUID, preferred)
+		if err != nil {
+			switch {
+			case errors.Is(err, auth.ErrAmbiguousOrg):
+				return ChatOptions{}, fmt.Errorf("multiple saved logins match this link (%s); run `bits --org <name> --conversation %s`",
+					strings.Join(matches, ", "), link.Conversation)
+			case errors.Is(err, auth.ErrNoMatchingOrg):
+				if link.Site != "" {
+					return ChatOptions{}, fmt.Errorf("no saved login matches this Datadog org on %s; run `bits login --org <name> --site %s`",
+						link.Site, link.Site)
+				}
+				return ChatOptions{}, fmt.Errorf("no saved login matches this Datadog org; run `bits login --org <name>`")
+			default:
+				return ChatOptions{}, err
+			}
+		}
+		org = resolved
+		orgExplicit = !auth.IsDefaultOrg(resolved) || pinDefault
 	}
 	return withEnvironment(ChatOptions{
 		AuthMode:        auth.ModeAuto,

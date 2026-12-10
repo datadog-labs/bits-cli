@@ -167,6 +167,8 @@ func TestSourceKeepsRefreshTokenWhenResponseOmitsReplacement(t *testing.T) {
 
 	initial := expiredSession()
 	initial.WebOrigin = "https://demo.datadoghq.com"
+	initial.OrgUUID = "11111111-2222-3333-4444-555555555555"
+	initial.OrgName = "Demo Org"
 	store := newMemoryStore(initial)
 	source, err := NewSource(context.Background(), store, server.Client())
 	if err != nil {
@@ -183,6 +185,9 @@ func TestSourceKeepsRefreshTokenWhenResponseOmitsReplacement(t *testing.T) {
 	}
 	if source.WebOrigin() != initial.WebOrigin || store.session.WebOrigin != initial.WebOrigin {
 		t.Fatal("refresh lost org origin")
+	}
+	if store.session.OrgUUID != initial.OrgUUID || store.session.OrgName != initial.OrgName {
+		t.Fatalf("refresh lost org metadata: got (%q, %q)", store.session.OrgUUID, store.session.OrgName)
 	}
 	if requests.Load() != 1 || store.session.RefreshToken != initial.RefreshToken {
 		t.Fatalf("requests = %d, stored refresh token = %q", requests.Load(), store.session.RefreshToken)

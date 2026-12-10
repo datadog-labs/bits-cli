@@ -7,10 +7,12 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/datadog-labs/bits-cli/internal/agent"
 	"github.com/datadog-labs/bits-cli/internal/auth"
 	"github.com/datadog-labs/bits-cli/internal/deeplink"
+	"github.com/zalando/go-keyring"
 )
 
 // A link comes from outside Bits, so the chat it opens must ask before running
@@ -100,5 +102,63 @@ func TestDeepLinkHonorsBitsOrgEnv(t *testing.T) {
 		if err != nil || opts.Org != tt.wantOrg || opts.OrgExplicit != tt.wantPin || opts.PinDefaultOrg != tt.wantPin {
 			t.Fatalf("env=%q got (%q, %v, %v, %v)", tt.env, opts.Org, opts.OrgExplicit, opts.PinDefaultOrg, err)
 		}
+	}
+}
+
+func TestDeepLinkResolvesOrgTarget(t *testing.T) {
+	clearStagingEnv(t)
+	keyring.MockInit()
+	dir := t.TempDir()
+	t.Setenv("BITS_CONFIG_DIR", dir)
+	t.Setenv(EnvOrg, "")
+
+	const (
+		convID  = "0b1c2d3e-4f50-6172-8394-a5b6c7d8e9f0"
+		us3Org  = "11111111-2222-3333-4444-555555555555"
+		sameOrg = "22222222-3333-4444-5555-666666666666"
+	)
+	seed := func(alias string, sess auth.Session) {
+		t.Helper()
+		store, err := auth.StoreFor(alias)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := store.WithSessionLock(context.Background(), func() error {
+			return store.Save(sess)
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	base := auth.Session{
+		LoginID:     "login-1",
+		ClientID:    auth.ProductionClientID,
+		AccessToken: "tok",
+		TokenType:   "Bearer",
+		Expiry:      time.Now().Add(time.Hour),
+	}
+	stg := base
+	stg.Site = "https://api.us3.datadoghq.com"
+	stg.OrgUUID = us3Org
+	seed("staging", stg)
+
+	adm := base
+	adm.Site = "https://api.datadoghq.com"
+	adm.OrgUUID = sameOrg
+	seed("admin", adm)
+	seed("readonly", adm)
+
+	opts, err := deepLinkOptions(deeplink.Link{Conversation: convID, OrgUUID: us3Org, Site: "us3.datadoghq.com"})
+	if err != nil || opts.Org != "staging" || !opts.OrgExplicit {
+		t.Fatalf("resolved staging = (%+v, %v)", opts, err)
+	}
+
+	if _, err := deepLinkOptions(deeplink.Link{Conversation: convID, OrgUUID: sameOrg, Site: "datadoghq.com"}); err == nil ||
+		!strings.Contains(err.Error(), "admin, readonly") || !strings.Contains(err.Error(), "--conversation "+convID) {
+		t.Fatalf("ambiguous error = %v, want aliases and conversation hint", err)
+	}
+
+	if _, err := deepLinkOptions(deeplink.Link{Conversation: convID, OrgUUID: "99999999-9999-9999-9999-999999999999", Site: "datadoghq.eu"}); err == nil ||
+		!strings.Contains(err.Error(), "bits login --org <name> --site datadoghq.eu") {
+		t.Fatalf("missing error = %v, want site login hint", err)
 	}
 }

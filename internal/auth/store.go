@@ -62,6 +62,8 @@ type Session struct {
 	LoginID      string    `json:"login_id,omitempty"`
 	Site         string    `json:"site"`
 	WebOrigin    string    `json:"web_origin,omitempty"`
+	OrgUUID      string    `json:"org_uuid,omitempty"`
+	OrgName      string    `json:"org_name,omitempty"`
 	ClientID     string    `json:"client_id"`
 	AccessToken  string    `json:"access_token"`
 	TokenType    string    `json:"token_type"`
@@ -109,6 +111,9 @@ func (s Session) validate() error {
 func sameSession(a, b Session) bool {
 	return a.LoginID == b.LoginID &&
 		a.Site == b.Site &&
+		a.WebOrigin == b.WebOrigin &&
+		a.OrgUUID == b.OrgUUID &&
+		a.OrgName == b.OrgName &&
 		a.ClientID == b.ClientID &&
 		a.AccessToken == b.AccessToken &&
 		a.TokenType == b.TokenType &&
