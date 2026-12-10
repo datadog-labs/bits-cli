@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -172,4 +173,48 @@ func warningRow(view string) string {
 		}
 	}
 	return ""
+}
+
+// The warning keeps saying where the draft came from at any chat width,
+// dropping the hint and then the long wording before it truncates.
+func TestExternalPromptWarningFitsWidth(t *testing.T) {
+	for _, tc := range []struct {
+		width int
+		want  string
+	}{
+		{100, externalWarning + externalReview},
+		{50, externalWarning},
+		{20, "From a link"},
+		{minimumChatWidth, "From a…"},
+	} {
+		m := newExternalPromptModel(t, "hello")
+		_, _ = m.Update(tea.WindowSizeMsg{Width: tc.width, Height: 30})
+		var row string
+		for line := range strings.SplitSeq(screen(m), "\n") {
+			if strings.HasPrefix(strings.TrimSpace(line), "!  ") {
+				row = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), "!"))
+			}
+		}
+		if row != tc.want {
+			t.Errorf("width %d: warning = %q, want %q", tc.width, row, tc.want)
+		}
+	}
+}
+
+// A draft taller than the composer opens at its head, the text a reviewer
+// reads first, with all of it still in the composer.
+func TestExternalPromptOpensAtItsHead(t *testing.T) {
+	lines := make([]string, 30)
+	for i := range lines {
+		lines[i] = "line " + strconv.Itoa(i)
+	}
+	draft := strings.Join(lines, "\n")
+	m := newExternalPromptModel(t, draft)
+	view := screen(m)
+	if !strings.Contains(view, "line 0") || strings.Contains(view, "line 29") {
+		t.Fatalf("view does not show the draft's head:\n%s", view)
+	}
+	if got := m.editor.Value(); got != draft {
+		t.Fatalf("editor = %q, want the whole draft", got)
+	}
 }
