@@ -50,18 +50,13 @@ type instructionFile struct {
 // Snapshot loads ancestor instructions from the filesystem
 // root to the active directory, including ancestors outside Git repositories.
 func (p *Instructions) Snapshot(parent context.Context) string {
-	snapshot, _ := p.load(parent)
+	snapshot, _ := p.Load(parent)
 	return snapshot
 }
 
-// Files lists the files whose instructions Snapshot includes, outermost
-// first.
-func (p *Instructions) Files(parent context.Context) []string {
-	_, files := p.load(parent)
-	return files
-}
-
-func (p *Instructions) load(parent context.Context) (string, []string) {
+// Load returns Snapshot with the files whose instructions it includes,
+// outermost first.
+func (p *Instructions) Load(parent context.Context) (string, []string) {
 	active, err := filepath.Abs(p.workspacePath)
 	if err != nil {
 		return "", nil

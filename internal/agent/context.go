@@ -121,15 +121,19 @@ func (e *Engine) prepareResume(ctx context.Context, opts assistant.SendOptions, 
 // SetEnvironment replaces what later turns take from the session's working
 // directory, such as after it changes: the environment renderer, the project
 // instructions, and the client skills. The next user turn sends the new
-// context, since it differs from the one delivered, and the new instructions,
-// which replace the earlier ones. Session grants are revoked: they named
-// resources in the old environment, and a directory the session returns to
-// may no longer be the one the user approved. It fails while an operation
-// holds the engine, so one turn never mixes two environments.
-func (e *Engine) SetEnvironment(render func(context.Context, env.Capabilities) string, instructions *env.Instructions, skills *env.Skills) error {
+// context, since it differs from the one delivered, and snapshot, the
+// instructions as the caller loaded them, which replaces the earlier ones.
+// Session grants are revoked: they named resources in the old environment,
+// and a directory the session returns to may no longer be the one the user
+// approved. It fails while an operation holds the engine, so one turn never
+// mixes two environments.
+func (e *Engine) SetEnvironment(render func(context.Context, env.Capabilities) string, instructions *env.Instructions, snapshot string, skills *env.Skills) error {
 	return e.idle(func() error {
 		e.userContext, e.instructions, e.clientSkills = render, instructions, skills
-		e.delivery.instructions, e.delivery.instructionsDelivered = nil, false
+		if e.opts.ConversationID != "" {
+			snapshot = env.ReplaceInstructions(snapshot)
+		}
+		e.delivery.instructions, e.delivery.instructionsDelivered = &snapshot, false
 		clear(e.gate.grants)
 		return nil
 	})

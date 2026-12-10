@@ -13,6 +13,7 @@ import (
 	"github.com/datadog-labs/bits-cli/internal/agent/fake"
 	"github.com/datadog-labs/bits-cli/internal/assistant"
 	"github.com/datadog-labs/bits-cli/internal/tools/spec"
+	"github.com/datadog-labs/bits-cli/internal/tui"
 )
 
 // recordingBackend keeps every request the engine sends the fake.
@@ -147,13 +148,10 @@ func TestChangeDirectoryMovesTheNextTurn(t *testing.T) {
 	}
 	original := local.workspace
 
-	if _, err := local.changeDirectory(context.Background(), engine, filepath.Join(start, "missing"), nil, toolSetOn); err == nil || local.workspace != original {
+	if _, err := local.prepareDirectory(context.Background(), filepath.Join(start, "missing"), nil, toolSetOn); err == nil || local.workspace != original {
 		t.Fatalf("missing directory: err = %v, workspace changed = %v", err, local.workspace != original)
 	}
-	dir, err := local.changeDirectory(context.Background(), engine, next, nil, toolSetOn)
-	if err != nil {
-		t.Fatal(err)
-	}
+	dir := changeDirectory(t, &local, engine, next, nil, toolSetOn)
 	ws, toolSet := dir.Workspace, dir.Tools
 	if ws != local.workspace || ws.Path() != next {
 		t.Fatalf("workspace = %q, want %q", ws.Path(), next)
@@ -246,24 +244,37 @@ func TestChangeDirectoryReloadsProjectContext(t *testing.T) {
 	cancelled, cancel := context.WithCancel(context.Background())
 	cancel()
 	original := local.workspace
-	if _, err := local.changeDirectory(cancelled, engine, b, skillDirs, toolSetOn); err == nil || local.workspace != original {
+	if _, err := local.prepareDirectory(cancelled, b, skillDirs, toolSetOn); err == nil || local.workspace != original {
 		t.Fatalf("cancelled /cd: err = %v, workspace changed = %v", err, local.workspace != original)
 	}
 	expect("after the failed /cd", turn(), map[string]bool{"rules of b": false, `name="beta"`: false, `name="alpha"`: true})
 
-	dir, err := local.changeDirectory(context.Background(), engine, b, skillDirs, toolSetOn)
-	if err != nil {
-		t.Fatal(err)
-	}
+	// The next turn sends the instructions the notice listed, even once the
+	// file is gone.
+	dir := changeDirectory(t, &local, engine, b, skillDirs, toolSetOn)
 	toolSet = dir.Tools
 	if want := []string{filepath.Join(b, "CLAUDE.md")}; !slices.Equal(dir.Instructions, want) || dir.Skills != 3 {
 		t.Fatalf("loaded instructions %q and %d skills, want %q and 3", dir.Instructions, dir.Skills, want)
 	}
-	expect("in b", turn(), map[string]bool{"rules of b": true, `name="beta"`: true, `name="gamma"`: true, `name="shared"`: true, "rules of a": false, `name="alpha"`: false})
-
-	if dir, err = local.changeDirectory(context.Background(), engine, a, skillDirs, toolSetOn); err != nil {
+	if err := os.Remove(filepath.Join(b, "CLAUDE.md")); err != nil {
 		t.Fatal(err)
 	}
-	toolSet = dir.Tools
+	expect("in b", turn(), map[string]bool{"rules of b": true, `name="beta"`: true, `name="gamma"`: true, `name="shared"`: true, "rules of a": false, `name="alpha"`: false})
+
+	toolSet = changeDirectory(t, &local, engine, a, skillDirs, toolSetOn).Tools
 	expect("back in a", turn(), map[string]bool{"rules of a": true, `name="alpha"`: true, "rules of b": false, `name="beta"`: false})
+}
+
+// changeDirectory prepares dir and commits it, as /cd does.
+func changeDirectory(t *testing.T, local *localResources, engine *agent.Engine, dir string, skillDirs []string, toolSetOn func(localResources) (*agent.ToolSet, error)) tui.Directory {
+	t.Helper()
+	commit, err := local.prepareDirectory(context.Background(), dir, skillDirs, toolSetOn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	changed, err := commit(engine)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return changed
 }

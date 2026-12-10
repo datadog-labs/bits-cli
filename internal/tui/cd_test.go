@@ -66,7 +66,7 @@ func newCdModel(t *testing.T, backend agent.Backend, start string) *Model {
 	m := New(agent.New(backend, agent.Config{UserContext: env.UserContext(ws, "")}), Config{
 		Tools:     toolSet,
 		Workspace: ws,
-		ChangeDirectory: func(engine *agent.Engine, dir string) (Directory, error) {
+		PrepareDirectory: func(dir string) (func(*agent.Engine) (Directory, error), error) {
 			next := openTestWorkspace(t, dir)
 			instructions, skills := env.NewInstructions(dir), env.NewSkills(dir, nil)
 			toolSet, err := agent.NewToolSet(tools.NewEditorTools(next)...)
@@ -74,20 +74,30 @@ func newCdModel(t *testing.T, backend agent.Backend, start string) *Model {
 			if err == nil {
 				found, err = skills.List(context.Background())
 			}
-			if err == nil {
-				err = engine.SetEnvironment(env.UserContext(next, ""), instructions, skills)
+			if err != nil {
+				return nil, err
 			}
-			return Directory{Workspace: next, Tools: toolSet, Instructions: instructions.Files(context.Background()), Skills: len(found)}, err
+			snapshot, files := instructions.Load(context.Background())
+			return func(engine *agent.Engine) (Directory, error) {
+				err := engine.SetEnvironment(env.UserContext(next, ""), instructions, snapshot, skills)
+				return Directory{Workspace: next, Tools: toolSet, Instructions: files, Skills: len(found)}, err
+			}, nil
 		},
 	})
 	m.editor.Focus()
 	return m
 }
 
+// submitInput submits input and, for /cd, applies the target it prepares.
 func submitInput(t *testing.T, m *Model, input string) chat.Notice {
 	t.Helper()
 	setConversationInput(m, input)
-	_, _ = m.submit()
+	_, cmd := m.submit()
+	if strings.HasPrefix(input, "/cd") && cmd != nil {
+		if prepared, ok := cmd().(directoryPreparedMsg); ok {
+			_, _ = m.Update(prepared)
+		}
+	}
 	drainConversationRemote(t, m)
 	return latestNotice(m)
 }
@@ -209,13 +219,28 @@ func TestCdWithoutTargetOrDuringATurnChangesNothing(t *testing.T) {
 	if got := submitInput(t, m, "/cd"); got.Level != chat.NoticeInfo || got.Text != "Current directory: "+start {
 		t.Fatalf("/cd notice = %+v", got)
 	}
-	m.op = operation{kind: opTurn, run: 1}
+	// The target loads off the event loop; until it is applied, nothing
+	// changes and a second /cd waits.
 	setConversationInput(m, "/cd other")
+	_, prepare := m.submit()
+	if m.workspace.Path() != start || prepare == nil {
+		t.Fatalf("workspace before the target loaded = %q, want %q", m.workspace.Path(), start)
+	}
+	if got := submitInput(t, m, "/cd other"); got.Level != chat.NoticeWarn || got.Text != "Wait for the current /cd to finish." {
+		t.Fatalf("second /cd: notice = %+v", got)
+	}
+	_, _ = m.Update(prepare())
+	if m.workspace.Path() != filepath.Join(start, "other") {
+		t.Fatalf("workspace after the target loaded = %q", m.workspace.Path())
+	}
+
+	m.op = operation{kind: opTurn, run: 1}
+	setConversationInput(m, "/cd ..")
 	_, _ = m.submit()
 	if got := latestNotice(m); got.Level != chat.NoticeWarn || got.Text != "Wait for the current operation to finish before using /cd." {
 		t.Fatalf("/cd during a turn: notice = %+v", got)
 	}
-	if m.workspace.Path() != start {
+	if m.workspace.Path() != filepath.Join(start, "other") {
 		t.Fatalf("workspace changed during a turn to %q", m.workspace.Path())
 	}
 }

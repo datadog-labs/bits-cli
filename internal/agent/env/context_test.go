@@ -81,7 +81,10 @@ active instruction
 	if got != expected {
 		t.Fatalf("instructions = %q, want %q", got, expected)
 	}
-	files := NewInstructions(nested).Files(context.Background())
+	snapshot, files := NewInstructions(nested).Load(context.Background())
+	if snapshot != expected {
+		t.Fatalf("loaded instructions = %q, want the snapshot %q", snapshot, expected)
+	}
 	want := []string{filepath.Join(absoluteRepo, "AGENTS.md"), filepath.Join(absoluteRepo, "nested", "AGENTS.md"), filepath.Join(absoluteRepo, "nested", "active", "AGENTS.md")}
 	if !slices.Equal(files, want) {
 		t.Fatalf("files = %q, want %q", files, want)

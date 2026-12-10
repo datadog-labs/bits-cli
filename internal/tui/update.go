@@ -319,6 +319,8 @@ func (m *Model) dispatch(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case clientSkillsResultMsg:
 		return m, m.applyClientSkills(msg)
+	case directoryPreparedMsg:
+		return m, m.applyDirectory(msg)
 
 	case skillsLibraryResultMsg:
 		m.applySkillsLibrary(msg)

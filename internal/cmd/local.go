@@ -75,16 +75,20 @@ func (l localResources) backgroundCommands() tui.Commands {
 	return l.commands
 }
 
-// changeDirectory makes dir the workspace of engine's later turns, with the
-// tool set toolSet builds on it and the project instructions and client
-// skills found from it; skillDirs are the --skill directories, already
-// resolved. Commands keep running: they are not bound to a workspace. Skills
-// are scanned before anything changes, so on error nothing changes, including
-// while a turn is active.
-func (l *localResources) changeDirectory(ctx context.Context, engine *agent.Engine, dir string, skillDirs []string, toolSet func(localResources) (*agent.ToolSet, error)) (tui.Directory, error) {
+// prepareDirectory loads what the session needs to work in dir: its
+// workspace, the tool set toolSet builds on it, and the project instructions
+// and client skills found from it; skillDirs are the --skill directories,
+// already resolved. It changes nothing, so it can run off the event loop.
+// The returned commit makes dir the workspace of engine's later turns, with
+// the instructions as loaded here; on error, commit too changes nothing,
+// including while a turn is active, and closes the new workspace. Commands
+// keep running: they are not bound to a workspace.
+// NOTE: a prepared directory never committed, as when the chat ends first,
+// stays open until the process exits.
+func (l *localResources) prepareDirectory(ctx context.Context, dir string, skillDirs []string, toolSet func(localResources) (*agent.ToolSet, error)) (func(*agent.Engine) (tui.Directory, error), error) {
 	ws, err := workspace.Open(dir)
 	if err != nil {
-		return tui.Directory{}, err
+		return nil, err
 	}
 	instructions := env.NewInstructions(ws.Path())
 	skills := env.NewSkills(ws.Path(), skillDirs)
@@ -95,15 +99,18 @@ func (l *localResources) changeDirectory(ctx context.Context, engine *agent.Engi
 			err = fmt.Errorf("find client skills: %w", err)
 		}
 	}
-	if err == nil {
-		err = engine.SetEnvironment(env.UserContext(ws, engine.WebOrigin()), instructions, skills)
-	}
 	if err != nil {
-		return tui.Directory{}, errors.Join(err, ws.Close())
+		return nil, errors.Join(err, ws.Close())
 	}
-	l.retired = append(l.retired, l.workspace)
-	l.workspace = ws
-	return tui.Directory{Workspace: ws, Tools: set, Instructions: instructions.Files(ctx), Skills: len(found)}, nil
+	snapshot, files := instructions.Load(ctx)
+	return func(engine *agent.Engine) (tui.Directory, error) {
+		if err := engine.SetEnvironment(env.UserContext(ws, engine.WebOrigin()), instructions, snapshot, skills); err != nil {
+			return tui.Directory{}, errors.Join(err, ws.Close())
+		}
+		l.retired = append(l.retired, l.workspace)
+		l.workspace = ws
+		return tui.Directory{Workspace: ws, Tools: set, Instructions: files, Skills: len(found)}, nil
+	}, nil
 }
 
 // Close stops the commands still running, then closes the workspaces.

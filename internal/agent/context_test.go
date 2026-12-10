@@ -775,13 +775,17 @@ func TestSetEnvironmentAppliesFromTheNextTurn(t *testing.T) {
 		return func(context.Context, env.Capabilities) string { return "<cwd>" + cwd + "</cwd>" }
 	}
 	engine := New(backend, Config{UserContext: render(a), ProjectInstructions: env.NewInstructions(a), ClientSkills: env.NewSkills(a, nil)})
+	moveTo := func(dir string) error {
+		instructions := env.NewInstructions(dir)
+		return engine.SetEnvironment(render(dir), instructions, instructions.Snapshot(context.Background()), env.NewSkills(dir, nil))
+	}
 	turn := turnEvents(engine, context.Background(), TurnInput{Message: "one"})
-	if err := engine.SetEnvironment(render(b), env.NewInstructions(b), env.NewSkills(b, nil)); !errors.Is(err, ErrOperationActive) {
+	if err := moveTo(b); !errors.Is(err, ErrOperationActive) {
 		t.Fatalf("SetEnvironment during a turn = %v, want ErrOperationActive", err)
 	}
 	close(gate)
 	_ = collect(turn)
-	if err := engine.SetEnvironment(render(b), env.NewInstructions(b), env.NewSkills(b, nil)); err != nil {
+	if err := moveTo(b); err != nil {
 		t.Fatal(err)
 	}
 	drain(t, engine, TurnInput{Message: "two"})
@@ -811,7 +815,7 @@ func TestSetEnvironmentAppliesFromTheNextTurn(t *testing.T) {
 	// Grants from the old environment do not survive the change, even on a
 	// return to the same directory.
 	engine.do(func() { engine.gate.grant(ApprovalKey{Tool: "write_file", Resource: b}) })
-	if err := engine.SetEnvironment(render(b), env.NewInstructions(b), env.NewSkills(b, nil)); err != nil {
+	if err := moveTo(b); err != nil {
 		t.Fatal(err)
 	}
 	if grants := get(engine, func() int { return len(engine.gate.grants) }); grants != 0 {

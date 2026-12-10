@@ -243,8 +243,8 @@ func startupModelWithStore(ctx context.Context, opts ChatOptions, store auth.Cre
 		Commands:      local.backgroundCommands(),
 		Version:       version.Build(),
 		Workspace:     local.workspace,
-		ChangeDirectory: func(engine *agent.Engine, dir string) (tui.Directory, error) {
-			return local.changeDirectory(ctx, engine, dir, opts.SkillPaths, toolSetOn)
+		PrepareDirectory: func(dir string) (func(*agent.Engine) (tui.Directory, error), error) {
+			return local.prepareDirectory(ctx, dir, opts.SkillPaths, toolSetOn)
 		},
 		Upgrade:       upgrade,
 		InitialPrompt: opts.InitialPrompt,
