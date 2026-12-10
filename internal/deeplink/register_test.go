@@ -179,7 +179,7 @@ func TestEnsure(t *testing.T) {
 				}
 				return cmp.Or(tc.prepared, target), nil, tc.shell, nil
 			}
-			err := ensure(ctx, dir, exe, tc.terminal, h)
+			err := ensure(ctx, dir, exe, exe, tc.terminal, h)
 			if !errors.Is(err, tc.wantErr) || (err == nil) != (tc.wantErr == nil) {
 				t.Fatalf("ensure error = %v, want %v", err, tc.wantErr)
 			}
@@ -210,7 +210,7 @@ func TestEnsureAfterInterruptedInstall(t *testing.T) {
 			t.Run(fmt.Sprintf("cancelled %v then %s", cancelled, next), func(t *testing.T) {
 				dir := t.TempDir()
 				calls := 0
-				if err := ensure(context.Background(), dir, a, "", fakeHandler(&calls, true, nil)); err != nil {
+				if err := ensure(context.Background(), dir, a, a, "", fakeHandler(&calls, true, nil)); err != nil {
 					t.Fatal(err)
 				}
 				ctx, cancel := context.WithCancel(context.Background())
@@ -224,11 +224,11 @@ func TestEnsureAfterInterruptedInstall(t *testing.T) {
 						return false, errors.New("interrupted")
 					},
 				}
-				if err := ensure(ctx, dir, b, "", interrupted); (err == nil) != cancelled {
+				if err := ensure(ctx, dir, b, b, "", interrupted); (err == nil) != cancelled {
 					t.Fatalf("interrupted ensure error = %v", err)
 				}
 				calls = 0
-				if err := ensure(context.Background(), dir, next, "", fakeHandler(&calls, true, nil)); err != nil || calls != 1 {
+				if err := ensure(context.Background(), dir, next, next, "", fakeHandler(&calls, true, nil)); err != nil || calls != 1 {
 					t.Fatalf("ensure %s = %v with %d installs, want one install", next, err, calls)
 				}
 			})
@@ -278,11 +278,11 @@ func TestEnsureReportsRepeatedWriteFailureOnce(t *testing.T) {
 					return true, writeFile(target, data)
 				},
 			}
-			err := ensure(context.Background(), dir, "/usr/local/bin/bits", "", h)
+			err := ensure(context.Background(), dir, "/usr/local/bin/bits", "/usr/local/bin/bits", "", h)
 			if err == nil || !strings.HasPrefix(err.Error(), "replace "+entry+": ") {
 				t.Fatalf("first ensure error = %v, want it to name %s", err, entry)
 			}
-			if err := ensure(context.Background(), dir, "/usr/local/bin/bits", "", h); err != nil {
+			if err := ensure(context.Background(), dir, "/usr/local/bin/bits", "/usr/local/bin/bits", "", h); err != nil {
 				t.Fatalf("second ensure error = %v, want the failure reported once", err)
 			}
 		})
@@ -467,5 +467,66 @@ func TestRegisterIgnoresStampItCannotClear(t *testing.T) {
 	// The directory really was read-only: the failure stays recorded.
 	if s := loadStamp(filepath.Join(dir, stampFile)); s.Failure == "" {
 		t.Fatalf("stamp = %+v, want the failure still recorded", s)
+	}
+}
+
+// A chat holding the lock makes another skip clearing a recovered failure
+// along with the rest, and once it lets go the cleared failure is reported
+// again.
+func TestRegisterClearsRecoveredFailureUnderLock(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "cfg")
+	tmp := filepath.Join(root, "tmp")
+	exe := filepath.Join(root, "bin", "bits")
+	var calls int
+	h := fakeHandler(&calls, true, nil)
+	h.present = func(string, []byte) error { return nil }
+	resolves := func(path string) (string, error) { return path, nil }
+	fails := func(string) (string, error) { return "", os.ErrPermission }
+	if err := register(context.Background(), dir, exe, tmp, resolves, h); err != nil {
+		t.Fatal(err)
+	}
+	if err := register(context.Background(), dir, exe, tmp, fails, h); err == nil {
+		t.Fatal("register reported no failure to resolve")
+	}
+	reported := loadStamp(filepath.Join(dir, stampFile)).Failure
+
+	// Another chat holds the lock while this one resolves bits.
+	other := flock.New(filepath.Join(dir, stampFile+".lock"))
+	if locked, err := other.TryLock(); err != nil || !locked {
+		t.Fatalf("hold lock = %v, %v", locked, err)
+	}
+	// Releases the lock if the test stops before the other chat lets go.
+	t.Cleanup(func() {
+		if err := other.Unlock(); err != nil {
+			t.Error(err)
+		}
+	})
+	if err := register(context.Background(), dir, exe, tmp, resolves, h); err != nil {
+		t.Fatal(err)
+	}
+	if got := loadStamp(filepath.Join(dir, stampFile)).Failure; got != reported {
+		t.Fatalf("failure while the lock is held = %q, want %q kept for the next chat", got, reported)
+	}
+
+	// The other chat lets go once this one has resolved bits, before it
+	// checks the handler.
+	releasing := func(path string) (string, error) {
+		if err := other.Unlock(); err != nil {
+			t.Fatal(err)
+		}
+		return path, nil
+	}
+	if err := register(context.Background(), dir, exe, tmp, releasing, h); err != nil {
+		t.Fatal(err)
+	}
+	if got := loadStamp(filepath.Join(dir, stampFile)).Failure; got != "" {
+		t.Fatalf("failure after the handler was checked = %q, want it cleared", got)
+	}
+	if err := register(context.Background(), dir, exe, tmp, fails, h); err == nil {
+		t.Fatal("register did not report the failure again")
+	}
+	if calls != 1 {
+		t.Fatalf("install calls = %d, want 1", calls)
 	}
 }

@@ -267,7 +267,7 @@ func TestInstallHandler(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		if err := ensure(context.Background(), cfg, "/usr/local/bin/bits", "", h); err != nil {
+		if err := ensure(context.Background(), cfg, "/usr/local/bin/bits", "/usr/local/bin/bits", "", h); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := os.Stat(app); err != nil {

@@ -89,35 +89,26 @@ func register(ctx context.Context, dir, executable, tempDir string, resolve func
 	if isTransient {
 		return nil
 	}
-	// NOTE: clearing takes the registration lock apart from ensure and skips
-	// when another chat holds it, so a chat racing another can leave a
-	// recovered failure marked reported; the next identical failure is then
-	// not shown again. Links keep working; accepted as rare.
-	if err := withLock(dir, func(path string) error {
-		clearLocateFailure(path, executable)
-		return nil
-	}); err != nil {
-		return err
-	}
-	return ensure(ctx, dir, resolved, linkTerminal(), h)
+	return ensure(ctx, dir, executable, resolved, linkTerminal(), h)
 }
 
-// clearLocateFailure forgets that executable did not resolve, now that it
-// does, so the failure is reported again if it comes back. Failures of other
-// binaries, and install failures, stay recorded so they are still reported
-// once.
-func clearLocateFailure(path, executable string) {
+// loadRecovered loads the stamp at path, forgetting that launched did not
+// resolve, now that it does, so the failure is reported again if it comes
+// back. Failures of other binaries, and install failures, stay recorded so
+// they are still reported once.
+func loadRecovered(path, launched string) stamp {
 	s := loadStamp(path)
-	if !strings.HasPrefix(s.Failure, failurePrefix(executable)+locateFailed+": ") {
-		return
+	if !strings.HasPrefix(s.Failure, failurePrefix(launched)+locateFailed+": ") {
+		return s
 	}
 	s.Failure = ""
 	if err := saveStamp(path, s); err != nil {
-		// NOTE: a stamp that cannot be saved keeps the failure, which is then
-		// not reported again if it comes back. That beats failing a
-		// registration that works.
-		return
+		// NOTE: the failure then stays on disk unless the handler is
+		// installed again, and is not reported again if it comes back. That
+		// beats failing a registration that works.
+		return s
 	}
+	return s
 }
 
 // locate returns the path to register for executable, as resolve finds it,
@@ -155,12 +146,16 @@ func transient(executable, tempDir string) bool {
 	return false
 }
 
-// ensure installs the handler for executable and terminal unless the stamp in
-// dir shows it is in place. An empty terminal keeps the previous one. When it
-// did not become the default, the next chat tries again.
-func ensure(ctx context.Context, dir, executable, terminal string, h handler) error {
+// ensure installs the handler for executable, which launched resolved to, and
+// terminal unless the stamp in dir shows it is in place. An empty terminal
+// keeps the previous one. When it did not become the default, the next chat
+// tries again.
+func ensure(ctx context.Context, dir, launched, executable, terminal string, h handler) error {
 	return withLock(dir, func(path string) error {
-		installErr := replaceHandler(ctx, path, loadStamp(path), executable, terminal, h)
+		// Clearing under the same lock as the check means a busy lock skips
+		// both, so the handler is never verified while a recovered failure
+		// stays marked reported.
+		installErr := replaceHandler(ctx, path, loadRecovered(path, launched), executable, terminal, h)
 		// A chat that ended and cut the install short did not fail: the
 		// stamp is unverified, so the next chat retries.
 		if installErr == nil || ctx.Err() != nil {

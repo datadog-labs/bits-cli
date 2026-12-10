@@ -194,7 +194,7 @@ func TestEnsureReinstallsWhenDataDirectoryChanges(t *testing.T) {
 	h := handler{prepare: prepareHandler, install: installHandler, present: handlerPresent}
 	for _, data := range []string{t.TempDir(), t.TempDir()} {
 		t.Setenv("XDG_DATA_HOME", data)
-		if err := ensure(context.Background(), dir, "/usr/local/bin/bits", "", h); err != nil {
+		if err := ensure(context.Background(), dir, "/usr/local/bin/bits", "/usr/local/bin/bits", "", h); err != nil {
 			t.Fatal(err)
 		}
 		target := filepath.Join(data, "applications", desktopFile)
@@ -217,7 +217,7 @@ func TestEnsureRewritesDeletedEntry(t *testing.T) {
 	h := handler{prepare: prepareHandler, install: installHandler, present: handlerPresent}
 	target := filepath.Join(data, "applications", desktopFile)
 	for range 2 {
-		if err := ensure(context.Background(), dir, "/usr/local/bin/bits", "", h); err != nil {
+		if err := ensure(context.Background(), dir, "/usr/local/bin/bits", "/usr/local/bin/bits", "", h); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := os.Stat(target); err != nil {
@@ -239,7 +239,7 @@ func TestEnsureIgnoresToolWarnings(t *testing.T) {
 	t.Setenv("XDG_DATA_HOME", t.TempDir())
 	dir := filepath.Join(t.TempDir(), "cfg")
 	h := handler{prepare: prepareHandler, install: installHandler, present: handlerPresent}
-	if err := ensure(context.Background(), dir, "/usr/local/bin/bits", "", h); err != nil {
+	if err := ensure(context.Background(), dir, "/usr/local/bin/bits", "/usr/local/bin/bits", "", h); err != nil {
 		t.Fatal(err)
 	}
 	if s := loadStamp(filepath.Join(dir, stampFile)); !s.MimeDefault {
@@ -249,7 +249,7 @@ func TestEnsureIgnoresToolWarnings(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := ensure(context.Background(), dir, "/usr/local/bin/bits", "", h); err != nil {
+	if err := ensure(context.Background(), dir, "/usr/local/bin/bits", "/usr/local/bin/bits", "", h); err != nil {
 		t.Fatal(err)
 	}
 	rerun, err := os.ReadFile(log)
@@ -270,7 +270,7 @@ func TestEnsureUnregistrablePathKeepsEntry(t *testing.T) {
 	t.Setenv("XDG_DATA_HOME", data)
 	dir := filepath.Join(t.TempDir(), "cfg")
 	h := handler{prepare: prepareHandler, install: installHandler, present: handlerPresent}
-	if err := ensure(context.Background(), dir, "/usr/local/bin/bits", "", h); err != nil {
+	if err := ensure(context.Background(), dir, "/usr/local/bin/bits", "/usr/local/bin/bits", "", h); err != nil {
 		t.Fatal(err)
 	}
 	target := filepath.Join(data, "applications", desktopFile)
@@ -279,10 +279,10 @@ func TestEnsureUnregistrablePathKeepsEntry(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, path := range []string{"/opt/a=b/bits", "/opt/100%/bits"} {
-		if err := ensure(context.Background(), dir, path, "", h); err == nil {
+		if err := ensure(context.Background(), dir, path, path, "", h); err == nil {
 			t.Fatalf("ensure(%q) succeeded", path)
 		}
-		if err := ensure(context.Background(), dir, path, "", h); err != nil {
+		if err := ensure(context.Background(), dir, path, path, "", h); err != nil {
 			t.Fatalf("second ensure(%q) = %v, want the failure reported once", path, err)
 		}
 		after, err := os.ReadFile(target)
@@ -297,7 +297,7 @@ func TestEnsureUnregistrablePathKeepsEntry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := ensure(context.Background(), dir, "/usr/local/bin/bits", "", h); err != nil {
+	if err := ensure(context.Background(), dir, "/usr/local/bin/bits", "/usr/local/bin/bits", "", h); err != nil {
 		t.Fatal(err)
 	}
 	rerun, err := os.ReadFile(log)
