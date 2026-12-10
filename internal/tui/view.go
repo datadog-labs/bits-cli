@@ -52,9 +52,6 @@ func chatMouseMode() tea.MouseMode {
 // Alt-screen and mouse tracking, which were program options in Bubble Tea v1,
 // are now declared on the returned view.
 func (m *Model) View() tea.View {
-	if m.mode == ModeLogin && m.loginModel != nil {
-		return m.terminalView(m.loginModel.View())
-	}
 	v := tea.View{AltScreen: true, MouseMode: tea.MouseModeCellMotion, BackgroundColor: m.terminal.styles.Background}
 	switch m.mode {
 	case ModeTermInit:
@@ -75,11 +72,6 @@ func (m *Model) View() tea.View {
 		}
 		v.MouseMode = m.chatMouseMode
 		v.Content = m.chatView()
-	case ModeLogin:
-		// A valid login model returns above. Keep a bounded fallback for the
-		// defensive nil-model shutdown path rather than flashing a blank frame.
-		v.MouseMode = tea.MouseModeNone
-		v.Content = "loading…"
 	case ModeConversations:
 		if m.picker != nil {
 			v.Content = m.picker.View()
@@ -283,7 +275,7 @@ func (m *Model) layoutPopup() (string, image.Rectangle) {
 		return m.layoutExitCard()
 	case focusEditor:
 		return m.aboveInput(m.editor.MenuView(), m.editor.ContentOffset())
-	case focusPrompt, focusPicker, focusStatus, focusLogin:
+	case focusPrompt, focusPicker, focusStatus:
 	}
 	return "", image.Rectangle{}
 }

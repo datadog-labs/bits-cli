@@ -4,7 +4,6 @@ package tui
 
 import (
 	"context"
-	"errors"
 	"image"
 	"time"
 
@@ -18,8 +17,6 @@ import (
 	"github.com/datadog-labs/bits-cli/internal/tui/chat"
 	conversationview "github.com/datadog-labs/bits-cli/internal/tui/conversations"
 	"github.com/datadog-labs/bits-cli/internal/tui/editor"
-	"github.com/datadog-labs/bits-cli/internal/tui/graphics"
-	loginui "github.com/datadog-labs/bits-cli/internal/tui/login"
 	statusview "github.com/datadog-labs/bits-cli/internal/tui/status"
 	"github.com/datadog-labs/bits-cli/internal/tui/styles"
 	"github.com/datadog-labs/bits-cli/internal/update"
@@ -33,24 +30,9 @@ type Mode int
 const (
 	ModeTermInit Mode = iota
 	ModeChat
-	ModeLogin
 	ModeConversations
 	ModeStatus
 )
-
-// Session bundles the authenticated engine and optional Datadog read surfaces
-// created at startup or after OAuth login.
-type Session struct {
-	Engine    *agent.Engine
-	Entities  EntitySearcher
-	Catalog   cards.Catalog
-	Attention AttentionSource
-	Skills    SkillsLister
-}
-
-// SessionFactory constructs the authenticated chat session after startup login
-// has persisted credentials.
-type SessionFactory func(context.Context) (Session, error)
 
 // LogoutFunc removes the durable OAuth session and best-effort revokes its
 // grant. It matches auth.Logout without coupling the TUI to a concrete store.
@@ -132,15 +114,6 @@ type Model struct {
 	statusIdentity string
 	// currentUser is the login the welcome panel names; zero until fetched.
 	currentUser assistant.CurrentUser
-
-	// Startup login stays inside this root model so Bubble Tea owns the
-	// alternate screen continuously while switching from login to chat.
-	startupCtx      context.Context
-	startupTask     task
-	startupStopping bool
-	loginModel      *loginui.Model
-	sessionFactory  SessionFactory
-	startupErr      error
 
 	// state is the conversation's latest state, as the engine published it.
 	state agent.State
@@ -261,36 +234,24 @@ type Model struct {
 	initialPrompt string
 }
 
-// New builds the root model for the given engine. When the engine is bound to a
-// conversation, the model shows its id immediately and restores its history on
-// Init.
+// New builds the root model for the given engine. When the engine is bound to
+// a conversation, the model shows its id immediately and restores its history
+// on Init.
 func New(engine *agent.Engine, configs ...Config) *Model {
 	m := newShell()
-	m.attach(Session{Engine: engine})
+	m.attach(engine)
 	m.configure(configs)
 	return m
 }
 
-// attach binds the model to its session and subscribes to the engine's events
+// attach binds the model to its engine and subscribes to the engine's events
 // before any operation starts, so the pump started by initChat misses none.
-func (m *Model) attach(s Session) {
-	m.engine = s.Engine
-	if s.Entities != nil {
-		m.entitySearcher = s.Entities
-	}
-	if s.Catalog != nil {
-		m.catalog = s.Catalog
-	}
-	if s.Attention != nil {
-		m.attentionSource = s.Attention
-	}
-	if s.Skills != nil {
-		m.skills = s.Skills
-	}
-	m.widgets.origin = s.Engine.WebOrigin()
+func (m *Model) attach(engine *agent.Engine) {
+	m.engine = engine
+	m.widgets.origin = engine.WebOrigin()
 	m.list.SetLinks(m.links())
-	m.state = s.Engine.State()
-	m.events, m.unsubscribe = s.Engine.Subscribe()
+	m.state = engine.State()
+	m.events, m.unsubscribe = engine.Subscribe()
 }
 
 // links resolves transcript links: app routes on the engine's site, files in
@@ -318,22 +279,6 @@ func (m *Model) Detach() {
 	if m.unsubscribe != nil {
 		m.unsubscribe()
 	}
-}
-
-// NewWithLogin creates the same root TUI in login mode. On successful OAuth,
-// factory builds the engine and this model transitions to chat without ending
-// the Bubble Tea program or leaving the alternate screen.
-func NewWithLogin(ctx context.Context, loginModel *loginui.Model, factory SessionFactory, configs ...Config) *Model {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	m := newShell()
-	m.mode = ModeLogin
-	m.startupCtx = ctx
-	m.loginModel = loginModel
-	m.sessionFactory = factory
-	m.configure(configs)
-	return m
 }
 
 func (m *Model) configure(configs []Config) {
@@ -365,7 +310,7 @@ func (m *Model) configure(configs []Config) {
 func newShell() *Model {
 	theme := styles.Default(true)
 	m := &Model{
-		terminal:          terminal{styles: theme, images: &graphics.Queue{}, focused: true},
+		terminal:          newTerminal(),
 		editor:            editor.New(),
 		list:              chat.NewList(),
 		animActivity:      newAnimationTimeline(activityAnimInterval),
@@ -400,19 +345,6 @@ func (m *Model) ConversationID() string { return m.state.ConversationID }
 // LoggedOut show confirmation message after /logout is used
 func (m *Model) LoggedOut() bool { return m.loggedOut }
 
-// StartupError reports why login could not transition into chat. Cancellation
-// remains distinguishable from post-login client construction failures.
-func (m *Model) StartupError() error {
-	// The login model is kept until the handoff to chat, which a cancel prevents.
-	if m.loginModel != nil && m.loginModel.Canceled() {
-		return loginui.ErrCanceled
-	}
-	if m.startupErr != nil {
-		return m.startupErr
-	}
-	return nil
-}
-
 // applyStyles propagates one complete theme to every component that copies
 // style values. Keep this as the single fan-out point for theme changes.
 func (m *Model) applyStyles(theme styles.Theme) {
@@ -440,8 +372,7 @@ func (m *Model) applyStyles(theme styles.Theme) {
 }
 
 // setMode switches the top-level screen. It is the single entry point for mode
-// changes; Update relayouts after every handler, so a startup login can hand
-// control to chat without replacing or quitting the root model.
+// changes; Update relayouts after every handler.
 func (m *Model) setMode(mode Mode) {
 	if m.mode == ModeChat && mode != ModeChat {
 		m.selection.clear()
@@ -451,24 +382,22 @@ func (m *Model) setMode(mode Mode) {
 	m.mode = mode
 }
 
-// Init starts the active screen. Login owns initial color detection; a direct
-// chat startup and the later login-to-chat handoff both use initChat.
+// Init starts chat on a direct start; after login, adopt starts it instead.
+// The probe answers at once for a terminal that must not be asked, so
+// graphics.Unknown always means an answer is on its way.
 func (m *Model) Init() tea.Cmd {
-	if m.mode == ModeLogin {
-		if m.loginModel == nil {
-			m.startupErr = errors.New("startup login is unavailable")
-			return tea.Quit
-		}
-		// Probe during login so the logo is ready at the handoff to chat.
-		return tea.Batch(m.loginModel.Init(), m.queryGraphics())
-	}
-	return tea.Batch(m.initChat(), m.queryGraphics())
+	return tea.Batch(m.initChat(), m.terminal.graphics.Query())
 }
 
-// queryGraphics probes the terminal. One that must not be asked is known
-// unsupported at once, so Unknown always means an answer is on its way.
-func (m *Model) queryGraphics() tea.Cmd {
-	return m.terminal.graphics.Query()
+// adopt starts chat on the terminal that startup login probed, in the order a
+// direct start sees: Init, then the window size, which Bubble Tea sends only
+// once. Startup returns the chat from Update, so Bubble Tea never calls Init.
+func (m *Model) adopt(t terminal) tea.Cmd {
+	m.terminal = t
+	m.applyStyles(t.styles)
+	start := m.initChat()
+	_, resize := m.Update(tea.WindowSizeMsg{Width: t.width, Height: t.height})
+	return tea.Batch(start, resize)
 }
 
 // initChat focuses the editor, starts the engine event pump and, when

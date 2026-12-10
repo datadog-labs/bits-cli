@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"context"
 	"errors"
 	"reflect"
 	"slices"
@@ -21,6 +22,7 @@ import (
 	"github.com/datadog-labs/bits-cli/internal/assistant"
 	"github.com/datadog-labs/bits-cli/internal/tui/chat"
 	"github.com/datadog-labs/bits-cli/internal/tui/graphics"
+	loginui "github.com/datadog-labs/bits-cli/internal/tui/login"
 	"github.com/datadog-labs/bits-cli/internal/tui/splash"
 	"github.com/datadog-labs/bits-cli/internal/tui/styles"
 	"github.com/datadog-labs/bits-cli/internal/update"
@@ -334,14 +336,14 @@ func TestGraphicsStartupOverride(t *testing.T) {
 			for _, key := range []string{"TERM", "TERM_PROGRAM", "KITTY_WINDOW_ID", "GHOSTTY_RESOURCES_DIR", "TMUX", "STY", "ZELLIJ", "ZELLIJ_SESSION_NAME", "BITS_GRAPHICS"} {
 				t.Setenv(key, tc.env[key])
 			}
-			m := welcomeModel(100, 40)
-			m.mode = ModeLogin // Detection also runs before the login/chat handoff.
-			m.queryGraphics()
-			m.Update(tea.ColorProfileMsg{Profile: tc.profile})
-			m.Update(graphicsReply(graphics.ProbeID, "OK"))
-			_, cmd := m.Update(uv.PrimaryDeviceAttributesEvent{62})
-			if m.terminal.graphics.Support != tc.want || (cmd != nil) != (tc.want == graphics.Supported) {
-				t.Fatalf("support = %v, transmit = %v, want %v", m.terminal.graphics.Support, cmd != nil, tc.want)
+			// Detection runs during login, before the handoff to chat.
+			s := NewStartup(context.Background(), nil, loginui.New(context.Background(), nil), nil)
+			s.Init()
+			s.Update(tea.ColorProfileMsg{Profile: tc.profile})
+			s.Update(graphicsReply(graphics.ProbeID, "OK"))
+			_, cmd := s.Update(uv.PrimaryDeviceAttributesEvent{62})
+			if s.terminal.graphics.Support != tc.want || (cmd != nil) != (tc.want == graphics.Supported) {
+				t.Fatalf("support = %v, transmit = %v, want %v", s.terminal.graphics.Support, cmd != nil, tc.want)
 			}
 		})
 	}
@@ -428,7 +430,7 @@ func TestGraphicsReplyDrivesLogoForm(t *testing.T) {
 			}
 			m := welcomeModel(100, 40)
 			m.mode = ModeChat
-			m.queryGraphics()
+			m.terminal.graphics.Query()
 			m.terminal.graphics.Support = tc.before
 			for _, event := range tc.prior {
 				if _, cmd := m.Update(event); cmd != nil {
