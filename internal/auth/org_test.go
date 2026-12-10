@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/datadog-labs/bits-cli/internal/site"
 	"github.com/zalando/go-keyring"
 )
 
@@ -349,5 +350,33 @@ func TestNamedSessionRefusesSymlinkDir(t *testing.T) {
 	}
 	if _, err := loadSessionFileInRoot(path, root, true); err == nil || !strings.Contains(err.Error(), "symlink") {
 		t.Fatalf("loadSessionFileInRoot through symlink = %v, want symlink error", err)
+	}
+}
+
+func TestLoginCommandForSite(t *testing.T) {
+	t.Setenv(EnvOrg, "")
+	t.Setenv(site.EnvStagingSite, "https://login.staging.test")
+	t.Setenv(site.EnvStagingDomain, "staging.test")
+	t.Setenv(site.EnvStagingClientID, "staging-client")
+
+	tests := []struct {
+		name    string
+		org     string
+		siteURL string
+		want    string
+	}{
+		{name: "empty site", org: "eu", siteURL: "", want: "bits login --org eu"},
+		{name: "US1 omits site", org: "prod", siteURL: "https://api.datadoghq.com", want: "bits login --org prod"},
+		{name: "EU1 uses app host", org: "eu", siteURL: "https://api.datadoghq.eu", want: "bits login --org eu --site app.datadoghq.eu"},
+		{name: "US3 uses regional host", org: "us3", siteURL: "https://api.us3.datadoghq.com", want: "bits login --org us3 --site us3.datadoghq.com"},
+		{name: "staging maps API host to login host", org: "stg", siteURL: "https://api.staging.test", want: "bits login --org stg --site login.staging.test"},
+		{name: "default org with regional site", org: DefaultOrg, siteURL: "https://api.datadoghq.eu", want: "bits login --site app.datadoghq.eu"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := LoginCommandForSite(tt.org, tt.siteURL); got != tt.want {
+				t.Fatalf("LoginCommandForSite(%q, %q) = %q, want %q", tt.org, tt.siteURL, got, tt.want)
+			}
+		})
 	}
 }

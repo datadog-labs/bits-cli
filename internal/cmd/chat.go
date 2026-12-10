@@ -126,19 +126,26 @@ func printResumeHint(w io.Writer, opts ChatOptions) error {
 	return err
 }
 
-// Keep local access disabled and the bound login alias when resuming a
-// conversation.
+// Keep local access disabled and the bound authentication mode/login when
+// resuming a conversation.
 func resumeArgs(opts ChatOptions) []string {
 	if !agent.ValidConversationID(opts.ConversationID) {
 		return nil
 	}
 	var args []string
-	if opts.AuthMode == auth.ModeAuto && (!auth.IsDefaultOrg(opts.Org) || opts.PinDefaultOrg) {
-		org := opts.Org
-		if auth.IsDefaultOrg(org) {
-			org = auth.DefaultOrg
+	switch opts.AuthMode {
+	case auth.ModeAPIKey:
+		if opts.Site != "" {
+			args = append(args, "--auth", string(opts.AuthMode), "--site", opts.Site)
 		}
-		args = append(args, "--org", org)
+	case auth.ModeAuto:
+		if opts.OrgExplicit || !auth.IsDefaultOrg(opts.Org) || os.Getenv(auth.EnvOrg) != "" {
+			org := opts.Org
+			if auth.IsDefaultOrg(org) {
+				org = auth.DefaultOrg
+			}
+			args = append(args, "--org", org)
+		}
 	}
 	args = append(args, "--conversation", opts.ConversationID)
 	if opts.DisableLocalAccess {
@@ -283,12 +290,12 @@ func startupModelWithStore(ctx context.Context, opts ChatOptions, store auth.Cre
 			for _, skill := range opts.SkillPaths {
 				launch = append(launch, "--skill", skill)
 			}
-			if opts.AuthMode == auth.ModeAPIKey {
-				launch = append(launch, "--auth", string(opts.AuthMode), "--site", opts.Site)
-			}
 			config.ResumeCommand = func(id string) *tea.ProgramResume {
 				resumeOpts := opts
 				resumeOpts.ConversationID = id
+				// Terminal restarts are machine-invoked and may run under a
+				// different BITS_ORG, so always pin the resolved OAuth alias.
+				resumeOpts.OrgExplicit = true
 				args := resumeArgs(resumeOpts)
 				if args == nil {
 					return nil
@@ -320,7 +327,7 @@ func startupModelWithStore(ctx context.Context, opts ChatOptions, store auth.Cre
 	// An explicitly named org that has never been logged in fails fast rather
 	// than falling back to default or silently creating a typo slot.
 	if opts.OrgExplicit && !auth.IsDefaultOrg(opts.Org) && errors.Is(err, auth.ErrNoSession) {
-		return nil, missingOrgError(opts.Org, opts.PinDefaultOrg)
+		return nil, missingOrgError(opts.Org)
 	}
 
 	loginModel := loginui.New(ctx, func(loginCtx context.Context, site string, callbacks <-chan string, report func(loginui.BrowserStatus)) error {

@@ -240,6 +240,7 @@ func TestStartupStoredOAuthEntersChatWithConversation(t *testing.T) {
 
 func TestStartupReportsTerminalResumeCommand(t *testing.T) {
 	clearStagingEnv(t)
+	t.Setenv(auth.EnvOrg, "")
 	t.Setenv("BITS_FAKE_BACKEND", "")
 	t.Setenv("DD_API_KEY", "test-api-key")
 	t.Setenv("DD_APP_KEY", "test-app-key")
@@ -261,12 +262,12 @@ func TestStartupReportsTerminalResumeCommand(t *testing.T) {
 	}{
 		{"new conversation", ChatOptions{}, nil},
 		{"invalid conversation", ChatOptions{ConversationID: "conversation-1"}, nil},
-		{"saved conversation", ChatOptions{ConversationID: id, InitialPrompt: "do not replay me"}, []string{"--conversation", id}},
+		{"saved conversation", ChatOptions{ConversationID: id, InitialPrompt: "do not replay me"}, []string{"--org", auth.DefaultOrg, "--conversation", id}},
 		{"named org", ChatOptions{ConversationID: id, Org: "staging"}, []string{"--org", "staging", "--conversation", id}},
-		{"pinned default org", ChatOptions{ConversationID: id, Org: auth.DefaultOrg, PinDefaultOrg: true}, []string{"--org", auth.DefaultOrg, "--conversation", id}},
-		{"Datadog only", ChatOptions{ConversationID: id, DisableLocalAccess: true}, []string{"--conversation", id, "--disable-local-access"}},
+		{"explicit default org", ChatOptions{ConversationID: id, Org: auth.DefaultOrg, OrgExplicit: true}, []string{"--org", auth.DefaultOrg, "--conversation", id}},
+		{"Datadog only", ChatOptions{ConversationID: id, DisableLocalAccess: true}, []string{"--org", auth.DefaultOrg, "--conversation", id, "--disable-local-access"}},
 		{"API keys", ChatOptions{ConversationID: id, AuthMode: auth.ModeAPIKey, Site: "https://api.datadoghq.eu"}, []string{"--auth", "api-key", "--site", "https://api.datadoghq.eu", "--conversation", id}},
-		{"skills and fresh session settings", ChatOptions{ConversationID: id, SkillPaths: []string{skill}, PermissionsMode: agent.ModeSkipPermissions, InferenceMode: assistant.InferenceModeFast}, []string{"--skill", skill, "--conversation", id}},
+		{"skills and fresh session settings", ChatOptions{ConversationID: id, SkillPaths: []string{skill}, PermissionsMode: agent.ModeSkipPermissions, InferenceMode: assistant.InferenceModeFast}, []string{"--skill", skill, "--org", auth.DefaultOrg, "--conversation", id}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
@@ -487,28 +488,36 @@ func TestDeepLinksReportWithoutRegistration(t *testing.T) {
 func TestPrintResumeHintPreservesOrg(t *testing.T) {
 	const id = "3fa85f64-5717-4562-b3fc-2c963f66afa6"
 	tests := []struct {
-		name string
-		opts ChatOptions
-		want string
+		name   string
+		envOrg string
+		opts   ChatOptions
+		want   string
 	}{
 		{
-			name: "default org omitted when not pinned",
+			name: "default org omitted when BITS_ORG unset",
 			opts: ChatOptions{AuthMode: auth.ModeAuto, Org: auth.DefaultOrg, ConversationID: id},
 			want: "Resume this conversation with: bits --conversation " + id + "\n",
 		},
 		{
-			name: "default org preserved when pinned",
-			opts: ChatOptions{AuthMode: auth.ModeAuto, Org: auth.DefaultOrg, PinDefaultOrg: true, ConversationID: id},
-			want: "Resume this conversation with: bits --org default --conversation " + id + "\n",
+			name:   "default org preserved when BITS_ORG set",
+			envOrg: "staging",
+			opts:   ChatOptions{AuthMode: auth.ModeAuto, Org: auth.DefaultOrg, ConversationID: id},
+			want:   "Resume this conversation with: bits --org default --conversation " + id + "\n",
 		},
 		{
 			name: "named org preserved",
 			opts: ChatOptions{AuthMode: auth.ModeAuto, Org: "staging", ConversationID: id},
 			want: "Resume this conversation with: bits --org staging --conversation " + id + "\n",
 		},
+		{
+			name: "api-key auth and site preserved",
+			opts: ChatOptions{AuthMode: auth.ModeAPIKey, Site: "https://api.datadoghq.eu", ConversationID: id},
+			want: "Resume this conversation with: bits --auth api-key --site https://api.datadoghq.eu --conversation " + id + "\n",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv(auth.EnvOrg, tt.envOrg)
 			var out bytes.Buffer
 			if err := printResumeHint(&out, tt.opts); err != nil {
 				t.Fatal(err)

@@ -25,7 +25,6 @@ type ChatOptions struct {
 	AuthMode        auth.Mode
 	Org             string
 	OrgExplicit     bool
-	PinDefaultOrg   bool
 	Site            string
 	PermissionsMode agent.PermissionsMode
 	// DisableLocalAccess opens no workspace, so the session reaches only Datadog.
@@ -91,11 +90,11 @@ func newRootCommand(invoked *bool, stdout, stderr io.Writer) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			org, orgExplicit, pinDefault, err := validateOrgSelection(mode, opts.Org, command.Flags().Changed("org"))
+			org, orgExplicit, err := validateOrgSelection(mode, opts.Org, command.Flags().Changed("org"))
 			if err != nil {
 				return err
 			}
-			site, err := resolveSiteSelection(mode, opts.Site, command.Flags().Changed("site"), org, pinDefault)
+			site, err := resolveSiteSelection(mode, opts.Site, command.Flags().Changed("site"), org)
 			if err != nil {
 				return err
 			}
@@ -106,7 +105,6 @@ func newRootCommand(invoked *bool, stdout, stderr io.Writer) *cobra.Command {
 			opts.AuthMode = mode
 			opts.Org = org
 			opts.OrgExplicit = orgExplicit
-			opts.PinDefaultOrg = pinDefault
 			opts.PermissionsMode = permissions
 			opts = withEnvironment(opts)
 			if turbo {
@@ -161,13 +159,13 @@ func promptArgs(_ *cobra.Command, args []string) error {
 	return nil
 }
 
-func resolveSiteSelection(mode auth.Mode, raw string, siteChanged bool, org string, pinDefault bool) (string, error) {
+func resolveSiteSelection(mode auth.Mode, raw string, siteChanged bool, org string) (string, error) {
 	siteSet := siteChanged && strings.TrimSpace(raw) != ""
 	switch {
 	case mode == auth.ModeAPIKey && !siteSet:
 		return "", fmt.Errorf("--auth %s requires --site", auth.ModeAPIKey)
 	case mode == auth.ModeAuto && siteChanged:
-		return "", fmt.Errorf("--site requires --auth %s; use `%s --site` for OAuth", auth.ModeAPIKey, auth.LoginCommand(org, pinDefault))
+		return "", fmt.Errorf("--site requires --auth %s; use `%s --site` for OAuth", auth.ModeAPIKey, auth.LoginCommand(org))
 	case mode == auth.ModeAPIKey:
 		return auth.NormalizeAPISite(raw)
 	}

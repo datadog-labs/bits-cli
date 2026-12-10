@@ -46,7 +46,7 @@ func newACPCommand(invoked *bool, stdout, stderr io.Writer) *cobra.Command {
 			if login {
 				return runLogin(command.Context(), LoginOptions{Site: site, Org: org}, stderr)
 			}
-			return runACP(command.Context(), store, org, orgExplicit, shouldPinDefaultOrg(flagChanged), site, os.Stdin, stdout, stderr)
+			return runACP(command.Context(), store, org, orgExplicit, site, os.Stdin, stdout, stderr)
 		},
 	}
 	command.Flags().BoolVar(&login, loginFlag, false, "sign in to Datadog, then exit")
@@ -57,9 +57,9 @@ func newACPCommand(invoked *bool, stdout, stderr io.Writer) *cobra.Command {
 	return command
 }
 
-func runACP(ctx context.Context, store auth.CredentialStore, org string, orgExplicit, pinDefault bool, site string, in io.Reader, out, stderr io.Writer) error {
+func runACP(ctx context.Context, store auth.CredentialStore, org string, orgExplicit bool, site string, in io.Reader, out, stderr io.Writer) error {
 	log := slog.New(slog.NewTextHandler(stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))
-	opts := ChatOptions{AuthMode: auth.ModeAuto, Org: org, OrgExplicit: orgExplicit, PinDefaultOrg: pinDefault, PermissionsMode: agent.ModeManual}
+	opts := ChatOptions{AuthMode: auth.ModeAuto, Org: org, OrgExplicit: orgExplicit, PermissionsMode: agent.ModeManual}
 	backendFor := func(ctx context.Context) (agent.Backend, error) { return newBackend(ctx, opts, store) }
 	if os.Getenv("BITS_FAKE_BACKEND") == "1" {
 		// One fake for every session, so one loads what another prompted.
