@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"unicode/utf8"
 
 	tea "charm.land/bubbletea/v2"
 
@@ -67,10 +68,10 @@ func resolveDirectory(base, argument string) (string, error) {
 	if !filepath.IsAbs(path) {
 		path = base + string(filepath.Separator) + path
 	}
-	// The path as typed is checked too: cleaning alone would accept
-	// missing/../dir, which cd in a shell rejects.
-	info, err := os.Stat(path)
-	if path = filepath.Clean(path); err == nil {
+	err := parentsExist(path)
+	path = filepath.Clean(path)
+	var info fs.FileInfo
+	if err == nil {
 		info, err = os.Stat(path)
 	}
 	if err == nil && !info.IsDir() {
@@ -89,6 +90,31 @@ func resolveDirectory(base, argument string) (string, error) {
 	default:
 		return "", err
 	}
+}
+
+// parentsExist checks that each directory a .. in the absolute path steps
+// out of exists, as cd in a shell does. Cleaning the path, and Windows when
+// it opens one, drop missing/.. without looking.
+func parentsExist(path string) error {
+	prefix := filepath.VolumeName(path)
+	rest := path[len(prefix):]
+	if rest != "" && os.IsPathSeparator(rest[0]) {
+		prefix += string(filepath.Separator)
+	}
+	dir := prefix
+	for _, part := range strings.FieldsFunc(rest, func(r rune) bool { return r < utf8.RuneSelf && os.IsPathSeparator(byte(r)) }) {
+		if part == ".." {
+			info, err := os.Stat(dir)
+			if err != nil {
+				return err
+			}
+			if !info.IsDir() {
+				return errors.New("not a directory")
+			}
+		}
+		dir = filepath.Join(dir, part)
+	}
+	return nil
 }
 
 // listable reports why the directory at path cannot be listed, if it cannot.
