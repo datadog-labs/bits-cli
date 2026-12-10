@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"runtime"
 	"strings"
 	"sync"
 	"unicode"
@@ -104,7 +105,7 @@ func printResumeHint(w io.Writer, opts ChatOptions, dir string) error {
 	}
 	command := "bits --conversation " + opts.ConversationID
 	if dir != "" {
-		command = "cd " + shellQuote(dir) + " && " + command
+		command = changeDirCommand(runtime.GOOS, dir) + command
 	}
 	if opts.DisableLocalAccess {
 		command += " --" + disableLocalAccessFlag
@@ -113,16 +114,31 @@ func printResumeHint(w io.Writer, opts ChatOptions, dir string) error {
 	return err
 }
 
-// shellQuote single-quotes s for POSIX shells. Control characters become ?,
-// so a directory name cannot write terminal escapes into the hint.
-func shellQuote(s string) string {
-	s = strings.Map(func(r rune) rune {
+// changeDirCommand returns the shell prefix that changes into dir before the
+// resume command: PowerShell on Windows, where Windows PowerShell 5.1 has no
+// &&, and a POSIX shell elsewhere. dir is single-quoted for that shell, and
+// control characters become ?, so a directory name cannot write terminal
+// escapes into the hint.
+func changeDirCommand(goos, dir string) string {
+	dir = strings.Map(func(r rune) rune {
 		if unicode.IsControl(r) {
 			return '?'
 		}
 		return r
-	}, s)
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+	}, dir)
+	if goos == "windows" {
+		// PowerShell reads the curly single quotes as quotes too; doubling
+		// one keeps it literal.
+		var quoted strings.Builder
+		for _, r := range dir {
+			if strings.ContainsRune("'\u2018\u2019\u201a\u201b", r) {
+				quoted.WriteRune(r)
+			}
+			quoted.WriteRune(r)
+		}
+		return "Set-Location -LiteralPath '" + quoted.String() + "'; "
+	}
+	return "cd '" + strings.ReplaceAll(dir, "'", `'\''`) + "' && "
 }
 
 // deepLinks registers the link handler once a chat has sent to the backend,

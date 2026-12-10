@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -241,8 +242,20 @@ func TestPrintResumeHintOnlyForValidConversationID(t *testing.T) {
 	if err := printResumeHint(&out, ChatOptions{ConversationID: valid}, "/tmp/it's a dir\x1b[2J"); err != nil {
 		t.Fatal(err)
 	}
-	if want := `Resume this conversation with: cd '/tmp/it'\''s a dir?[2J' && bits --conversation ` + valid + "\n"; out.String() != want {
+	if want := "Resume this conversation with: " + changeDirCommand(runtime.GOOS, "/tmp/it's a dir\x1b[2J") + "bits --conversation " + valid + "\n"; out.String() != want {
 		t.Fatalf("hint after /cd = %q, want %q", out.String(), want)
+	}
+	for goos, want := range map[string]string{
+		"linux":   `cd '/tmp/it'\''s a dir?[2J' && `,
+		"windows": "Set-Location -LiteralPath 'C:\\it''s a \u2019\u2019dir?[2J'; ",
+	} {
+		dir := "/tmp/it's a dir\x1b[2J"
+		if goos == "windows" {
+			dir = "C:\\it's a \u2019dir\x1b[2J"
+		}
+		if got := changeDirCommand(goos, dir); got != want {
+			t.Fatalf("%s: change directory = %q, want %q", goos, got, want)
+		}
 	}
 
 	for name, id := range map[string]string{
