@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -62,6 +63,8 @@ type Session struct {
 	LoginID      string    `json:"login_id,omitempty"`
 	Site         string    `json:"site"`
 	WebOrigin    string    `json:"web_origin,omitempty"`
+	OrgUUID      string    `json:"org_uuid,omitempty"`
+	OrgName      string    `json:"org_name,omitempty"`
 	ClientID     string    `json:"client_id"`
 	AccessToken  string    `json:"access_token"`
 	TokenType    string    `json:"token_type"`
@@ -549,19 +552,57 @@ func keyringSaveAccount(account string, session Session) error {
 }
 
 func saveKeyringSession(service, account string, session Session) error {
-	raw, err := json.Marshal(session)
+	raw, err := marshalKeyringSession(session)
 	if err != nil {
 		return fmt.Errorf("encode OAuth session: %w", err)
 	}
-	// go-keyring limits a Windows credential value to 2560 bytes. The whole
-	// session is one value, so larger token pairs will make Set fail.
-	if err := keyring.Set(service, account, string(raw)); err != nil {
+	err = keyring.Set(service, account, string(raw))
+	if errors.Is(err, keyring.ErrSetDataTooBig) && (session.OrgName != "" || session.OrgUUID != "") {
+		trimmed := session
+		if trimmed.OrgName != "" {
+			trimmed.OrgName = ""
+			if trimmedRaw, mErr := json.Marshal(trimmed); mErr == nil {
+				err = keyring.Set(service, account, string(trimmedRaw))
+			}
+		}
+		if errors.Is(err, keyring.ErrSetDataTooBig) && trimmed.OrgUUID != "" {
+			trimmed.OrgUUID = ""
+			if trimmedRaw, mErr := json.Marshal(trimmed); mErr == nil {
+				err = keyring.Set(service, account, string(trimmedRaw))
+			}
+		}
+	}
+	if err != nil {
 		if errors.Is(err, keyring.ErrSetDataTooBig) {
 			return fmt.Errorf("OAuth session is too large for the OS credential store: %w", err)
 		}
 		return fmt.Errorf("write OAuth session to OS credential store: %w", err)
 	}
 	return nil
+}
+
+// marshalKeyringSession trims optional org metadata before writing on Windows
+// when the encoded session would exceed Credential Manager's 2560-byte cap.
+func marshalKeyringSession(session Session) ([]byte, error) {
+	fits := func(n int) bool {
+		return runtime.GOOS != "windows" || n <= 2560
+	}
+	raw, err := json.Marshal(session)
+	if err != nil || fits(len(raw)) {
+		return raw, err
+	}
+	if session.OrgName != "" {
+		session.OrgName = ""
+		raw, err = json.Marshal(session)
+		if err != nil || fits(len(raw)) {
+			return raw, err
+		}
+	}
+	if session.OrgUUID != "" {
+		session.OrgUUID = ""
+		raw, err = json.Marshal(session)
+	}
+	return raw, err
 }
 
 func keyringDeleteAccount(account string) error {

@@ -109,12 +109,28 @@ func runAuthStatus(org, source string, store auth.Store, stdout io.Writer) error
 	if webOrigin := escape.SingleLine(session.WebOrigin); webOrigin != "" {
 		lines = append(lines, fmt.Sprintf("%-14s %s", "Web origin:", webOrigin))
 	}
+	if ddOrg := formatDatadogOrg(session.OrgName, session.OrgUUID); ddOrg != "" {
+		lines = append(lines, fmt.Sprintf("%-14s %s", "Datadog org:", ddOrg))
+	}
 	lines = append(lines,
 		fmt.Sprintf("%-14s %s", "Token status:", formatTokenStatus(session, time.Now())),
 		fmt.Sprintf("%-14s %s", "Storage:", location),
 	)
 	_, err = fmt.Fprintln(stdout, strings.Join(lines, "\n"))
 	return err
+}
+
+func formatDatadogOrg(name, uuid string) string {
+	cleanName := escape.SingleLine(name)
+	cleanUUID := escape.SingleLine(uuid)
+	switch {
+	case cleanName != "" && cleanUUID != "":
+		return fmt.Sprintf("%s (%s)", cleanName, cleanUUID)
+	case cleanName != "":
+		return cleanName
+	default:
+		return cleanUUID
+	}
 }
 
 func missingOrgError(org string) error {

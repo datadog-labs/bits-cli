@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/datadog-labs/bits-cli/internal/site"
 	"github.com/zalando/go-keyring"
 )
 
@@ -294,21 +295,25 @@ func TestMultiOrgRefreshReplaceAndLogoutIsolation(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg.AuthorizeURL = server.URL + "/authorize"
-	if _, err := login(ctx, cfg, LoginOptions{
+	loggedIn, err := login(ctx, cfg, LoginOptions{
 		Store:      stgStore,
 		HTTPClient: client,
 		OpenURL: func(raw string) error {
 			u, _ := url.Parse(raw)
 			q := u.Query()
-			cb := q.Get("redirect_uri") + "?code=code-1&domain=us3.datadoghq.com&state=" + url.QueryEscape(q.Get("state"))
+			cb := q.Get("redirect_uri") + "?code=code-1&domain=us3.datadoghq.com&dd_oid=11111111-2222-3333-4444-555555555555&dd_org_name=Staging+Org&state=" + url.QueryEscape(q.Get("state"))
 			resp, err := http.Get(cb) //nolint:gosec // loopback test callback
 			if err != nil {
 				return err
 			}
 			return resp.Body.Close()
 		},
-	}); err != nil {
+	})
+	if err != nil {
 		t.Fatalf("replacement login staging: %v", err)
+	}
+	if loggedIn.OrgUUID != "11111111-2222-3333-4444-555555555555" || loggedIn.OrgName != "Staging Org" {
+		t.Fatalf("logged in org metadata = (%q, %q)", loggedIn.OrgUUID, loggedIn.OrgName)
 	}
 	if _, err := stgSrc1.AccessToken(ctx); !errors.Is(err, ErrSessionReplaced) {
 		t.Fatalf("stgSrc1 after replacement = %v, want ErrSessionReplaced", err)
@@ -356,5 +361,111 @@ func TestNamedSessionRefusesSymlinkDir(t *testing.T) {
 	}
 	if _, err := loadSessionFileInRoot(path, root, true); err == nil || !strings.Contains(err.Error(), "symlink") {
 		t.Fatalf("loadSessionFileInRoot through symlink = %v, want symlink error", err)
+	}
+}
+
+func TestListCandidateOrgsAndResolveByUUID(t *testing.T) {
+	noStagingEnv(t)
+	dir := t.TempDir()
+	sessionsDir := filepath.Join(dir, sessionsDirName)
+	if err := os.MkdirAll(sessionsDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{
+		"session-staging.lock",
+		"session-staging.json",
+		"session-alpha.json",
+		"session-Invalid.lock",
+		"other.txt",
+	} {
+		if err := os.WriteFile(filepath.Join(sessionsDir, name), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := listCandidateOrgsInDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{DefaultOrg, "alpha", "staging"}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("listCandidateOrgsInDir = %v, want %v", got, want)
+	}
+
+	const (
+		us1Org  = "11111111-2222-3333-4444-555555555555"
+		us3Org  = "22222222-3333-4444-5555-666666666666"
+		sameOrg = "33333333-4444-5555-6666-777777777777"
+		missing = "99999999-9999-9999-9999-999999999999"
+	)
+	base := map[string]Session{
+		DefaultOrg: {Site: "https://api.datadoghq.com", OrgUUID: us1Org},
+		"staging":  {Site: "https://api.us3.datadoghq.com", OrgUUID: us3Org},
+		"admin":    {Site: "https://api.datadoghq.com", OrgUUID: sameOrg},
+		"readonly": {Site: "https://api.datadoghq.com", OrgUUID: sameOrg},
+	}
+	candidates := []string{DefaultOrg, "admin", "readonly", "staging"}
+	load := func(org string) (Session, error) {
+		s, ok := base[org]
+		if !ok {
+			return Session{}, ErrNoSession
+		}
+		return s, nil
+	}
+
+	tests := []struct {
+		name      string
+		orgUUID   string
+		preferred string
+		wantOrg   string
+		wantErr   error
+	}{
+		{name: "single match", orgUUID: us3Org, wantOrg: "staging"},
+		{name: "default match", orgUUID: us1Org, wantOrg: DefaultOrg},
+		{name: "ambiguous org without preference", orgUUID: sameOrg, wantErr: ErrAmbiguousOrg},
+		{name: "ambiguous org broken by preferred", orgUUID: sameOrg, preferred: "readonly", wantOrg: "readonly"},
+		{name: "no match", orgUUID: missing, wantErr: ErrNoMatchingOrg},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			org, _, err := resolveOrgByUUID(tt.orgUUID, tt.preferred, candidates, load)
+			if tt.wantErr != nil {
+				if !errors.Is(err, tt.wantErr) {
+					t.Fatalf("got (%q, %v), want error %v", org, err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil || org != tt.wantOrg {
+				t.Fatalf("got (%q, %v), want %q", org, err, tt.wantOrg)
+			}
+		})
+	}
+
+	// Unreadable default or preferred alias surfaces instead of switching accounts.
+	readErr := errors.New("keyring unavailable")
+	if _, _, err := resolveOrgByUUID(us1Org, "", []string{DefaultOrg, "staging"}, func(org string) (Session, error) {
+		if org == DefaultOrg {
+			return Session{}, readErr
+		}
+		return Session{Site: "https://api.datadoghq.com", OrgUUID: us1Org}, nil
+	}); !errors.Is(err, readErr) {
+		t.Fatalf("unreadable default = %v, want %v", err, readErr)
+	}
+	if _, _, err := resolveOrgByUUID(us1Org, "staging", []string{DefaultOrg, "staging"}, func(org string) (Session, error) {
+		if org == "staging" {
+			return Session{}, readErr
+		}
+		return Session{Site: "https://api.datadoghq.com", OrgUUID: us1Org}, nil
+	}); !errors.Is(err, readErr) {
+		t.Fatalf("unreadable preferred = %v, want %v", err, readErr)
+	}
+
+	// Configured staging callback domain is accepted as bare host or https URL.
+	t.Setenv(site.EnvStagingSite, "https://login.staging.test")
+	t.Setenv(site.EnvStagingDomain, "staging.test")
+	t.Setenv(site.EnvStagingClientID, "staging-client")
+	for _, raw := range []string{"staging.test", "https://staging.test"} {
+		if host, err := ValidateSiteHost(raw); err != nil || host != "staging.test" {
+			t.Fatalf("ValidateSiteHost(%q) = (%q, %v), want staging.test", raw, host, err)
+		}
 	}
 }
