@@ -68,9 +68,9 @@ func (m *Model) splashPanel() (string, int) {
 		runtime = m.engine.Status()
 	}
 	key := splashCacheKey{
-		width:     m.width,
-		isDark:    m.styles.IsDark,
-		graphics:  m.graphics.Support,
+		width:     m.terminal.width,
+		isDark:    m.terminal.styles.IsDark,
+		graphics:  m.terminal.graphics.Support,
 		version:   m.version,
 		workspace: m.workspaceLabel(),
 		user:      m.currentUser,
@@ -82,13 +82,13 @@ func (m *Model) splashPanel() (string, int) {
 		return m.splash.panel, m.splash.height
 	}
 	body := m.splashPanelBody()
-	height := lipgloss.Height(body) + m.styles.Panel.Frame.GetVerticalFrameSize()
+	height := lipgloss.Height(body) + m.terminal.styles.Panel.Frame.GetVerticalFrameSize()
 	// The splash box edges the composer, not the panels: the two frame the same
 	// column, so the border is read off Input.Block rather than copied.
-	panel := m.styles.Panel.Frame.
+	panel := m.terminal.styles.Panel.Frame.
 		Width(m.welcomePanelWidth()).
-		MarginLeft(max(0, m.styles.Panel.HorizontalMargin)).
-		BorderForeground(m.styles.Input.Block.GetBorderTopForeground()).
+		MarginLeft(max(0, m.terminal.styles.Panel.HorizontalMargin)).
+		BorderForeground(m.terminal.styles.Input.Block.GetBorderTopForeground()).
 		Render(body)
 	m.splash = splashCache{key: key, panel: panel, height: height}
 	return panel, height
@@ -102,20 +102,20 @@ func (m *Model) splashPanelHeight() int {
 // welcomePanelWidth spans the terminal less the panel margin. Panel.MaxWidth is
 // not applied: this is a banner, not a centered dialog.
 func (m *Model) welcomePanelWidth() int {
-	return max(1, m.width-2*max(0, m.styles.Panel.HorizontalMargin))
+	return max(1, m.terminal.width-2*max(0, m.terminal.styles.Panel.HorizontalMargin))
 }
 
 func (m *Model) welcomeContentWidth() int {
-	return max(1, m.welcomePanelWidth()-m.styles.Panel.Frame.GetHorizontalFrameSize())
+	return max(1, m.welcomePanelWidth()-m.terminal.styles.Panel.Frame.GetHorizontalFrameSize())
 }
 
 // welcomeLogo returns the image once the terminal answers the graphics probe,
 // the wordmark otherwise. Both are splash.Rows tall.
 func (m *Model) welcomeLogo() string {
-	if m.graphics.Support == graphics.Supported {
+	if m.terminal.graphics.Support == graphics.Supported {
 		return splash.Placeholder()
 	}
-	return m.styles.Logo.Render(splash.Wordmark())
+	return m.terminal.styles.Logo.Render(splash.Wordmark())
 }
 
 func (m *Model) splashPanelView() string {
@@ -128,7 +128,7 @@ func (m *Model) splashPanelBody() string {
 	if facts := m.welcomeFacts(width - welcomeLogoWidth - welcomeGap); facts != "" {
 		return lipgloss.JoinHorizontal(lipgloss.Center, m.welcomeLogo(), strings.Repeat(" ", welcomeGap), facts)
 	}
-	notice := textwrap.WrapProseText(width, aiNotice, m.styles.Text.Secondary)
+	notice := textwrap.WrapProseText(width, aiNotice, m.terminal.styles.Text.Secondary)
 	return lipgloss.JoinVertical(lipgloss.Left, m.welcomeLogo(), "", notice)
 }
 
@@ -142,10 +142,10 @@ func (m *Model) welcomeFacts(width int) string {
 		runtime = m.engine.Status()
 	}
 
-	name := m.styles.Text.Primary.Bold(true).Render("bits")
+	name := m.terminal.styles.Text.Primary.Bold(true).Render("bits")
 	if m.version != "" {
 		// As given: module versions already carry a "v".
-		name += m.styles.Text.Secondary.Render(" " + m.version)
+		name += m.terminal.styles.Text.Secondary.Render(" " + m.version)
 	}
 	lines := []string{ansi.Truncate(name, width, "…")}
 
@@ -159,10 +159,10 @@ func (m *Model) welcomeFacts(width int) string {
 			continue
 		}
 		value = ansi.Truncate(escape.SingleLine(value), width, "…")
-		lines = append(lines, m.styles.Text.Secondary.Render(value))
+		lines = append(lines, m.terminal.styles.Text.Secondary.Render(value))
 	}
 	lines = append(lines, "")
-	lines = append(lines, textwrap.WrapProse(width, aiNotice, m.styles.Text.Secondary)...)
+	lines = append(lines, textwrap.WrapProse(width, aiNotice, m.terminal.styles.Text.Secondary)...)
 	return strings.Join(lines, "\n")
 }
 
@@ -357,18 +357,18 @@ func (m *Model) headerView() string {
 		if m.attentionFocused() {
 			hint = attentionHint
 		}
-		block = m.resume.viewFocused(m.styles, width, m.resumeVisibleRows(), !m.attentionFocused(), false) +
-			"\n\n" + m.attention.view(m.styles, width, attRows, m.attentionFocused(), m.resumeFocusable()) +
-			"\n" + offerHint(m.styles, width, hint)
+		block = m.resume.viewFocused(m.terminal.styles, width, m.resumeVisibleRows(), !m.attentionFocused(), false) +
+			"\n\n" + m.attention.view(m.terminal.styles, width, attRows, m.attentionFocused(), m.resumeFocusable()) +
+			"\n" + offerHint(m.terminal.styles, width, hint)
 	case attRows > 0:
-		block = m.attention.view(m.styles, width, attRows, true, false) +
-			"\n" + offerHint(m.styles, width, attentionHint)
+		block = m.attention.view(m.terminal.styles, width, attRows, true, false) +
+			"\n" + offerHint(m.terminal.styles, width, attentionHint)
 	case m.showResume():
-		block = m.resume.view(m.styles, width, m.resumeVisibleRows())
+		block = m.resume.view(m.terminal.styles, width, m.resumeVisibleRows())
 	default:
 		return header
 	}
-	return header + "\n\n" + lipgloss.NewStyle().MarginLeft(max(0, m.styles.Panel.HorizontalMargin)).Render(block)
+	return header + "\n\n" + lipgloss.NewStyle().MarginLeft(max(0, m.terminal.styles.Panel.HorizontalMargin)).Render(block)
 }
 
 // upgradePrompt is the update offer. Until answered it takes the resume
@@ -438,14 +438,14 @@ func (m *Model) upgradeView(width int) string {
 	offer := m.upgrade.offer
 	title := "Bits " + offer.Latest + " is available. You're on " + offer.Current + "."
 	lines := []string{
-		ansi.Truncate(m.styles.Text.Primary.Bold(true).Render(title), width, "…"),
+		ansi.Truncate(m.terminal.styles.Text.Primary.Bold(true).Render(title), width, "…"),
 		"",
 	}
 	for i, label := range upgradeChoices {
 		if i > 0 {
 			lines = append(lines, "")
 		}
-		lines = append(lines, offerRow(m.styles, width, i == m.upgrade.cursor, label, ""))
+		lines = append(lines, offerRow(m.terminal.styles, width, i == m.upgrade.cursor, label, ""))
 	}
-	return strings.Join(append(lines, "", offerHint(m.styles, width, upgradeHint)), "\n")
+	return strings.Join(append(lines, "", offerHint(m.terminal.styles, width, upgradeHint)), "\n")
 }

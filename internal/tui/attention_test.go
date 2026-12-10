@@ -53,7 +53,7 @@ func TestAttentionAndResumeFitTheViewport(t *testing.T) {
 	m.resume = *resumeFixture(8)
 	sawBoth, sawResumeOnly := false, false
 	for height := 50; height >= 1; height-- {
-		m.height = height
+		m.terminal.height = height
 		m.relayout()
 		header := m.headerView()
 		if got, room := lipgloss.Height(header), m.frame.transcript.Dy(); m.showSplashPanel() && got > room {
@@ -134,7 +134,7 @@ func TestAttentionEdgeCases(t *testing.T) {
 	t.Run("scrollable window shows indicator and navigates past visible rows", func(t *testing.T) {
 		a := attention{now: fixedNow}
 		a.set(attentionFixture(5))
-		theme := welcomeModel(120, 40).styles
+		theme := welcomeModel(120, 40).terminal.styles
 		if view := a.view(theme, 80, 2, true, false); !strings.Contains(view, "↓ 3 more below") {
 			t.Fatalf("top window missing below indicator: %q", view)
 		}
@@ -206,7 +206,7 @@ func TestAttentionEdgeCases(t *testing.T) {
 			t.Fatalf("unexpected alert classification: active=%v stable=%v p3=%v",
 				attentionAlert(a.items[0]), attentionAlert(a.items[1]), attentionAlert(a.items[2]))
 		}
-		theme := welcomeModel(120, 40).styles
+		theme := welcomeModel(120, 40).terminal.styles
 		for _, width := range []int{20, 40, 100} {
 			for i, line := range strings.Split(a.view(theme, width, 3, true, true), "\n") {
 				if w := ansi.StringWidth(line); w > width {

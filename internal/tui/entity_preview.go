@@ -153,7 +153,7 @@ func (m *Model) drawEntityPreview(width, height int) string {
 		return ""
 	}
 	card.Prompts = nil
-	sty := m.styles.Card
+	sty := m.terminal.styles.Card
 	title := cards.Title(card, width, sty)
 	body, _ := cards.Render(card, cards.Options{Width: width, Height: height - 1}, sty)
 	if body == "" || lipgloss.Height(body) > height-1 {

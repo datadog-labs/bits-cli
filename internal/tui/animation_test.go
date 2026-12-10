@@ -331,7 +331,7 @@ func TestPickerLoadingUsesSharedClockAndStopsOnClose(t *testing.T) {
 	if m.animClock.armed || m.advanceAnimations(animationTickMsg{generation: generation, at: time.Now()}) != nil {
 		t.Fatal("closed picker kept its clock alive")
 	}
-	m.applyStyles(m.styles.WithoutMotion())
+	m.applyStyles(m.terminal.styles.WithoutMotion())
 	m.openConversationPicker()
 	t.Cleanup(func() { m.closeConversationPicker() })
 	if cmd := m.syncAnimations(); cmd != nil || m.animClock.armed {
@@ -352,7 +352,7 @@ func TestQueuePulseSharesActivityClockWithoutTools(t *testing.T) {
 		t.Fatal("queue started a second repaint chain")
 	}
 	m.advanceAnimations(animationTickMsg{generation: m.animClock.generation, at: start.Add(100 * time.Millisecond)})
-	if !m.animActivity.active || !strings.Contains(m.editor.QueueView(11), m.styles.Input.Pending.Frame(2)) {
+	if !m.animActivity.active || !strings.Contains(m.editor.QueueView(11), m.terminal.styles.Input.Pending.Frame(2)) {
 		t.Fatal("queue did not pulse on the tool activity's frame and cadence")
 	}
 	// Waiting on an approval stills the sweep, not the pending prompt.

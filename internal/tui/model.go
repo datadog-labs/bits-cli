@@ -202,8 +202,6 @@ type Model struct {
 	// per-item render cache.
 	list       *chat.List
 	chatStyles chat.Styles
-	styles     styles.Theme // terminal styles; dark until detected
-	monochrome bool         // terminal cannot paint color; set from ColorProfileMsg
 
 	// One repaint clock samples independent elapsed-time timelines. Activity
 	// covers chat spinners and picker loading; the second timeline drives the
@@ -214,11 +212,6 @@ type Model struct {
 
 	// frame is the chat geometry derived at the end of the last Update.
 	frame frame
-
-	// Terminal dimensions are cached so a chat installed after startup login can
-	// be laid out immediately; Bubble Tea does not replay its initial size event.
-	width  int
-	height int
 
 	// Selection belongs to ModeChat; selection.go encapsulates its gesture and
 	// auto-scroll state while the model supplies rendered pane frames.
@@ -241,18 +234,14 @@ type Model struct {
 	// promptPointer is where the pointer rests on the shown prompt, nil while
 	// it is elsewhere.
 	promptPointer *image.Point
-	terminal      terminalStatus
+	terminal      terminal
 
 	// chatMouseMode is the chat surface's mouse tracking, resolved once from
 	// the environment (see chatMouseMode()).
 	chatMouseMode tea.MouseMode
 
 	widgets widgets
-
-	// graphics is whether the terminal paints Kitty images, from its answer to
-	// the probe and any image it rejected.
-	graphics graphics.Detection
-	splash   splashCache
+	splash  splashCache
 
 	// resume is the startup conversation offer shown under the splash panel.
 	resume resume
@@ -376,13 +365,12 @@ func (m *Model) configure(configs []Config) {
 func newShell() *Model {
 	theme := styles.Default(true)
 	m := &Model{
-		terminal:          terminalStatus{focused: true},
+		terminal:          terminal{styles: theme, images: &graphics.Queue{}, focused: true},
 		editor:            editor.New(),
 		list:              chat.NewList(),
 		animActivity:      newAnimationTimeline(activityAnimInterval),
 		animBorderSweep:   newAnimationTimeline(borderSweepInterval),
 		status:            statusview.New(1, 1, theme),
-		styles:            theme,
 		searchSessionID:   newSearchSessionID(),
 		entitySearchCache: newExpiringCache[string, assistant.SearchEntitiesResponse](entitySearchCacheTTL, entitySearchCacheMax),
 		preview:           entityPreview{found: newExpiringCache[cards.Ref, cards.Card](entityPreviewTTL, entityPreviewMax)},
@@ -401,7 +389,7 @@ func newShell() *Model {
 	})
 	m.editor.SetCommands(commandCompletionSpecs())
 	m.pushSkillsLibrary()
-	m.applyStyles(m.styles)
+	m.applyStyles(m.terminal.styles)
 	return m
 }
 
@@ -428,7 +416,7 @@ func (m *Model) StartupError() error {
 // applyStyles propagates one complete theme to every component that copies
 // style values. Keep this as the single fan-out point for theme changes.
 func (m *Model) applyStyles(theme styles.Theme) {
-	m.styles = theme
+	m.terminal.styles = theme
 	m.splash = splashCache{}
 	m.chatStyles = chat.StylesFor(theme)
 	m.list.SetStyles(m.chatStyles)
@@ -480,7 +468,7 @@ func (m *Model) Init() tea.Cmd {
 // queryGraphics probes the terminal. One that must not be asked is known
 // unsupported at once, so Unknown always means an answer is on its way.
 func (m *Model) queryGraphics() tea.Cmd {
-	return m.graphics.Query()
+	return m.terminal.graphics.Query()
 }
 
 // initChat focuses the editor, starts the engine event pump and, when

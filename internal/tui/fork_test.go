@@ -136,7 +136,7 @@ func TestForkPromptKeepsSelectionVisible(t *testing.T) {
 	defer e.Close()
 	m := New(e)
 	defer m.Detach()
-	p.SetStyles(m.styles)
+	p.SetStyles(m.terminal.styles)
 	p.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeyUp})) // wraps to the oldest
 	view, answerable := p.Layout(components.Slot{Width: 60, Height: 5})
 	if !answerable || !strings.Contains(view, "oldest prompt") || strings.Contains(view, "latest") {

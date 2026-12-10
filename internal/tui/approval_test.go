@@ -297,7 +297,7 @@ func TestApprovalPanelResponsiveLayout(t *testing.T) {
 			}
 			if width == 120 {
 				firstLine := strings.Split(plain, "\n")[0]
-				margin := model.styles.Approval.Panel.HorizontalMargin
+				margin := model.terminal.styles.Approval.Panel.HorizontalMargin
 				if got := strings.Index(firstLine, "╭"); got != margin {
 					t.Fatalf("wide panel left offset = %d, want %d:\n%s", got, margin, plain)
 				}
@@ -425,7 +425,7 @@ func TestToolApprovalComposerE2E(t *testing.T) {
 			if i < 0 {
 				t.Fatalf("no approval choice labeled %q", tt.selection)
 			}
-			wantChip := approvalChoices[i].chip(model.styles.Approval.Selected, false)
+			wantChip := approvalChoices[i].chip(model.terminal.styles.Approval.Selected, false)
 			if !strings.Contains(view, "Permission Required") || !strings.Contains(view, "Run the test action?") || !strings.Contains(approval, wantChip) {
 				t.Fatalf("approval panel not rendered:\n%s", view)
 			}

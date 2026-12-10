@@ -12,6 +12,7 @@ import (
 	"github.com/datadog-labs/bits-cli/internal/assistant"
 	"github.com/datadog-labs/bits-cli/internal/tui/chat"
 	tuieditor "github.com/datadog-labs/bits-cli/internal/tui/editor"
+	"github.com/datadog-labs/bits-cli/internal/tui/graphics"
 	"github.com/datadog-labs/bits-cli/internal/update"
 )
 
@@ -458,7 +459,7 @@ func TestSubmitResumeDuringStartupHistoryLoadIsRejected(t *testing.T) {
 }
 
 func TestDispatchQuitCancelsRunningTurnAndQuits(t *testing.T) {
-	m := &Model{}
+	m := &Model{terminal: terminal{images: &graphics.Queue{}}}
 	ctx, cancel := context.WithCancel(context.Background())
 	m.op = operation{kind: opTurn, cancel: cancel}
 
@@ -478,7 +479,7 @@ func TestDispatchQuitCancelsRunningTurnAndQuits(t *testing.T) {
 }
 
 func TestDispatchQuitWithNoRunningTurnStillQuits(t *testing.T) {
-	m := &Model{}
+	m := &Model{terminal: terminal{images: &graphics.Queue{}}}
 	_, cmd := m.dispatchCommand("quit", "")
 	if cmd == nil {
 		t.Fatal("expected a quit command")

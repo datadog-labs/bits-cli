@@ -205,7 +205,7 @@ func (m *Model) reconcilePointerShape() tea.Cmd {
 // one place, so no handler has to remember to relayout.
 func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	m.updateTerminal(msg)
-	if cmd, ok := m.widgets.images.Handle(msg); ok {
+	if cmd, ok := m.terminal.images.Handle(msg); ok {
 		return m, cmd
 	}
 	// ctrl+c wins over every chat surface and skips reconciliation (we are
@@ -227,19 +227,19 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			cmd = m.openBrowser(page, "")
 		}
 	case uv.PrimaryDeviceAttributesEvent:
-		if m.graphics.ObserveDeviceAttributes() && !m.widgets.closed {
-			cmd = m.widgets.images.Enqueue(splash.Transmit())
+		if m.terminal.graphics.ObserveDeviceAttributes() && !m.widgets.closed {
+			cmd = m.terminal.images.Enqueue(splash.Transmit())
 		}
 	case tea.TerminalVersionMsg:
-		m.graphics.ObserveTerminalVersion(msg.Name)
+		m.terminal.graphics.ObserveTerminalVersion(msg.Name)
 	case uv.KittyGraphicsEvent:
 		// Replies can arrive in any mode, login included.
-		m.graphics.Observe(msg, splash.ImageID)
+		m.terminal.graphics.Observe(msg, splash.ImageID)
 	case tea.ColorProfileMsg:
 		// Arrives in any mode. Selection is the only paint that needs it: when
 		// colors are off, ultraviolet drops Fg and Bg but keeps attributes.
-		m.monochrome = msg.Profile == colorprofile.NoTTY || msg.Profile == colorprofile.ASCII
-		m.graphics.ObserveColorProfile(msg.Profile)
+		m.terminal.monochrome = msg.Profile == colorprofile.NoTTY || msg.Profile == colorprofile.ASCII
+		m.terminal.graphics.ObserveColorProfile(msg.Profile)
 	case quitConfirmExpiredMsg:
 		m.expireQuitConfirm(msg)
 	case recentConversationsMsg:
@@ -845,7 +845,7 @@ func (m *Model) applyRunEvent(ev agent.Event) tea.Cmd {
 func (m *Model) updateLogin(msg tea.Msg) tea.Cmd {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
-		m.width, m.height = msg.Width, msg.Height
+		m.terminal.width, m.terminal.height = msg.Width, msg.Height
 	case tea.BackgroundColorMsg:
 		m.setDarkBackground(msg.IsDark())
 	case loginui.CompletedMsg:
@@ -879,9 +879,9 @@ func (m *Model) updateLogin(msg tea.Msg) tea.Cmd {
 		m.loginModel = nil
 		m.sessionFactory = nil
 		m.startupCtx = nil
-		if m.width > 0 {
-			m.editor.SetWidth(m.width)
-			m.list.SetWidth(m.width)
+		if m.terminal.width > 0 {
+			m.editor.SetWidth(m.terminal.width)
+			m.list.SetWidth(m.terminal.width)
 		}
 		m.setMode(ModeChat)
 		return m.initChat()
@@ -1167,15 +1167,15 @@ func (m *Model) applyEvent(ev agent.Event) tea.Cmd {
 // cannot paint color keeps attributes but loses Fg and Bg, which would leave a
 // selection indistinguishable, so those fall back to reverse video.
 func (m *Model) selectionCellStyle() uv.Style {
-	if m.monochrome {
+	if m.terminal.monochrome {
 		return uv.Style{Attrs: uv.AttrReverse}
 	}
-	return uv.Style{Fg: m.styles.Selection.Foreground, Bg: m.styles.Selection.Background}
+	return uv.Style{Fg: m.terminal.styles.Selection.Foreground, Bg: m.terminal.styles.Selection.Background}
 }
 
 // setDarkBackground adapts styles to the detected terminal background.
 func (m *Model) setDarkBackground(isDark bool) {
-	if isDark == m.styles.IsDark {
+	if isDark == m.terminal.styles.IsDark {
 		return
 	}
 	m.applyStyles(m.theme(isDark))
@@ -1184,7 +1184,7 @@ func (m *Model) setDarkBackground(isDark bool) {
 func (m *Model) resize(w, h int) {
 	m.selection.clear()
 	m.follow = followControl{}
-	m.width, m.height = w, h
+	m.terminal.width, m.terminal.height = w, h
 	m.editor.SetWidth(w)
 	m.list.SetWidth(w)
 	if m.picker != nil {

@@ -9,14 +9,31 @@ import (
 
 	"github.com/datadog-labs/bits-cli/internal/agent"
 	"github.com/datadog-labs/bits-cli/internal/tui/escape"
+	"github.com/datadog-labs/bits-cli/internal/tui/graphics"
+	"github.com/datadog-labs/bits-cli/internal/tui/styles"
 )
 
 const terminalTickInterval = 100 * time.Millisecond
 
 type terminalTickMsg struct{}
 
-// terminalStatus owns the title animation, turn outcome, and notification focus.
-type terminalStatus struct {
+// terminal is what the program knows about the terminal and keeps there: its
+// size, theme, and graphics support, the images it stores, and the title
+// animation, turn outcome, and notification focus.
+type terminal struct {
+	// Dimensions are cached so a chat installed after startup login can be laid
+	// out immediately; Bubble Tea does not replay its initial size event.
+	width  int
+	height int
+	styles styles.Theme // dark until detected
+	// monochrome is a terminal that cannot paint color; set from ColorProfileMsg.
+	monochrome bool
+	// graphics is whether the terminal paints Kitty images, from its answer to
+	// the probe and any image it rejected.
+	graphics graphics.Detection
+	// images orders the raw writes, mostly images, to the terminal.
+	images *graphics.Queue
+
 	outcome     ansi.ProgramState
 	frame       int
 	tickPending bool
@@ -71,7 +88,7 @@ func (m *Model) terminalView(view tea.View) tea.View {
 	view.ProgramStatus = &status
 	view.WindowTitle = "Bits"
 	if status.State == ansi.ProgramStateWorking {
-		view.WindowTitle = m.styles.Chat.StatusSpinner.Frame(m.terminal.frame*2) + " Bits"
+		view.WindowTitle = m.terminal.styles.Chat.StatusSpinner.Frame(m.terminal.frame*2) + " Bits"
 	}
 	if m.workspaceDisplayPath != "" {
 		view.WindowTitle += " | " + ansi.Truncate(escape.SingleLine(filepath.Base(m.workspaceDisplayPath)), 80, "…")

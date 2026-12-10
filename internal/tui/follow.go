@@ -39,8 +39,8 @@ func (m *Model) followTarget() (string, image.Rectangle) {
 		contentWidth := ansi.StringWidth(padded)
 		// +2 for the rounded border's left and right edge columns.
 		boxWidth := contentWidth + 2
-		if boxWidth <= m.width {
-			x := (m.width - boxWidth) / 2
+		if boxWidth <= m.terminal.width {
+			x := (m.terminal.width - boxWidth) / 2
 			y := max(0, m.list.Height()-followOverlayRows)
 			// The border adds a row above and below the content row.
 			return padded, image.Rect(x, y-1, x+boxWidth, y+2)
@@ -56,8 +56,8 @@ func (m *Model) followOverlay(base string) string {
 	if area.Empty() {
 		return base
 	}
-	marker := m.styles.Input.Marker
-	borderColor := m.styles.FollowBorder
+	marker := m.terminal.styles.Input.Marker
+	borderColor := m.terminal.styles.FollowBorder
 	style := lipgloss.NewStyle().
 		Foreground(marker.GetForeground()).
 		Border(lipgloss.RoundedBorder())

@@ -34,7 +34,7 @@ type statusClosedMsg struct{ generation uint64 }
 func (m *Model) openStatus() tea.Cmd {
 	statusContext, generation := m.statusTask.start(context.Background(), 0)
 	m.statusIdentity = "collecting…"
-	m.status.SetSize(m.width, m.height)
+	m.status.SetSize(m.terminal.width, m.terminal.height)
 	m.status.Open(m.statusRuntime())
 	m.setMode(ModeStatus)
 	engine := m.engine

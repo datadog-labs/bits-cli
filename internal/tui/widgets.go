@@ -42,9 +42,9 @@ func (m *Model) widgetMode() widgetMode {
 	switch {
 	case m.widgets.client == nil || m.widgets.unavailable:
 		return widgetLink
-	case m.graphics.Support == graphics.Unsupported && !m.widgets.client.Interactive():
+	case m.terminal.graphics.Support == graphics.Unsupported && !m.widgets.client.Interactive():
 		return widgetLink
-	case m.graphics.Support == graphics.Unsupported:
+	case m.terminal.graphics.Support == graphics.Unsupported:
 		return widgetPane
 	default:
 		return widgetInline
@@ -55,7 +55,7 @@ func (m *Model) turnCapabilities() env.Capabilities {
 	if m.widgetMode() != widgetInline {
 		return env.Capabilities{}
 	}
-	switch m.graphics.Support {
+	switch m.terminal.graphics.Support {
 	case graphics.Supported:
 		return env.Capabilities{Visualizations: true}
 	case graphics.Unknown:
@@ -71,12 +71,12 @@ func (m *Model) syncWidgets() tea.Cmd {
 	case m.op.loggingOut() || m.loggedOut:
 		// Until the program quits, nothing may start with revoked credentials.
 		m.list.ClearWidgetViews()
-		return m.widgets.images.Enqueue(graphics.Delete(m.widgets.release()...))
+		return m.terminal.images.Enqueue(graphics.Delete(m.widgets.release()...))
 	case m.mode != ModeChat || m.frame.tooSmall:
 		// Nobody sees the transcript: start nothing, keep what exists.
 		return nil
 	}
-	return m.widgets.sync(m.list, m.widgetMode(), m.styles.IsDark, m.conversationEpoch, m.state.ConversationID)
+	return m.widgets.sync(m.terminal.images, m.list, m.widgetMode(), m.terminal.styles.IsDark, m.conversationEpoch, m.state.ConversationID)
 }
 
 // quitWith frees the images this session stored in the terminal and resets the
@@ -89,16 +89,15 @@ func (m *Model) quitWith(quit tea.Cmd) tea.Cmd {
 		m.list.ClearWidgetViews()
 	}
 	images := m.widgets.release()
-	if m.graphics.Support == graphics.Supported {
+	if m.terminal.graphics.Support == graphics.Supported {
 		images = append(images, graphics.Image{ID: splash.ImageID})
 	}
-	queue := &m.widgets.images
+	queue := m.terminal.images
 	return tea.Batch(queue.Enqueue(m.reconcilePointerShape()), queue.Enqueue(graphics.Delete(images...)), queue.DrainThen(quit))
 }
 
 // widgets owns app operations and stored images for the transcript.
 type widgets struct {
-	images      graphics.Queue
 	client      viz.Client // nil: links only
 	origin      string     // web app origin for sandbox links, "" if unknown
 	unavailable bool       // the renderer turned out not to run; links for the session
@@ -122,13 +121,13 @@ type widgetEntry struct {
 // sync reconciles every app block with its operations and view, so heights
 // never change on scroll and finished work stops its spinner. Only visible
 // blocks start renders and send pixels.
-func (w *widgets) sync(list *chat.List, mode widgetMode, dark bool, epoch uint64, conversationID string) tea.Cmd {
+func (w *widgets) sync(images *graphics.Queue, list *chat.List, mode widgetMode, dark bool, epoch uint64, conversationID string) tea.Cmd {
 	if w.closed {
 		return nil
 	}
 	var cmds []tea.Cmd
 	if w.epoch != epoch {
-		cmds = append(cmds, w.images.Enqueue(graphics.Delete(w.release()...)))
+		cmds = append(cmds, images.Enqueue(graphics.Delete(w.release()...)))
 		w.epoch = epoch
 	}
 	live := make(map[agent.BlockID]bool)
@@ -141,9 +140,9 @@ func (w *widgets) sync(list *chat.List, mode widgetMode, dark bool, epoch uint64
 				continue
 			}
 			live[block.ID] = true
-			e, cmd := w.entry(block, conversationID, dark)
+			e, cmd := w.entry(images, block, conversationID, dark)
 			cmds = append(cmds, cmd)
-			view, cmd := w.view(e, mode, visible[block.ID], list.Width())
+			view, cmd := w.view(images, e, mode, visible[block.ID], list.Width())
 			cmds = append(cmds, cmd)
 			views[block.ID] = view
 		}
@@ -153,7 +152,7 @@ func (w *widgets) sync(list *chat.List, mode widgetMode, dark bool, epoch uint64
 	}
 	for id := range w.entries {
 		if !live[id] {
-			cmds = append(cmds, w.remove(id))
+			cmds = append(cmds, w.remove(images, id))
 		}
 	}
 	return tea.Batch(cmds...)
@@ -174,7 +173,7 @@ func (w *widgets) webAction(e *widgetEntry) chat.WidgetAction {
 	return chat.WidgetNone
 }
 
-func (w *widgets) view(e *widgetEntry, mode widgetMode, visible bool, width int) (chat.WidgetView, tea.Cmd) {
+func (w *widgets) view(images *graphics.Queue, e *widgetEntry, mode widgetMode, visible bool, width int) (chat.WidgetView, tea.Cmd) {
 	view := chat.WidgetView{Title: e.summary.Title}
 	request := e.request
 	var state viz.State
@@ -219,7 +218,7 @@ func (w *widgets) view(e *widgetEntry, mode widgetMode, visible bool, width int)
 		if state.Image != nil || state.Render.Phase == viz.Loading || state.Render.Phase == viz.Idle {
 			var draw tea.Cmd
 			view.Image, draw = e.place(state.Image, width, visible)
-			cmd = tea.Batch(cmd, w.images.Enqueue(draw))
+			cmd = tea.Batch(cmd, images.Enqueue(draw))
 		}
 		if view.Loading == "" && state.Render.Phase == viz.Loading {
 			view.Loading = "Rendering"
@@ -233,7 +232,7 @@ func (w *widgets) view(e *widgetEntry, mode widgetMode, visible bool, width int)
 }
 
 // entry returns the block's current entry, replacing one whose view changed.
-func (w *widgets) entry(block agent.Block, conversationID string, dark bool) (*widgetEntry, tea.Cmd) {
+func (w *widgets) entry(images *graphics.Queue, block agent.Block, conversationID string, dark bool) (*widgetEntry, tea.Cmd) {
 	e := w.entries[block.ID]
 	request := viz.Request{LegacyWidget: block.Widget, ConversationID: conversationID, MessageID: block.MessageID, Dark: dark}
 	if block.App != nil {
@@ -244,7 +243,7 @@ func (w *widgets) entry(block agent.Block, conversationID string, dark bool) (*w
 		e.rev = block.Rev
 		return e, nil
 	}
-	cmd := w.remove(block.ID)
+	cmd := w.remove(images, block.ID)
 	if w.entries == nil {
 		w.entries = make(map[agent.BlockID]*widgetEntry)
 	}
@@ -372,12 +371,12 @@ func (w *widgets) close() {
 	}
 }
 
-func (w *widgets) remove(id agent.BlockID) tea.Cmd {
+func (w *widgets) remove(images *graphics.Queue, id agent.BlockID) tea.Cmd {
 	image, ok := w.drop(id)
 	if !ok {
 		return nil
 	}
-	return w.images.Enqueue(graphics.Delete(image))
+	return images.Enqueue(graphics.Delete(image))
 }
 
 // drop removes an entry without scheduling a terminal write. release collects

@@ -55,7 +55,7 @@ func (m *Model) View() tea.View {
 	if m.mode == ModeLogin && m.loginModel != nil {
 		return m.terminalView(m.loginModel.View())
 	}
-	v := tea.View{AltScreen: true, MouseMode: tea.MouseModeCellMotion, BackgroundColor: m.styles.Background}
+	v := tea.View{AltScreen: true, MouseMode: tea.MouseModeCellMotion, BackgroundColor: m.terminal.styles.Background}
 	switch m.mode {
 	case ModeTermInit:
 		v.Content = "loading…"
@@ -69,8 +69,8 @@ func (m *Model) View() tea.View {
 			case m.commandPrompt != nil:
 				message = "Resize terminal or press esc"
 			}
-			message = ansi.Truncate(message, max(1, m.width), "")
-			v.Content = lipgloss.Place(max(1, m.width), max(1, m.height), lipgloss.Center, lipgloss.Center, message)
+			message = ansi.Truncate(message, max(1, m.terminal.width), "")
+			v.Content = lipgloss.Place(max(1, m.terminal.width), max(1, m.terminal.height), lipgloss.Center, lipgloss.Center, message)
 			break
 		}
 		v.MouseMode = m.chatMouseMode
@@ -185,14 +185,14 @@ func (m *Model) layout() frame {
 	// Every surface leaves the transcript at least a row.
 	const minimumTranscriptRows = 1
 
-	free := m.height - chatFooterHeight - chatComposerGapHeight
+	free := m.terminal.height - chatFooterHeight - chatComposerGapHeight
 	if !f.replaced {
 		// A docked prompt sizes around a composer that typing cannot grow.
 		m.editor.SetCompact(p != nil)
 		free -= m.editor.Height()
 	}
 	if p != nil {
-		slot := components.Slot{Width: m.width, Height: promptRows(free - min(1, len(tasks))), Waiting: len(m.waitingAsks()), Focused: m.promptHasKeyboard()}
+		slot := components.Slot{Width: m.terminal.width, Height: promptRows(free - min(1, len(tasks))), Waiting: len(m.waitingAsks()), Focused: m.promptHasKeyboard()}
 		if f.promptView, answerable = p.Layout(slot); f.promptView != "" {
 			free -= lipgloss.Height(f.promptView)
 		}
@@ -203,10 +203,10 @@ func (m *Model) layout() frame {
 		f.trayView = m.trayView(tasks, max(1, free-trayTranscriptRows))
 	}
 
-	y := m.height
+	y := m.terminal.height
 	take := func(rows int) image.Rectangle {
 		y -= rows
-		return image.Rect(0, y, m.width, y+rows)
+		return image.Rect(0, y, m.terminal.width, y+rows)
 	}
 	f.footer = take(chatFooterHeight)
 	if f.trayView != "" {
@@ -230,11 +230,11 @@ func (m *Model) layout() frame {
 	if f.queueView != "" {
 		f.queue = take(lipgloss.Height(f.queueView))
 	}
-	f.transcript = image.Rect(0, 0, m.width, max(minimumTranscriptRows, y))
+	f.transcript = image.Rect(0, 0, m.terminal.width, max(minimumTranscriptRows, y))
 
 	switch {
 	case m.mode != ModeChat:
-	case m.width < minimumChatWidth || m.height < minimumChatHeight:
+	case m.terminal.width < minimumChatWidth || m.terminal.height < minimumChatHeight:
 		f.tooSmall = true
 	case !answerable:
 		// Hide prompts that lack room for the request or its controls.
@@ -258,8 +258,8 @@ func (m *Model) chatView() string {
 	if m.focus() == focusExitCard {
 		// A monochrome terminal cannot show the fade behind the exit card, so
 		// it keeps the chat as drawn.
-		if !m.monochrome {
-			layers[0] = lipgloss.NewLayer(fade(base, m.width, m.height, m.styles.ExitCard.Text, m.styles.Background))
+		if !m.terminal.monochrome {
+			layers[0] = lipgloss.NewLayer(fade(base, m.terminal.width, m.terminal.height, m.terminal.styles.ExitCard.Text, m.terminal.styles.Background))
 		}
 	} else {
 		// A popup above the input blanks the whole rows it covers: transcript
@@ -338,7 +338,7 @@ func (m *Model) chatViewBase(transcript string) string {
 // trayView renders the tray in at most rows rows, aligned with the footer.
 func (m *Model) trayView(lines []trayLine, rows int) string {
 	width, indent := m.lowerPaneText()
-	view := m.tray.view(lines, max(1, width-indent), rows, m.styles)
+	view := m.tray.view(lines, max(1, width-indent), rows, m.terminal.styles)
 	if view == "" {
 		return ""
 	}
@@ -353,7 +353,7 @@ func (m *Model) visibleSelectionFrame(scope selectionScope) selectionFrame {
 	surface := m.list.VisibleSurface()
 	split := m.frame.transcript.Max.Y
 	headerRows := m.list.HeaderRows()
-	rows := make([]int, max(0, m.height))
+	rows := make([]int, max(0, m.terminal.height))
 	for y := range rows {
 		switch document := surface.Top + y; {
 		case scope == selectionScopeLower:
@@ -376,8 +376,8 @@ func (m *Model) visibleSelectionFrame(scope selectionScope) selectionFrame {
 	}
 	return selectionFrame{
 		content:      m.chatViewBase(surface.Content),
-		width:        m.width,
-		height:       m.height,
+		width:        m.terminal.width,
+		height:       m.terminal.height,
 		documentRows: rows,
 		floor:        floor,
 		split:        split,
@@ -390,7 +390,7 @@ func (m *Model) transcriptSelectionFrame() selectionFrame {
 	content := m.list.Document()
 	return selectionFrame{
 		content: content,
-		width:   m.width,
+		width:   m.terminal.width,
 		height:  selectionRowCount(content),
 		floor:   m.list.HeaderRows(),
 	}
@@ -459,7 +459,7 @@ func (m *Model) chatFooter() string {
 		return ""
 	}
 	// Secondary, not tertiary: the path and token count are meant to be read.
-	return strings.Repeat(" ", indent) + m.styles.Text.Secondary.Render(text)
+	return strings.Repeat(" ", indent) + m.terminal.styles.Text.Secondary.Render(text)
 }
 
 func chatFooterText(path string, turbo bool, commands string, usage *assistant.Usage, width int) string {

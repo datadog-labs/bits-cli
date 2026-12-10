@@ -59,10 +59,10 @@ func TestStartupLoginTransitionsToChatInSameRootModel(t *testing.T) {
 	if factoryCalls != 1 || root.mode != ModeChat || root.engine == nil {
 		t.Fatalf("calls=%d mode=%v engine=%v", factoryCalls, root.mode, root.engine != nil)
 	}
-	if root.width != 80 || root.height != 24 || root.list.Width() != 80 {
-		t.Fatalf("cached layout width=%d height=%d list=%d", root.width, root.height, root.list.Width())
+	if root.terminal.width != 80 || root.terminal.height != 24 || root.list.Width() != 80 {
+		t.Fatalf("cached layout width=%d height=%d list=%d", root.terminal.width, root.terminal.height, root.list.Width())
 	}
-	if root.styles.IsDark {
+	if root.terminal.styles.IsDark {
 		t.Fatal("light terminal theme was lost during handoff")
 	}
 	chatView := root.View()

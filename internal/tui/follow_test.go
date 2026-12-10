@@ -50,14 +50,14 @@ func TestFollowControlReturnsToStreamingTailWithoutGrowingView(t *testing.T) {
 	if m.list.VisibleSurface().Top != top || m.list.Following() {
 		t.Fatal("streaming moved the reading position")
 	}
-	if lipgloss.Height(view) != m.height || !strings.Contains(ansi.Strip(view), "New activity · ↓ Jump to latest") {
+	if lipgloss.Height(view) != m.terminal.height || !strings.Contains(ansi.Strip(view), "New activity · ↓ Jump to latest") {
 		t.Fatalf("missing control or changed view height:\n%s", ansi.Strip(view))
 	}
 	for _, width := range []int{12, 24, 60} {
 		m.resize(width, 16)
 		m.relayout()
 		view = m.View().Content
-		if m.frame.follow.Empty() || lipgloss.Width(view) > width || lipgloss.Height(view) != m.height {
+		if m.frame.follow.Empty() || lipgloss.Width(view) > width || lipgloss.Height(view) != m.terminal.height {
 			t.Fatalf("width %d: missing target or incorrect view dimensions", width)
 		}
 	}

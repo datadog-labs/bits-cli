@@ -80,7 +80,7 @@ func widgetModelForBlock(t *testing.T, client viz.Client, support graphics.Suppo
 		OpenURL:       func(_ context.Context, u string) error { *opened = append(*opened, u); return nil },
 	})
 	m.mode = ModeChat
-	m.graphics.Support = support
+	m.terminal.graphics.Support = support
 	m.state.ConversationID = "conv"
 	id = agent.BlockID{Key: "widget"}
 	block.ID, block.MessageID, block.Complete = id, "msg", true
@@ -662,7 +662,7 @@ func TestTurnCapabilities(t *testing.T) {
 		t.Cleanup(m.Detach)
 
 		// Confirmed graphics sends supported even without terminal env vars (e.g. Rex over SSH).
-		m.graphics.Support = graphics.Supported
+		m.terminal.graphics.Support = graphics.Supported
 		m.startTurn(e.StartTurn, agent.TurnInput{Message: "first"})
 		finishTurn(t, m)
 		if !strings.Contains(backend.opts.CustomUserContext, "<visualizations>supported</visualizations>") {
@@ -690,7 +690,7 @@ func TestTurnCapabilities(t *testing.T) {
 		m := New(e, Config{})
 		t.Cleanup(m.Detach)
 
-		m.graphics.Support = graphics.Supported
+		m.terminal.graphics.Support = graphics.Supported
 		m.startTurn(e.StartTurn, agent.TurnInput{Message: "hi"})
 		finishTurn(t, m)
 		if !strings.Contains(backend.opts.CustomUserContext, "<visualizations>unsupported</visualizations>") {
