@@ -18,34 +18,29 @@ import (
 
 // noticeForError turns a low-level error into a user-facing notice.
 func noticeForError(op string, err error) chat.Notice {
-	return noticeForErrorWithOrg(op, "", false, err)
-}
-
-func (m *Model) activeOrg() (string, bool) {
-	if m.engine == nil {
-		return "", false
-	}
-	backend := m.engine.Status().Backend
-	return backend.Org, backend.PinOrg
+	return noticeForErrorWithBackend(op, assistant.BackendStatus{}, err)
 }
 
 func (m *Model) errorNotice(op string, err error) chat.Notice {
-	org, pinDefault := m.activeOrg()
-	return noticeForErrorWithOrg(op, org, pinDefault, err)
+	var backend assistant.BackendStatus
+	if m.engine != nil {
+		backend = m.engine.Status().Backend
+	}
+	return noticeForErrorWithBackend(op, backend, err)
 }
 
-func noticeForErrorWithOrg(op, org string, pinDefault bool, err error) chat.Notice {
+func noticeForErrorWithBackend(op string, backend assistant.BackendStatus, err error) chat.Notice {
 	if err == nil {
 		return chat.Notice{}
 	}
-	if authNotice, ok := noticeForAuthError(err, org, pinDefault); ok {
+	if authNotice, ok := noticeForAuthError(err, backend.Org, backend.PinOrg); ok {
 		return authNotice
 	}
 	apiErr, ok := errors.AsType[*assistant.APIError](err)
 	if !ok {
 		return noticeForNonAPIError(op, err)
 	}
-	return noticeForAPIError(apiErr, org, pinDefault)
+	return noticeForAPIError(apiErr, backend)
 }
 
 // noticeForAuthError takes precedence when a server response is joined with a
@@ -117,10 +112,13 @@ func imageReason(err error) string {
 	return err.Error()
 }
 
-func noticeForAPIError(apiErr *assistant.APIError, org string, pinDefault bool) chat.Notice {
+func noticeForAPIError(apiErr *assistant.APIError, backend assistant.BackendStatus) chat.Notice {
 	switch {
 	case errors.Is(apiErr, assistant.ErrUnauthorized):
-		return notice(chat.NoticeError, apiErr, "Not authenticated. Run `%s` again, or refresh your Datadog developer credentials.", auth.LoginCommand(org, pinDefault))
+		if backend.AuthenticationMode == "api-key" {
+			return notice(chat.NoticeError, apiErr, "Not authenticated. Refresh your Datadog API and application keys.")
+		}
+		return notice(chat.NoticeError, apiErr, "Not authenticated. Run `%s` again, or refresh your Datadog developer credentials.", auth.LoginCommand(backend.Org, backend.PinOrg))
 	case errors.Is(apiErr, assistant.ErrForbidden):
 		return forbiddenNotice(apiErr)
 	case errors.Is(apiErr, assistant.ErrNotFound):
