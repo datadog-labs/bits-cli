@@ -128,7 +128,18 @@ func TestExternalPromptWarning(t *testing.T) {
 		},
 		{name: "short label keeps the count", prompt: numberedLines(20), width: 36, warning: externalShort + " ↓12", editor: numberedLines(20)},
 		{name: "narrow count keeps the source", prompt: numberedLines(20), width: 20, warning: externalShort + " ↓12", editor: numberedLines(20)},
-		{name: "narrowest drops the whole count", prompt: numberedLines(20), width: minimumChatWidth, warning: externalShort, editor: numberedLines(20)},
+		// The narrowest row trades the counts for an arrow in the indent.
+		{name: "narrowest cue below", prompt: strings.Repeat("\n", 15) + "hidden", width: minimumChatWidth, warning: "↓ " + externalShort, editor: strings.Repeat("\n", 15) + "hidden"},
+		{
+			name: "narrowest cue both ways", prompt: strings.Repeat("\n", 15) + "hidden", width: minimumChatWidth,
+			keys:    func(m *Model) { press(m, slices.Repeat([]rune{tea.KeyDown}, 10)...) },
+			warning: "↕ " + externalShort, editor: strings.Repeat("\n", 15) + "hidden",
+		},
+		{
+			name: "narrowest cue above", prompt: strings.Repeat("\n", 15) + "hidden", width: minimumChatWidth,
+			keys:    func(m *Model) { press(m, slices.Repeat([]rune{tea.KeyDown}, 15)...) },
+			warning: "↑ " + externalShort, editor: strings.Repeat("\n", 15) + "hidden",
+		},
 		{name: "opens at the start", prompt: "hello", keys: func(m *Model) { typeText(m, "say ") }, warning: externalWarning + externalReview, editor: "say hello"},
 		{name: "kept while editing", prompt: "hello", keys: func(m *Model) { press(m, tea.KeyEnd); typeText(m, " there") }, warning: externalWarning + externalReview, editor: "hello there"},
 		{name: "cleared by ctrl+c", prompt: "hello", keys: func(m *Model) { _, _ = m.Update(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl}) }},
@@ -229,7 +240,7 @@ func TestExternalPromptWarning(t *testing.T) {
 // warningRow is the text of the external-link warning in view, or "".
 func warningRow(view string) string {
 	for line := range strings.SplitSeq(view, "\n") {
-		if strings.Contains(line, externalWarning) || strings.HasPrefix(strings.TrimSpace(line), externalShort) {
+		if strings.Contains(line, externalWarning) || strings.Contains(line, externalShort) {
 			return strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), "!"))
 		}
 	}
@@ -253,7 +264,8 @@ func TestExternalPromptReachableOnShortScreen(t *testing.T) {
 
 // A draft the composer cannot hold whole is never loaded cut: it waits, under
 // one notice, until the terminal is wide enough to hold it and the composer is
-// empty, so it never replaces what the user typed or attached meanwhile.
+// empty, so it never replaces what the user typed or attached meanwhile, and
+// only while the conversation the link opened is the active one.
 func TestExternalPromptTooLongWaits(t *testing.T) {
 	const tooLong = "The link's prompt is too long to show and was not loaded."
 	// Two columns a rune: more rows than the composer holds at 20 or 21
@@ -265,11 +277,16 @@ func TestExternalPromptTooLongWaits(t *testing.T) {
 		meanwhile   func(*Model)
 		editor      string
 		attachments int
-		loaded      bool
+		marked      bool // the draft loaded
+		pending     bool // the draft still waits
+		notices     int
 	}{
-		{name: "loads once wide enough", loaded: true, editor: prompt},
-		{name: "keeps typed text", meanwhile: func(m *Model) { typeText(m, "mine") }, editor: "mine"},
-		{name: "keeps an attachment", meanwhile: func(m *Model) { m.editor.AddAttachment(attachment) }, attachments: 1},
+		{name: "loads once wide enough", editor: prompt, marked: true, notices: 1},
+		{name: "keeps typed text", meanwhile: func(m *Model) { typeText(m, "mine") }, editor: "mine", pending: true, notices: 1},
+		{name: "keeps an attachment", meanwhile: func(m *Model) { m.editor.AddAttachment(attachment) }, attachments: 1, pending: true, notices: 1},
+		// The draft was written for the conversation the link opened; its
+		// notice goes with that transcript.
+		{name: "dropped by another conversation", meanwhile: func(m *Model) { _ = m.startNewConversation() }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m := newExternalPromptModel(t, prompt, 20, 30)
@@ -291,12 +308,12 @@ func TestExternalPromptTooLongWaits(t *testing.T) {
 			}
 			_, _ = m.Update(tea.WindowSizeMsg{Width: 200, Height: 30})
 			got := m.editor.Value()
-			if got != tc.editor || len(m.editor.Attachments()) != tc.attachments || m.externalPrompt.marked != tc.loaded || (m.externalPrompt.pending == "") != tc.loaded {
-				t.Fatalf("editor = %.20q (%d runes), attachments = %d, marked = %t, pending = %t; want %.20q, %d, loaded = %t",
-					got, len([]rune(got)), len(m.editor.Attachments()), m.externalPrompt.marked, m.externalPrompt.pending != "", tc.editor, tc.attachments, tc.loaded)
+			if got != tc.editor || len(m.editor.Attachments()) != tc.attachments || m.externalPrompt.marked != tc.marked || (m.externalPrompt.pending != "") != tc.pending {
+				t.Fatalf("editor = %.20q (%d runes), attachments = %d, marked = %t, pending = %t; want %.20q, %d, %t, %t",
+					got, len([]rune(got)), len(m.editor.Attachments()), m.externalPrompt.marked, m.externalPrompt.pending != "", tc.editor, tc.attachments, tc.marked, tc.pending)
 			}
-			if notices() != 1 || len(userTexts(m)) != 0 {
-				t.Fatalf("notices = %d, sent = %d; want one notice and nothing sent", notices(), len(userTexts(m)))
+			if notices() != tc.notices || len(userTexts(m)) != 0 {
+				t.Fatalf("notices = %d, sent = %d; want %d and nothing sent", notices(), len(userTexts(m)), tc.notices)
 			}
 		})
 	}

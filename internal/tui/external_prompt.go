@@ -66,16 +66,27 @@ func (m *Model) syncExternalPrompt() tea.Cmd {
 // The row is built from whole parts in priority order: where the draft came
 // from, the counts, then the advice. A part that does not fit is dropped
 // rather than cut, and a narrow row trades the full label and counts for
-// short ones before it gives up the counts.
+// short ones, then the counts for an arrow in the indent, before it gives up
+// the cue. Even "Link draft ↓" is wider than the minimum width leaves.
 func (m *Model) externalPromptView() string {
 	if !m.externalPrompt.marked {
 		return ""
+	}
+	above, below := m.editor.RowsAbove(), m.editor.RowsBelow()
+	var cue string
+	switch {
+	case above > 0 && below > 0:
+		cue = "↕"
+	case above > 0:
+		cue = "↑"
+	case below > 0:
+		cue = "↓"
 	}
 	var more, compact string
 	for _, hidden := range []struct {
 		arrow, where string
 		rows         int
-	}{{"↑", "above", m.editor.RowsAbove()}, {"↓", "below", m.editor.RowsBelow()}} {
+	}{{"↑", "above", above}, {"↓", "below", below}} {
 		switch {
 		case hidden.rows == 1:
 			more += fmt.Sprintf(" · %s 1 line %s", hidden.arrow, hidden.where)
@@ -94,6 +105,7 @@ func (m *Model) externalPromptView() string {
 	width, indent := m.lowerPaneText()
 	room := max(1, width-indent)
 	fits := func(parts ...string) bool { return ansi.StringWidth(strings.Join(parts, "")) <= room }
+	gutter := strings.Repeat(" ", indent)
 	var row string
 	switch {
 	case fits("!  ", label, more):
@@ -103,8 +115,11 @@ func (m *Model) externalPromptView() string {
 		row = m.terminal.styles.Chat.NoticeWarn.Render("!") + "  " + m.terminal.styles.Chat.NoticeText.Render(label) + m.terminal.styles.Text.Tertiary.Render(more)
 	case fits(short, compact):
 		row = m.terminal.styles.Chat.NoticeWarn.Render(short) + m.terminal.styles.Text.Tertiary.Render(compact)
+	case cue != "" && indent >= 2:
+		gutter = m.terminal.styles.Text.Tertiary.Render(cue) + strings.Repeat(" ", indent-1)
+		row = m.terminal.styles.Chat.NoticeWarn.Render(short)
 	default:
 		row = m.terminal.styles.Chat.NoticeWarn.Render(short)
 	}
-	return strings.Repeat(" ", indent) + ansi.Truncate(row, room, "…")
+	return gutter + ansi.Truncate(row, room, "…")
 }
