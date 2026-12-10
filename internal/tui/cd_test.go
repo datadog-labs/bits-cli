@@ -88,10 +88,20 @@ func submitInput(t *testing.T, m *Model, input string) chat.Notice {
 
 func cwdElement(path string) string { return "<cwd>" + path + "</cwd>" }
 
+// isolateHome moves the home directory away from the test's temporary
+// directories, which may sit under the real one, so notices show full paths.
+func isolateHome(t *testing.T) {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+}
+
 // The guarantee users rely on: after /cd, the next environment context sent
 // to the model names the new directory, the conversation keeps its history,
 // and the footer and window title follow.
 func TestCdNextTurnCarriesTheNewDirectory(t *testing.T) {
+	isolateHome(t)
 	start := t.TempDir()
 	next := filepath.Join(start, "service")
 	if err := os.Mkdir(next, 0o700); err != nil {
@@ -127,7 +137,7 @@ func TestCdResolvesTargetsAndRejectsInvalidOnes(t *testing.T) {
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
 	start := filepath.Join(home, "a")
-	for _, dir := range []string{filepath.Join(start, "Child"), filepath.Join(home, "b"), filepath.Join(home, "with space")} {
+	for _, dir := range []string{filepath.Join(start, "Child"), filepath.Join(home, "b"), filepath.Join(home, "with space"), filepath.Join(home, "two  spaces")} {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -153,8 +163,10 @@ func TestCdResolvesTargetsAndRejectsInvalidOnes(t *testing.T) {
 		{input: "/cd ~/with space", want: filepath.Join(home, "with space")},
 		{input: `/cd "../a"`, want: start},
 		{input: "/cd missing", want: start, error: "no such directory"},
+		{input: "/cd missing/../Child", want: start, error: "no such directory"},
 		{input: "/cd ~/file.txt", want: start, error: "not a directory"},
 		{input: "/cd ~/locked", want: start, error: "permission denied"},
+		{input: "/cd   ~/two  spaces ", want: filepath.Join(home, "two  spaces")},
 	} {
 		if tc.error == "permission denied" && (os.Geteuid() == 0 || runtime.GOOS == "windows") {
 			continue // root lists any directory; Windows ignores the mode bits
@@ -171,6 +183,7 @@ func TestCdResolvesTargetsAndRejectsInvalidOnes(t *testing.T) {
 }
 
 func TestCdWithoutTargetOrDuringATurnChangesNothing(t *testing.T) {
+	isolateHome(t)
 	start := t.TempDir()
 	if err := os.Mkdir(filepath.Join(start, "other"), 0o700); err != nil {
 		t.Fatal(err)

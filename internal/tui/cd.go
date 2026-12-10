@@ -62,13 +62,17 @@ func resolveDirectory(base, argument string) (string, error) {
 		if err != nil {
 			return "", fmt.Errorf("cannot expand ~: %w", err)
 		}
-		path = filepath.Join(home, path[1:])
+		path = home + path[1:]
 	}
 	if !filepath.IsAbs(path) {
-		path = filepath.Join(base, path)
+		path = base + string(filepath.Separator) + path
 	}
-	path = filepath.Clean(path)
+	// The path as typed is checked too: cleaning alone would accept
+	// missing/../dir, which cd in a shell rejects.
 	info, err := os.Stat(path)
+	if path = filepath.Clean(path); err == nil {
+		info, err = os.Stat(path)
+	}
 	if err == nil && !info.IsDir() {
 		return "", errors.New("not a directory")
 	}

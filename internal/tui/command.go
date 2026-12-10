@@ -2,6 +2,7 @@ package tui
 
 import (
 	"strings"
+	"unicode"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
@@ -196,6 +197,17 @@ func parseCommand(input string) (string, string, bool) {
 		argument = strings.Join(fields[1:], " ")
 	}
 	return name, argument, true
+}
+
+// commandRemainder returns what follows a command's name as typed, without
+// the whitespace around it, where parseCommand joins the words with single
+// spaces.
+func commandRemainder(input string) string {
+	input = strings.TrimSpace(input)
+	if i := strings.IndexFunc(input, unicode.IsSpace); i >= 0 {
+		return strings.TrimSpace(input[i:])
+	}
+	return ""
 }
 
 // dispatchCommand routes a parsed slash command and its argument remainder to
