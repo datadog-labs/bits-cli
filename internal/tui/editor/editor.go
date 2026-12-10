@@ -102,6 +102,14 @@ type Editor struct {
 	sweep         styles.BorderSweep
 	sweepWidth    int
 	sweepCached   bool
+	rowCount      rowCount // see RowsBelow
+}
+
+// rowCount is the number of wrapped rows value takes at width.
+type rowCount struct {
+	value string
+	width int
+	rows  int
 }
 
 func (e *Editor) SetCommands(commands []CommandSpec) {
@@ -323,18 +331,44 @@ func (e *Editor) resizeTextarea() {
 	e.invalidateBody()
 }
 
-// SetCompact shows a single input row, scrolling longer drafts, so a draft
-// cannot grow into the rows a docked prompt needs.
-func (e *Editor) SetCompact(compact bool) {
-	rows := maxHeight
-	if compact {
-		rows = 1
-	}
+// SetMaxHeight caps the composer's rendered rows at height, scrolling longer
+// drafts, so it does not take rows the parent laid out for something else. It
+// shows at most maxHeight input rows and always keeps one, so a height at or
+// below the border and chip rows, such as 1, asks for the most compact
+// composer, at one input row.
+//
+// NOTE: the border and chip rows are never cut, so with attachment chips on
+// the shortest screen the composer can exceed height.
+func (e *Editor) SetMaxHeight(height int) {
+	chrome := e.Height() - e.ta.Height()
+	rows := min(max(1, height-chrome), maxHeight)
 	if e.ta.MaxHeight == rows {
 		return
 	}
 	e.ta.MaxHeight = rows
 	e.resizeTextarea() // the textarea refits its height to the new cap
+}
+
+// RowsAbove is the number of wrapped input rows scrolled out of view above
+// the visible ones.
+func (e *Editor) RowsAbove() int { return e.ta.ScrollYOffset() }
+
+// RowsBelow is the number of wrapped input rows scrolled out of view below
+// the visible ones.
+//
+// NOTE: the probe holds at most maxContentHeight rows, so a draft narrowed past
+// that many wrapped rows is counted as if it had only that many.
+func (e *Editor) RowsBelow() int {
+	if e.ta.Height() < e.ta.MaxHeight {
+		return 0 // all of it shows
+	}
+	// Only a probe can count the wrapped rows, and probing a long draft takes
+	// milliseconds, so the count is kept until the text or width changes.
+	value, width := e.ta.Value(), e.ta.Width()
+	if c := &e.rowCount; c.value != value || c.width != width {
+		*c = rowCount{value: value, width: width, rows: e.probe(value).Height()}
+	}
+	return max(0, e.rowCount.rows-e.ta.ScrollYOffset()-e.ta.Height())
 }
 
 // SetPlaceholder sets the hint shown while the input is empty.

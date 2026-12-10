@@ -186,12 +186,22 @@ func (m *Model) layout() frame {
 
 	free := m.terminal.height - chatFooterHeight - chatComposerGapHeight
 	if !f.replaced {
-		// A docked prompt sizes around a composer that typing cannot grow.
-		m.editor.SetCompact(p != nil)
-		free -= m.editor.Height()
-		if f.warningView = m.externalPromptView(); f.warningView != "" {
-			free -= lipgloss.Height(f.warningView)
+		// The warning's row is reserved before the composer is sized, so a
+		// draft scrolls within the rows that are left and every row of it
+		// stays reachable.
+		if m.externalPrompt.marked {
+			free -= warningRows
 		}
+		// A docked prompt sizes around a composer that typing cannot grow:
+		// the most compact one, at a single input row.
+		limit := 1
+		if p == nil {
+			limit = free - minimumTranscriptRows
+		}
+		m.editor.SetMaxHeight(limit)
+		free -= m.editor.Height()
+		// The warning counts the rows the composer hides, so it follows it.
+		f.warningView = m.externalPromptView()
 	}
 	if p != nil {
 		slot := components.Slot{Width: m.terminal.width, Height: promptRows(free - min(1, len(tasks))), Waiting: len(m.waitingAsks()), Focused: m.promptHasKeyboard()}
@@ -217,7 +227,7 @@ func (m *Model) layout() frame {
 	if !f.replaced {
 		f.composer = take(m.editor.Height())
 		if f.warningView != "" {
-			f.warning = take(lipgloss.Height(f.warningView))
+			f.warning = take(warningRows)
 		}
 		f.composerGap = take(chatComposerGapHeight)
 	}

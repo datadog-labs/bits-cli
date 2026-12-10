@@ -1,12 +1,14 @@
 package tui
 
 import (
+	"fmt"
 	"strings"
 
+	"charm.land/bubbles/v2/textarea"
 	tea "charm.land/bubbletea/v2"
-	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 
+	"github.com/datadog-labs/bits-cli/internal/tui/chat"
 	"github.com/datadog-labs/bits-cli/internal/tui/editor"
 )
 
@@ -17,21 +19,38 @@ import (
 type externalPrompt struct {
 	pending string // the draft, until chat is laid out to show it
 	marked  bool
+	// refusedWidth is the terminal width at which the composer last could not
+	// hold the pending draft, or 0.
+	refusedWidth int
 }
+
+// warningRows is the height of externalPromptView, which truncates to a row.
+const warningRows = 1
 
 // syncExternalPrompt fills the composer with the pending draft once chat
 // shows, which after a startup login is the handoff, and clears the mark once
-// the composer is empty.
+// the composer is empty. The draft opens at its start, so it reads from the
+// top.
 //
-// A draft taller than the composer opens at its head, where a reviewer starts.
-//
-// NOTE: the composer caps its content in wrapped rows as it does a paste, so
-// a prompt that wraps to very many rows in a narrow terminal may be cut.
+// The composer caps its rows, so a draft it cannot hold whole stays pending
+// rather than load cut: the user would review and send a different prompt.
+// Only a width change can make it fit, and probing a long draft takes
+// milliseconds, so it is retried only then, and only into an empty composer so
+// that it never replaces what the user typed or attached.
 func (m *Model) syncExternalPrompt() tea.Cmd {
 	p := &m.externalPrompt
-	if p.pending != "" && m.mode == ModeChat {
-		cmd := m.editor.LoadDraftForReview(editor.HistoryEntry{Text: p.pending})
-		p.pending, p.marked = "", true
+	retry := p.refusedWidth == 0 || (m.terminal.width != p.refusedWidth && m.editor.Empty())
+	if p.pending != "" && m.mode == ModeChat && retry {
+		if !m.editor.Fits(p.pending) {
+			first := p.refusedWidth == 0
+			p.refusedWidth = m.terminal.width
+			if first {
+				return m.postNotice(notice(chat.NoticeWarn, nil, "The link's prompt is too long to show and was not loaded."))
+			}
+			return nil
+		}
+		cmd := m.editor.LoadDraft(editor.HistoryEntry{Text: p.pending, Caret: &textarea.Position{}})
+		*p = externalPrompt{marked: true}
 		return cmd
 	}
 	if m.editor.Value() == "" {
@@ -40,29 +59,52 @@ func (m *Model) syncExternalPrompt() tea.Cmd {
 	return nil
 }
 
-// externalPromptWarnings are the warning's wordings, longest first. The
-// narrowest still says the draft came from a link, which a truncated longer
-// one would cut.
-var externalPromptWarnings = []struct{ label, hint string }{
-	{"Prompt from an external link", " · review before pressing Enter"},
-	{"Prompt from an external link", ""},
-	{"From a link", ""},
-}
-
 // externalPromptView is the warning row above a marked draft, aligned with
-// the footer, or "" when there is none. It uses the longest wording that fits.
+// the footer, or "" when there is none. It counts the draft's rows scrolled
+// out of view above and below, so none can hide unnoticed.
+//
+// The row is built from whole parts in priority order: where the draft came
+// from, the counts, then the advice. A part that does not fit is dropped
+// rather than cut, and a narrow row trades the full label and counts for
+// short ones before it gives up the counts.
 func (m *Model) externalPromptView() string {
 	if !m.externalPrompt.marked {
 		return ""
 	}
-	width, indent := m.lowerPaneText()
-	var row string
-	for _, w := range externalPromptWarnings {
-		row = m.terminal.styles.Chat.NoticeWarn.Render("!") + "  " + m.terminal.styles.Chat.NoticeText.Render(w.label) +
-			m.terminal.styles.Text.Tertiary.Render(w.hint)
-		if lipgloss.Width(row) <= width-indent {
-			break
+	var more, compact string
+	for _, hidden := range []struct {
+		arrow, where string
+		rows         int
+	}{{"↑", "above", m.editor.RowsAbove()}, {"↓", "below", m.editor.RowsBelow()}} {
+		switch {
+		case hidden.rows == 1:
+			more += fmt.Sprintf(" · %s 1 line %s", hidden.arrow, hidden.where)
+		case hidden.rows > 1:
+			more += fmt.Sprintf(" · %s %d lines %s", hidden.arrow, hidden.rows, hidden.where)
+		}
+		if hidden.rows > 0 {
+			compact += fmt.Sprintf(" %s%d", hidden.arrow, hidden.rows)
 		}
 	}
-	return strings.Repeat(" ", indent) + ansi.Truncate(row, max(1, width-indent), "…")
+	const (
+		label  = "Prompt from an external link"
+		short  = "Link draft"
+		review = " · review before pressing Enter"
+	)
+	width, indent := m.lowerPaneText()
+	room := max(1, width-indent)
+	fits := func(parts ...string) bool { return ansi.StringWidth(strings.Join(parts, "")) <= room }
+	var row string
+	switch {
+	case fits("!  ", label, more):
+		if fits("!  ", label, more, review) {
+			more += review
+		}
+		row = m.terminal.styles.Chat.NoticeWarn.Render("!") + "  " + m.terminal.styles.Chat.NoticeText.Render(label) + m.terminal.styles.Text.Tertiary.Render(more)
+	case fits(short, compact):
+		row = m.terminal.styles.Chat.NoticeWarn.Render(short) + m.terminal.styles.Text.Tertiary.Render(compact)
+	default:
+		row = m.terminal.styles.Chat.NoticeWarn.Render(short)
+	}
+	return strings.Repeat(" ", indent) + ansi.Truncate(row, room, "…")
 }
