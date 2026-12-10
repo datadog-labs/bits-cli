@@ -18,15 +18,16 @@ import (
 // ChatOptions carries the user-supplied root command flags resolved before
 // chat starts.
 type ChatOptions struct {
-	SkillPaths      []string
-	ConversationID  string
-	Model           string
-	InferenceMode   string
-	AuthMode        auth.Mode
-	Org             string
-	OrgExplicit     bool
-	Site            string
-	PermissionsMode agent.PermissionsMode
+	SkillPaths         []string
+	ConversationID     string
+	Model              string
+	InferenceMode      string
+	AuthMode           auth.Mode
+	Org                string
+	OrgExplicit        bool
+	NoInteractiveLogin bool
+	Site               string
+	PermissionsMode    agent.PermissionsMode
 	// DisableLocalAccess opens no workspace, so the session reaches only Datadog.
 	DisableLocalAccess     bool
 	NoUpdateCheck          bool
