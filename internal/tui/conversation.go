@@ -29,9 +29,12 @@ func (m *Model) requestNewConversation() tea.Cmd {
 // ends any history browsing.
 // enterConversation follows the engine onto another conversation: messages
 // about the previous one become stale, and the commands it left running in the
-// background stop. It returns how many it stopped.
+// background stop. It returns how many it stopped. A link's draft still
+// waiting to load was written for the conversation the link opened, so it is
+// dropped.
 func (m *Model) enterConversation() int {
 	m.conversationEpoch++
+	m.externalPrompt.pending, m.externalPrompt.refusedWidth = "", 0
 	m.closeEntityCard()
 	m.conn = connectionView{}
 	return m.backgroundCommands.stopAll()
