@@ -75,7 +75,8 @@ func widgetModel(t *testing.T, client viz.Client, support graphics.Support, app 
 
 func widgetModelForBlock(t *testing.T, client viz.Client, support graphics.Support, block agent.Block) (m *Model, id agent.BlockID, cmd tea.Cmd, opened *[]string) {
 	opened = new([]string)
-	m = New(agent.New(&spyBackend{t: t, webOrigin: "https://demo.datadoghq.com"}, agent.Config{}), Config{
+	m = New(Config{
+		Engine:        agent.New(&spyBackend{t: t, webOrigin: "https://demo.datadoghq.com"}, agent.Config{}),
 		Visualization: client,
 		OpenURL:       func(_ context.Context, u string) error { *opened = append(*opened, u); return nil },
 	})
@@ -642,7 +643,7 @@ func TestTurnCapabilities(t *testing.T) {
 		backend := &skillRecordingBackend{}
 		e := agent.New(backend, agent.Config{UserContext: env.UserContext(nil, "")})
 		t.Cleanup(e.Close)
-		m := New(e, Config{Visualization: &widgetTestClient{}, InitialPrompt: "show cpu"})
+		m := New(Config{Engine: e, Visualization: &widgetTestClient{}, InitialPrompt: "show cpu"})
 		t.Cleanup(m.Detach)
 
 		m.Init()
@@ -658,7 +659,7 @@ func TestTurnCapabilities(t *testing.T) {
 		client := &widgetTestClient{render: viz.Result{Status: viz.Status{Phase: viz.Unavailable}}}
 		e := agent.New(backend, agent.Config{UserContext: env.UserContext(nil, "")})
 		t.Cleanup(e.Close)
-		m := New(e, Config{Visualization: client})
+		m := New(Config{Engine: e, Visualization: client})
 		t.Cleanup(m.Detach)
 
 		// Confirmed graphics sends supported even without terminal env vars (e.g. Rex over SSH).
@@ -687,7 +688,7 @@ func TestTurnCapabilities(t *testing.T) {
 		backend := &skillRecordingBackend{}
 		e := agent.New(backend, agent.Config{UserContext: env.UserContext(nil, "")})
 		t.Cleanup(e.Close)
-		m := New(e, Config{})
+		m := New(Config{Engine: e})
 		t.Cleanup(m.Detach)
 
 		m.terminal.graphics.Support = graphics.Supported

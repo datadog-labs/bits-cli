@@ -199,17 +199,18 @@ func startupModel(ctx context.Context, opts ChatOptions, local localResources, u
 	return startupModelWithStore(ctx, opts, auth.DefaultStore(), local, upgrade, links)
 }
 
-// connectChat returns a new engine and c with the reads its backend offers.
-func connectChat(ctx context.Context, opts ChatOptions, ws *workspace.Workspace, store auth.CredentialStore, c tui.Config) (*agent.Engine, tui.Config, error) {
+// connectChat returns c with a new engine and the reads its backend offers.
+func connectChat(ctx context.Context, opts ChatOptions, ws *workspace.Workspace, store auth.CredentialStore, c tui.Config) (tui.Config, error) {
 	engine, b, err := newEngineWithBackend(ctx, opts, ws, store)
 	if err != nil {
-		return nil, c, err
+		return c, err
 	}
-	c.EntitySearcher, _ = b.(tui.EntitySearcher)
+	c.Engine = engine
+	c.Entities, _ = b.(tui.EntitySearcher)
 	c.Catalog, _ = b.(cards.Catalog)
 	c.Attention, _ = b.(tui.AttentionSource)
 	c.Skills, _ = b.(tui.SkillsLister)
-	return engine, c, nil
+	return c, nil
 }
 
 // startupModelWithStore watches every engine it builds with links, unless
@@ -242,15 +243,15 @@ func startupModelWithStore(ctx context.Context, opts ChatOptions, store auth.Cre
 	// An engine lives as long as the chat: runChat cancels ctx on every exit
 	// path, including logout and errors, which closes it.
 	build := func(buildCtx context.Context) (*tui.Model, error) {
-		engine, c, err := connectChat(buildCtx, opts, local.workspace, store, config)
+		c, err := connectChat(buildCtx, opts, local.workspace, store, config)
 		if err != nil {
 			return nil, err
 		}
-		context.AfterFunc(ctx, engine.Close)
+		context.AfterFunc(ctx, c.Engine.Close)
 		if links != nil {
-			links.watch(engine)
+			links.watch(c.Engine)
 		}
-		return tui.New(engine, c), nil
+		return tui.New(c), nil
 	}
 	chat, err := build(ctx)
 	if err == nil {

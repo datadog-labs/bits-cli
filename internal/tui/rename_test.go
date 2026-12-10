@@ -32,7 +32,7 @@ func newRenameModel(t *testing.T, b *tuiRenameBackend, conversationID string) *M
 	t.Helper()
 	e := agent.New(b, agent.Config{ConversationID: conversationID})
 	t.Cleanup(e.Close)
-	m := New(e)
+	m := New(Config{Engine: e})
 	m.setMode(ModeChat)
 	t.Cleanup(m.Detach)
 	m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})

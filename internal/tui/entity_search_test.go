@@ -68,7 +68,7 @@ func syncAndRunEntitySearchDebounce(t *testing.T, m *Model) entitySearchDebounce
 
 func TestEntitySearchDebouncesThenCancelsSupersededRequest(t *testing.T) {
 	searcher := &blockingEntitySearcher{started: make(chan assistant.SearchEntitiesInput, 1), canceled: make(chan struct{})}
-	m := New(agent.New(&acceptingBackend{requests: make(chan assistant.SendOptions, 1)}, agent.Config{}), Config{EntitySearcher: searcher})
+	m := New(Config{Engine: agent.New(&acceptingBackend{requests: make(chan assistant.SendOptions, 1)}, agent.Config{}), Entities: searcher})
 	m.editor.Focus()
 	m.editor.Update(tea.PasteMsg{Content: "@checkout api"})
 	message := syncAndRunEntitySearchDebounce(t, m)
@@ -102,7 +102,7 @@ func TestEntitySearchDebouncesThenCancelsSupersededRequest(t *testing.T) {
 
 func TestEntitySearchTypePrefixNarrowsRequest(t *testing.T) {
 	searcher := &staticEntitySearcher{}
-	m := New(agent.New(&acceptingBackend{requests: make(chan assistant.SendOptions, 1)}, agent.Config{}), Config{EntitySearcher: searcher})
+	m := New(Config{Engine: agent.New(&acceptingBackend{requests: make(chan assistant.SendOptions, 1)}, agent.Config{}), Entities: searcher})
 	m.editor.Focus()
 	m.editor.Update(tea.PasteMsg{Content: `@service:"Assistant API"`})
 	message := syncAndRunEntitySearchDebounce(t, m)
@@ -122,7 +122,7 @@ func TestEntitySearchTypePrefixNarrowsRequest(t *testing.T) {
 
 func TestQuotedEditorQueryReachesSearchIntact(t *testing.T) {
 	searcher := &staticEntitySearcher{}
-	m := New(agent.New(&acceptingBackend{requests: make(chan assistant.SendOptions, 1)}, agent.Config{}), Config{EntitySearcher: searcher})
+	m := New(Config{Engine: agent.New(&acceptingBackend{requests: make(chan assistant.SendOptions, 1)}, agent.Config{}), Entities: searcher})
 	m.editor.Focus()
 	m.editor.Update(tea.PasteMsg{Content: `@service:"API \"東京\" @prod"`})
 	_ = m.beginEntitySearch(syncAndRunEntitySearchDebounce(t, m))()
@@ -139,7 +139,7 @@ func TestEntitySearchBlockedByLogoutState(t *testing.T) {
 	for _, state := range []string{"pending", "running", "completed"} {
 		t.Run(state, func(t *testing.T) {
 			searcher := &staticEntitySearcher{}
-			m := New(agent.New(&acceptingBackend{requests: make(chan assistant.SendOptions, 1)}, agent.Config{}), Config{EntitySearcher: searcher})
+			m := New(Config{Engine: agent.New(&acceptingBackend{requests: make(chan assistant.SendOptions, 1)}, agent.Config{}), Entities: searcher})
 			m.editor.Focus()
 			m.editor.Update(tea.PasteMsg{Content: "@check"})
 			_ = m.syncEntitySearch()
@@ -169,9 +169,9 @@ func TestLogoutCancelsEntitySearch(t *testing.T) {
 	for _, pending := range []bool{false, true} {
 		t.Run(map[bool]string{false: "immediate", true: "pending turn drain"}[pending], func(t *testing.T) {
 			searcher := &blockingEntitySearcher{started: make(chan assistant.SearchEntitiesInput, 1), canceled: make(chan struct{})}
-			m := New(agent.New(&acceptingBackend{requests: make(chan assistant.SendOptions, 1)}, agent.Config{}), Config{
-				EntitySearcher: searcher,
-				Logout:         func(context.Context) (bool, error, error) { return true, nil, nil },
+			m := New(Config{
+				Engine: agent.New(&acceptingBackend{requests: make(chan assistant.SendOptions, 1)}, agent.Config{}), Entities: searcher,
+				Logout: func(context.Context) (bool, error, error) { return true, nil, nil },
 			})
 			t.Cleanup(m.stopEntitySearch)
 			m.editor.Focus()
@@ -215,9 +215,9 @@ func TestLogoutCancelsEntitySearch(t *testing.T) {
 func TestLogoutInvalidatesQueuedSearchAndFailureAllowsRetry(t *testing.T) {
 	searcher := &staticEntitySearcher{}
 	logoutErr := errors.New("credential store unavailable")
-	m := New(agent.New(&acceptingBackend{requests: make(chan assistant.SendOptions, 1)}, agent.Config{}), Config{
-		EntitySearcher: searcher,
-		Logout:         func(context.Context) (bool, error, error) { return true, nil, logoutErr },
+	m := New(Config{
+		Engine: agent.New(&acceptingBackend{requests: make(chan assistant.SendOptions, 1)}, agent.Config{}), Entities: searcher,
+		Logout: func(context.Context) (bool, error, error) { return true, nil, logoutErr },
 	})
 	m.editor.Focus()
 	m.editor.Update(tea.PasteMsg{Content: "@check"})
@@ -287,7 +287,7 @@ func TestQuotedEntityQueryAcceptsIncompleteAndLiteralEscapes(t *testing.T) {
 }
 
 func TestEntitySearchRejectsStaleResponse(t *testing.T) {
-	m := New(agent.New(&acceptingBackend{requests: make(chan assistant.SendOptions, 1)}, agent.Config{}))
+	m := New(Config{Engine: agent.New(&acceptingBackend{requests: make(chan assistant.SendOptions, 1)}, agent.Config{})})
 	m.editor.Focus()
 	m.editor.Update(tea.PasteMsg{Content: "@new"})
 	_ = m.syncEntitySearch()
@@ -305,7 +305,7 @@ func TestEntitySearchRejectsStaleResponse(t *testing.T) {
 }
 
 func TestEntitySearchUsesFreshBoundedCache(t *testing.T) {
-	m := New(agent.New(&acceptingBackend{requests: make(chan assistant.SendOptions, 1)}, agent.Config{}))
+	m := New(Config{Engine: agent.New(&acceptingBackend{requests: make(chan assistant.SendOptions, 1)}, agent.Config{})})
 	m.editor.Focus()
 	response := assistant.SearchEntitiesResponse{Entities: []assistant.SearchEntity{{
 		CandidateID: "cached", EntityID: "checkout", EntityType: "service", Name: "checkout",
@@ -329,7 +329,7 @@ func TestEntitySearchUsesFreshBoundedCache(t *testing.T) {
 func TestSearchFailureLeavesSubmissionUsable(t *testing.T) {
 	backend := &acceptingBackend{requests: make(chan assistant.SendOptions, 1)}
 	searcher := &staticEntitySearcher{err: errors.New("search unavailable")}
-	m := New(agent.New(backend, agent.Config{}), Config{EntitySearcher: searcher})
+	m := New(Config{Engine: agent.New(backend, agent.Config{}), Entities: searcher})
 	m.editor.Focus()
 	m.editor.Update(tea.PasteMsg{Content: "@missing entity"})
 	debounceMessage := syncAndRunEntitySearchDebounce(t, m)
@@ -349,7 +349,7 @@ func TestSearchFailureLeavesSubmissionUsable(t *testing.T) {
 
 func TestSelectedEntityContextIsSentOnceAndClearedAfterSubmit(t *testing.T) {
 	backend := &acceptingBackend{requests: make(chan assistant.SendOptions, 2)}
-	m := New(agent.New(backend, agent.Config{}))
+	m := New(Config{Engine: agent.New(backend, agent.Config{})})
 	m.editor.Focus()
 	m.editor.Update(tea.PasteMsg{Content: "@check"})
 	_ = m.syncEntitySearch()
@@ -396,7 +396,7 @@ func TestSelectedEntityContextIsSentOnceAndClearedAfterSubmit(t *testing.T) {
 
 func TestEditingMentionTextKeepsTheChipAndSendsIt(t *testing.T) {
 	backend := &acceptingBackend{requests: make(chan assistant.SendOptions, 1)}
-	m := New(agent.New(backend, agent.Config{}))
+	m := New(Config{Engine: agent.New(backend, agent.Config{})})
 	m.editor.Focus()
 	m.editor.Update(tea.PasteMsg{Content: "@check"})
 	_ = m.syncEntitySearch()
@@ -424,7 +424,7 @@ func TestEditingMentionTextKeepsTheChipAndSendsIt(t *testing.T) {
 
 func TestUpRestoresThePreviousPromptWithItsChips(t *testing.T) {
 	backend := &acceptingBackend{requests: make(chan assistant.SendOptions, 2)}
-	m := New(agent.New(backend, agent.Config{}))
+	m := New(Config{Engine: agent.New(backend, agent.Config{})})
 	m.editor.Focus()
 	m.editor.Update(tea.PasteMsg{Content: "@check"})
 	_ = m.syncEntitySearch()
@@ -512,7 +512,7 @@ func TestEntityCandidateSanitizesTerminalControls(t *testing.T) {
 		t.Fatalf("sanitization changed canonical identity: %#v", candidate.Attachment)
 	}
 
-	m := New(agent.New(&acceptingBackend{requests: make(chan assistant.SendOptions, 1)}, agent.Config{}))
+	m := New(Config{Engine: agent.New(&acceptingBackend{requests: make(chan assistant.SendOptions, 1)}, agent.Config{})})
 	m.editor.Focus()
 	m.editor.Update(tea.PasteMsg{Content: "@dash"})
 	m.editor.SetEntityResults("dash", editor.RemoteReady, []editor.Candidate{candidate})

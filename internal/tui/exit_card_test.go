@@ -551,7 +551,7 @@ func pressEsc(m *Model) {
 func startBlockedTurn(t *testing.T) *Model {
 	t.Helper()
 	backend := newCancellableConversationBackend()
-	m := New(agent.New(backend, agent.Config{ConversationID: "old"}))
+	m := New(Config{Engine: agent.New(backend, agent.Config{ConversationID: "old"})})
 	m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
 	setConversationInput(m, "active prompt")
 	_, _ = m.submit()
@@ -579,7 +579,7 @@ func startFork(t *testing.T) *Model {
 	b := &tuiForkBackend{resumeBackend: newResumeBackend()}
 	e := agent.New(b, agent.Config{ConversationID: forkSourceID})
 	t.Cleanup(e.Close)
-	m := New(e)
+	m := New(Config{Engine: e})
 	t.Cleanup(m.Detach)
 	m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
 	if _, cmd := m.dispatchCommand("fork", ""); cmd == nil || m.op.kind != opFork {
@@ -879,7 +879,7 @@ func TestSubmitExitWordOpensCardWithoutSending(t *testing.T) {
 
 func TestSubmitExitWordWithAttachmentSends(t *testing.T) {
 	backend := newCancellableConversationBackend()
-	m := New(agent.New(backend, agent.Config{ConversationID: "old"}))
+	m := New(Config{Engine: agent.New(backend, agent.Config{ConversationID: "old"})})
 	m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
 	t.Cleanup(func() {
 		m.cancelOperation()

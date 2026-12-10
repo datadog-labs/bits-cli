@@ -141,8 +141,7 @@ func TestChatFooterRendersBelowEditor(t *testing.T) {
 	t.Cleanup(func() { _ = ws.Close() })
 
 	m := New(
-		agent.New(&spyBackend{t: t}, agent.Config{}),
-		Config{Workspace: ws},
+		Config{Engine: agent.New(&spyBackend{t: t}, agent.Config{}), Workspace: ws},
 	)
 	_ = m.editor.Focus()
 	m.state.Usage = &assistant.Usage{TokensUsed: 330_000}

@@ -32,8 +32,7 @@ func newModelWithFileWorkspace(t *testing.T, logout LogoutFunc) (*Model, *worksp
 		t.Fatal(err)
 	}
 	m := New(
-		agent.New(&acceptingBackend{requests: make(chan assistant.SendOptions, 1)}, agent.Config{}),
-		Config{Workspace: ws, Logout: logout},
+		Config{Engine: agent.New(&acceptingBackend{requests: make(chan assistant.SendOptions, 1)}, agent.Config{}), Workspace: ws, Logout: logout},
 	)
 	t.Cleanup(func() {
 		if closeFileSearch := m.stopFileSearch(); closeFileSearch != nil {
@@ -210,7 +209,7 @@ func TestFileCandidatesEscapeDisplayAndInsertion(t *testing.T) {
 // Without local access no file matches, and the menu reports no failure:
 // entity search still runs.
 func TestFileSearchWithoutLocalAccessMatchesNoFiles(t *testing.T) {
-	m := New(agent.New(&acceptingBackend{requests: make(chan assistant.SendOptions, 1)}, agent.Config{}), Config{})
+	m := New(Config{Engine: agent.New(&acceptingBackend{requests: make(chan assistant.SendOptions, 1)}, agent.Config{})})
 	m.editor.Focus()
 	m.editor.Update(tea.PasteMsg{Content: "@go"})
 	if wait := m.syncFileSearch(); wait != nil {

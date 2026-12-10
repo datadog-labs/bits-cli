@@ -152,7 +152,7 @@ func TestStoppingLastAnimationInvalidatesSharedClock(t *testing.T) {
 }
 
 func TestSubmitArmsSharedClockForSweep(t *testing.T) {
-	m := New(agent.New(&immediateConversationBackend{}, agent.Config{ConversationID: "new"}))
+	m := New(Config{Engine: agent.New(&immediateConversationBackend{}, agent.Config{ConversationID: "new"})})
 	m.mode = ModeChat
 	m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
 	m.editor.Focus()
@@ -165,7 +165,7 @@ func TestSubmitArmsSharedClockForSweep(t *testing.T) {
 }
 
 func TestTurnDoneDisarmsSweepClock(t *testing.T) {
-	m := New(agent.New(&immediateConversationBackend{}, agent.Config{ConversationID: "old"}))
+	m := New(Config{Engine: agent.New(&immediateConversationBackend{}, agent.Config{ConversationID: "old"})})
 	m.mode = ModeChat
 	m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
 	m.chatPhase = chat.PhaseStreaming

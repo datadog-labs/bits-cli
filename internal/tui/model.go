@@ -57,22 +57,27 @@ type SkillsLister interface {
 }
 
 type Config struct {
+	// Engine runs the conversation; required. The model keeps it for its
+	// lifetime.
+	Engine *agent.Engine
+	// The Datadog reads of the engine's backend; each is nil when the backend
+	// lacks it.
+	Entities  EntitySearcher
+	Catalog   cards.Catalog
+	Attention AttentionSource
+	Skills    SkillsLister
 	// Visualization renders widgets; nil leaves them as links to the web app.
 	Visualization viz.Client
 	Tools         *agent.ToolSet
 	ToolUI        *tools.UI
 	// Commands runs the commands the assistant leaves in the background; nil
 	// when it cannot run commands.
-	Commands       Commands
-	Version        string
-	Workspace      *workspace.Workspace
-	EntitySearcher EntitySearcher
-	Catalog        cards.Catalog
-	Attention      AttentionSource
-	Skills         SkillsLister
-	OpenURL        func(context.Context, string) error
-	Logout         LogoutFunc
-	Upgrade        *update.Offer // nil when this installation cannot update itself
+	Commands  Commands
+	Version   string
+	Workspace *workspace.Workspace
+	OpenURL   func(context.Context, string) error
+	Logout    LogoutFunc
+	Upgrade   *update.Offer // nil when this installation cannot update itself
 	// InitialPrompt is sent verbatim as the first message once chat is ready.
 	InitialPrompt string
 }
@@ -234,13 +239,13 @@ type Model struct {
 	initialPrompt string
 }
 
-// New builds the root model for the given engine. When the engine is bound to
-// a conversation, the model shows its id immediately and restores its history
+// New builds the root model on c.Engine. When the engine is bound to a
+// conversation, the model shows its id immediately and restores its history
 // on Init.
-func New(engine *agent.Engine, configs ...Config) *Model {
+func New(c Config) *Model {
 	m := newShell()
-	m.attach(engine)
-	m.configure(configs)
+	m.configure(c)
+	m.attach(c.Engine)
 	return m
 }
 
@@ -281,27 +286,25 @@ func (m *Model) Detach() {
 	}
 }
 
-func (m *Model) configure(configs []Config) {
-	if len(configs) > 0 {
-		m.widgets.client = configs[0].Visualization
-		m.tools = configs[0].Tools
-		m.toolUI = configs[0].ToolUI
-		m.backgroundCommands.source = configs[0].Commands
-		m.workspace = configs[0].Workspace
-		if m.workspace != nil {
-			m.workspaceDisplayPath = m.workspace.DisplayPath()
-		}
-		m.list.SetLinks(m.links())
-		m.entitySearcher = configs[0].EntitySearcher
-		m.catalog = configs[0].Catalog
-		m.attentionSource = configs[0].Attention
-		m.skills = configs[0].Skills
-		m.openURL = configs[0].OpenURL
-		m.logout = configs[0].Logout
-		m.version = configs[0].Version
-		m.upgrade = newUpgradePrompt(configs[0].Upgrade)
-		m.initialPrompt = configs[0].InitialPrompt
+func (m *Model) configure(c Config) {
+	m.entitySearcher = c.Entities
+	m.catalog = c.Catalog
+	m.attentionSource = c.Attention
+	m.skills = c.Skills
+	m.widgets.client = c.Visualization
+	m.tools = c.Tools
+	m.toolUI = c.ToolUI
+	m.backgroundCommands.source = c.Commands
+	m.workspace = c.Workspace
+	if m.workspace != nil {
+		m.workspaceDisplayPath = m.workspace.DisplayPath()
 	}
+	m.list.SetLinks(m.links())
+	m.openURL = c.OpenURL
+	m.logout = c.Logout
+	m.version = c.Version
+	m.upgrade = newUpgradePrompt(c.Upgrade)
+	m.initialPrompt = c.InitialPrompt
 	if m.openURL == nil {
 		m.openURL = browser.Open
 	}

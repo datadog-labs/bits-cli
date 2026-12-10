@@ -36,7 +36,7 @@ func startupChatResult(t *testing.T, cmd tea.Cmd) chatBuiltMsg {
 
 // newFakeChat builds a chat on the fake backend, as startup does after login.
 func newFakeChat(context.Context) (*Model, error) {
-	return New(agent.New(fake.New(), agent.Config{})), nil
+	return New(Config{Engine: agent.New(fake.New(), agent.Config{})}), nil
 }
 
 func TestStartupLoginHandsOffToChat(t *testing.T) {
@@ -94,7 +94,7 @@ func TestDetachEndsTheEngineSubscription(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		engine := agent.New(fake.New(), agent.Config{})
 		defer engine.Close() // the bubble requires its goroutines to exit
-		m := New(engine)
+		m := New(Config{Engine: engine})
 		if _, err := engine.StartTurn(context.Background(), agent.TurnInput{Message: "hello"}); err != nil {
 			t.Fatal(err)
 		}
@@ -307,7 +307,7 @@ func TestStartupLoginCancellationRemainsProgramExit(t *testing.T) {
 
 func TestStartupLoginInitializesConversationRestore(t *testing.T) {
 	root := NewStartup(context.Background(), nil, loginui.New(context.Background(), nil), func(context.Context) (*Model, error) {
-		return New(agent.New(fake.New(), agent.Config{ConversationID: "conversation-1"})), nil
+		return New(Config{Engine: agent.New(fake.New(), agent.Config{ConversationID: "conversation-1"})}), nil
 	})
 	_, cmd := root.Update(loginui.CompletedMsg{})
 	model, initCmd := root.Update(startupChatResult(t, cmd))

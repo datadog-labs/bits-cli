@@ -171,7 +171,7 @@ func TestTerminalEventDisarmsDespiteStaleRunningBlock(t *testing.T) {
 }
 
 func TestPendingNewClearsStaleRunningBlockAndDisarms(t *testing.T) {
-	m := New(agent.New(&immediateConversationBackend{}, agent.Config{ConversationID: "old"}))
+	m := New(Config{Engine: agent.New(&immediateConversationBackend{}, agent.Config{ConversationID: "old"})})
 	m.mode = ModeChat
 	m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
 	m.state.Blocks = []agent.Block{animToolBlock(agent.ToolRunning)}
@@ -191,7 +191,7 @@ func TestPendingNewClearsStaleRunningBlockAndDisarms(t *testing.T) {
 }
 
 func TestIdleNewAfterClosedStaleTurnRemainsDisarmed(t *testing.T) {
-	m := New(agent.New(&immediateConversationBackend{}, agent.Config{ConversationID: "old"}))
+	m := New(Config{Engine: agent.New(&immediateConversationBackend{}, agent.Config{ConversationID: "old"})})
 	m.mode = ModeChat
 	m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
 	m.state.Blocks = []agent.Block{animToolBlock(agent.ToolRunning)}
@@ -212,7 +212,7 @@ func TestIdleNewAfterClosedStaleTurnRemainsDisarmed(t *testing.T) {
 
 func TestConversationSwitchSettlesPersistedRunningBlockAndStaysDisarmed(t *testing.T) {
 	backend := newResumeBackend()
-	m := New(agent.New(backend, agent.Config{ConversationID: "old"}))
+	m := New(Config{Engine: agent.New(backend, agent.Config{ConversationID: "old"})})
 	m.mode = ModeChat
 	m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
 	m.state.Blocks = []agent.Block{animToolBlock(agent.ToolRunning)}
@@ -317,7 +317,7 @@ func TestAnimationFrameReachesTheList(t *testing.T) {
 }
 
 func TestPickerLoadingUsesSharedClockAndStopsOnClose(t *testing.T) {
-	m := New(agent.New(newResumeBackend(), agent.Config{}))
+	m := New(Config{Engine: agent.New(newResumeBackend(), agent.Config{})})
 	m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
 	settleResume(m)
 	m.openConversationPicker()

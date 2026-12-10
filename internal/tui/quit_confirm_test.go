@@ -203,7 +203,7 @@ func TestCtrlCClearingPastedDraftRearms(t *testing.T) {
 
 func TestCtrlCStopsTheTurnInTheConversation(t *testing.T) {
 	backend := &stoppableConversationBackend{cancellableConversationBackend: newCancellableConversationBackend()}
-	m := New(agent.New(backend, agent.Config{}))
+	m := New(Config{Engine: agent.New(backend, agent.Config{})})
 	setConversationInput(m, "prompt")
 	_, _ = m.submit()
 	waitSignal(t, backend.sendStarted)
