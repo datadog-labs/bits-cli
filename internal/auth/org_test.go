@@ -388,12 +388,13 @@ func TestListCandidateOrgsAndResolveTarget(t *testing.T) {
 		sameOrg = "33333333-4444-5555-6666-777777777777"
 	)
 	base := map[string]Session{
-		DefaultOrg: {Site: "https://api.datadoghq.com", OrgUUID: us1Org},
+		DefaultOrg: {Site: "https://api.datadoghq.com", WebOrigin: "https://app.datadoghq.com", OrgUUID: us1Org},
+		"acme":     {Site: "https://api.datadoghq.com", WebOrigin: "https://acme.datadoghq.com", OrgUUID: us1Org},
 		"staging":  {Site: "https://api.us3.datadoghq.com", OrgUUID: us3Org},
 		"admin":    {Site: "https://api.datadoghq.com", OrgUUID: sameOrg},
 		"readonly": {Site: "https://api.datadoghq.com", OrgUUID: sameOrg},
 	}
-	candidates := []string{DefaultOrg, "admin", "readonly", "staging"}
+	candidates := []string{DefaultOrg, "acme", "admin", "readonly", "staging"}
 	load := func(org string) (Session, error) {
 		s, ok := base[org]
 		if !ok {
@@ -414,6 +415,7 @@ func TestListCandidateOrgsAndResolveTarget(t *testing.T) {
 		{name: "customer subdomain matches region not US1", site: "acme.us3.datadoghq.com", orgUUID: us3Org, wantOrg: "staging"},
 		{name: "US3 site does not match US1 org", site: "us3.datadoghq.com", orgUUID: us1Org, wantErr: ErrNoMatchingOrg},
 		{name: "app host matches US1", site: "app.datadoghq.com", orgUUID: us1Org, wantOrg: DefaultOrg},
+		{name: "site-only prefers exact customer web origin", site: "acme.datadoghq.com", wantOrg: "acme"},
 		{name: "ambiguous org without preference", site: "datadoghq.com", orgUUID: sameOrg, wantErr: ErrAmbiguousOrg},
 		{name: "ambiguous org broken by preferred", site: "datadoghq.com", orgUUID: sameOrg, preferred: "readonly", wantOrg: "readonly"},
 	}

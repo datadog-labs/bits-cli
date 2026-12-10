@@ -298,7 +298,7 @@ func normalizeOrgUUID(raw string) string {
 
 func sanitizeOrgName(raw string) string {
 	name := strings.TrimSpace(raw)
-	if name == "" {
+	if name == "" || len(name) > 128 {
 		return ""
 	}
 	for _, r := range name {

@@ -50,6 +50,7 @@ var parseCases = []struct {
 	{"duplicate site", "datadog-bits-cli://open?conversation=" + id + "&site=datadoghq.com&site=datadoghq.eu", Link{}, errSiteCount},
 	{"empty site", "datadog-bits-cli://open?conversation=" + id + "&site=", Link{}, errInvalidSite},
 	{"non-datadog site", "datadog-bits-cli://open?conversation=" + id + "&site=evil.example", Link{}, errInvalidSite},
+	{"site with shell metacharacters", "datadog-bits-cli://open?conversation=" + id + "&site=$(whoami).datadoghq.com", Link{}, errInvalidSite},
 	{"site with path", "datadog-bits-cli://open?conversation=" + id + "&site=datadoghq.com%2Ffoo", Link{}, errInvalidSite},
 	{"semicolon separator", "datadog-bits-cli://open?conversation=" + id + ";q=x", Link{}, errInvalidLink},
 	{"bad escape", "datadog-bits-cli://open?conversation=" + id + "&q=%zz", Link{}, errInvalidLink},

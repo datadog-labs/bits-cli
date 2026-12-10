@@ -135,7 +135,29 @@ func ValidateSiteHost(raw string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if !validDNSHost(domain) {
+		return "", errors.New("datadog site must use valid DNS labels")
+	}
 	return domain, nil
+}
+
+func validDNSHost(host string) bool {
+	if len(host) == 0 || len(host) > 253 {
+		return false
+	}
+	for label := range strings.SplitSeq(host, ".") {
+		if len(label) == 0 || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+			return false
+		}
+		for _, c := range label {
+			isLetter := c >= 'a' && c <= 'z'
+			isDigit := c >= '0' && c <= '9'
+			if !isLetter && !isDigit && c != '-' {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // ListCandidateOrgs returns the default alias followed by every valid named
@@ -235,6 +257,20 @@ func resolveOrgForTarget(rawSite, orgUUID, preferredOrg string, candidates []str
 			continue
 		}
 		matches = append(matches, alias)
+	}
+
+	// For site-only links, an exact saved customer origin beats a broader
+	// regional suffix match.
+	if orgUUID == "" && targetHost != "" && len(matches) > 1 {
+		var exact []string
+		for _, alias := range matches {
+			if hostOfURL(sessions[alias].WebOrigin) == targetHost {
+				exact = append(exact, alias)
+			}
+		}
+		if len(exact) > 0 {
+			matches = exact
+		}
 	}
 
 	if len(matches) == 1 {
