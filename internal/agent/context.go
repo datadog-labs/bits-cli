@@ -119,11 +119,15 @@ func (e *Engine) prepareResume(ctx context.Context, opts assistant.SendOptions, 
 
 // SetUserContext replaces the environment renderer of later turns, such as
 // after the session changes its working directory. The next user turn sends
-// the new context, since it differs from the one delivered. It fails while an
-// operation holds the engine, so one turn never mixes two environments.
+// the new context, since it differs from the one delivered. Session grants are
+// revoked: they named resources in the old environment, and a directory the
+// session returns to may no longer be the one the user approved. It fails
+// while an operation holds the engine, so one turn never mixes two
+// environments.
 func (e *Engine) SetUserContext(render func(context.Context, env.Capabilities) string) error {
 	return e.idle(func() error {
 		e.userContext = render
+		clear(e.gate.grants)
 		return nil
 	})
 }

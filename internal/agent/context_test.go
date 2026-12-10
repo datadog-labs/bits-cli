@@ -779,4 +779,14 @@ func TestSetUserContextAppliesFromTheNextTurn(t *testing.T) {
 	if first, second := backend.opts[0].CustomUserContext, backend.opts[1].CustomUserContext; first != "<cwd>/a</cwd>" || second != "<cwd>/b</cwd>" {
 		t.Fatalf("contexts = %q, %q; want /a then /b", first, second)
 	}
+
+	// Grants from the old environment do not survive the change, even on a
+	// return to the same directory.
+	engine.do(func() { engine.gate.grant(ApprovalKey{Tool: "write_file", Resource: "/a"}) })
+	if err := engine.SetUserContext(render("/a")); err != nil {
+		t.Fatal(err)
+	}
+	if grants := get(engine, func() int { return len(engine.gate.grants) }); grants != 0 {
+		t.Fatalf("grants after SetUserContext = %d, want 0", grants)
+	}
 }
