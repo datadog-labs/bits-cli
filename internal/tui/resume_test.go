@@ -44,7 +44,7 @@ func resumeFixture(count int) *resume {
 			summaries[i].SharedExpires = &expires
 		}
 	}
-	r := &resume{now: fixedNow}
+	r := &resume{now: fixedNow, started: true} // read once, for this conversation
 	r.setConversations(summaries)
 	return r
 }
@@ -262,7 +262,7 @@ func TestResumeViewIsEmptyWithoutConversations(t *testing.T) {
 // and visible, ready to exercise handleEditorKey against it.
 func resumeKeyModel(t *testing.T) *Model {
 	t.Helper()
-	m := welcomeModel(120, 40)
+	m := welcomeModel(t, 120, 40)
 	m.engine = agent.New(fake.New(), agent.Config{})
 	m.resume = *resumeFixture(32)
 	m.relayout()
@@ -412,7 +412,7 @@ func TestSelectedRowTimestampTakesTheTitleAccent(t *testing.T) {
 // An empty composer and an empty transcript both hold for a moment after
 // submitting, so the turn is the gate that closes the window.
 func TestResumeHiddenWhileATurnIsRunning(t *testing.T) {
-	m := welcomeModel(120, 40)
+	m := welcomeModel(t, 120, 40)
 	m.mode = ModeChat
 	m.resume = *resumeFixture(4)
 	if !m.showResume() {

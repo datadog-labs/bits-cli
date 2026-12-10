@@ -315,7 +315,7 @@ func TestExecCommandApprovalPanelShowsFullMultilineCommand(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	model := newShell()
+	model := newBareModel(t)
 	model.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
 	model.syncApprovals([]agent.Block{{
 		Kind: assistant.KindToolCall,
@@ -354,7 +354,7 @@ func TestExecCommandApprovalPanelPagesLongCommands(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	model := newShell()
+	model := newBareModel(t)
 	model.Update(tea.WindowSizeMsg{Width: 80, Height: 22})
 	model.syncApprovals([]agent.Block{{
 		Kind: assistant.KindToolCall,
@@ -469,7 +469,7 @@ func TestApprovalKeepsTranscriptScrollable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	model := newShell()
+	model := newBareModel(t)
 	model.Update(tea.WindowSizeMsg{Width: 80, Height: 40})
 	for i := range 80 {
 		model.notices = append(model.notices, chat.NoticeItem{ID: uint64(i + 1), Notice: chat.Notice{Level: chat.NoticeInfo, Text: fmt.Sprintf("line %d", i)}})

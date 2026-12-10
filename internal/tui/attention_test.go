@@ -47,7 +47,7 @@ func attentionFixture(count int) []attentionItem {
 // Both lists share the offer's room, so the header must still fit as the
 // terminal shrinks, keeping resume rows when Jump to no longer fits below.
 func TestAttentionAndResumeFitTheViewport(t *testing.T) {
-	m := welcomeModel(120, 50)
+	m := welcomeModel(t, 120, 50)
 	m.attention.now = fixedNow
 	m.attention.set(attentionFixture(3))
 	m.resume = *resumeFixture(8)
@@ -79,7 +79,7 @@ func TestAttentionAndResumeFitTheViewport(t *testing.T) {
 // Resume holds focus by default; walking down past it (or pressing Tab) moves
 // into Jump to below, and Enter opens the item's entity card.
 func TestWelcomeCursorCrossesListsAndEnterOpensCard(t *testing.T) {
-	m := welcomeModel(120, 50)
+	m := welcomeModel(t, 120, 50)
 	m.mode = ModeChat
 	m.attention.now = fixedNow
 	m.resume = *resumeFixture(2)
@@ -134,7 +134,7 @@ func TestAttentionEdgeCases(t *testing.T) {
 	t.Run("scrollable window shows indicator and navigates past visible rows", func(t *testing.T) {
 		a := attention{now: fixedNow}
 		a.set(attentionFixture(5))
-		theme := welcomeModel(120, 40).terminal.styles
+		theme := welcomeModel(t, 120, 40).terminal.styles
 		if view := a.view(theme, 80, 2, true, false); !strings.Contains(view, "↓ 3 more below") {
 			t.Fatalf("top window missing below indicator: %q", view)
 		}
@@ -150,7 +150,7 @@ func TestAttentionEdgeCases(t *testing.T) {
 	})
 
 	t.Run("crossing up into scrolled resume keeps window aligned", func(t *testing.T) {
-		m := welcomeModel(120, 32)
+		m := welcomeModel(t, 120, 32)
 		m.mode = ModeChat
 		m.attention.now = fixedNow
 		m.resume = *resumeFixture(10)
@@ -173,7 +173,7 @@ func TestAttentionEdgeCases(t *testing.T) {
 	})
 
 	t.Run("jump to holds focus while resume is loading and keeps it once navigated", func(t *testing.T) {
-		m := welcomeModel(120, 40)
+		m := welcomeModel(t, 120, 40)
 		m.mode = ModeChat
 		m.attention.now = fixedNow
 		_, gen := m.resume.task.start(context.Background(), historyLoadTimeout)
@@ -206,7 +206,7 @@ func TestAttentionEdgeCases(t *testing.T) {
 			t.Fatalf("unexpected alert classification: active=%v stable=%v p3=%v",
 				attentionAlert(a.items[0]), attentionAlert(a.items[1]), attentionAlert(a.items[2]))
 		}
-		theme := welcomeModel(120, 40).terminal.styles
+		theme := welcomeModel(t, 120, 40).terminal.styles
 		for _, width := range []int{20, 40, 100} {
 			for i, line := range strings.Split(a.view(theme, width, 3, true, true), "\n") {
 				if w := ansi.StringWidth(line); w > width {

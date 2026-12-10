@@ -33,7 +33,6 @@ type skillsLibraryEntry struct {
 
 // Every picker open reloads the catalog; the last good list stays visible.
 type skillsLibrary struct {
-	engine *agent.Engine
 	// entries is nil until a load succeeds.
 	entries []skillsLibraryEntry
 	// hidden counts untypeable names.
@@ -55,14 +54,11 @@ func (l *skillsLibrary) lookup(short string) (skillsLibraryEntry, bool) {
 
 func (m *Model) resetSkillsLibrary() {
 	m.skillsLibrary.task.stop()
-	m.skillsLibrary = skillsLibrary{engine: m.engine, task: m.skillsLibrary.task}
+	m.skillsLibrary = skillsLibrary{task: m.skillsLibrary.task}
 	m.pushSkillsLibrary()
 }
 
 func (m *Model) syncSkillsLibrary() tea.Cmd {
-	if m.skillsLibrary.engine != m.engine {
-		m.resetSkillsLibrary()
-	}
 	active := m.editor.CommandPickerActive()
 	opened := active && !m.skillsLibrary.active
 	m.skillsLibrary.active = active
@@ -75,11 +71,8 @@ func (m *Model) syncSkillsLibrary() tea.Cmd {
 var errSkillsUnavailable = errors.New("backend does not support listing skills")
 
 func (m *Model) loadSkillsLibrary() tea.Cmd {
-	if m.engine == nil || m.searchesBlocked() {
+	if m.searchesBlocked() {
 		return nil
-	}
-	if m.skillsLibrary.engine != m.engine {
-		m.resetSkillsLibrary()
 	}
 	if m.skills == nil {
 		m.skillsLibrary.err = errSkillsUnavailable
@@ -207,11 +200,8 @@ func (m *Model) awaitSkillsLibrary() (tea.Cmd, bool) {
 	if m.skills == nil || m.searchesBlocked() {
 		return nil, false
 	}
-	if lib.engine == m.engine && lib.entries != nil {
+	if lib.entries != nil {
 		return nil, false
-	}
-	if lib.engine != m.engine {
-		m.resetSkillsLibrary()
 	}
 	return m.catalogMissing(), true
 }

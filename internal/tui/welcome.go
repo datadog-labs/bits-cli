@@ -9,7 +9,6 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 
-	"github.com/datadog-labs/bits-cli/internal/agent"
 	"github.com/datadog-labs/bits-cli/internal/assistant"
 	"github.com/datadog-labs/bits-cli/internal/site"
 	"github.com/datadog-labs/bits-cli/internal/tui/chat"
@@ -63,10 +62,7 @@ type splashCache struct {
 }
 
 func (m *Model) splashPanel() (string, int) {
-	var runtime agent.RuntimeStatus
-	if m.engine != nil {
-		runtime = m.engine.Status()
-	}
+	runtime := m.engine.Status()
 	key := splashCacheKey{
 		width:     m.terminal.width,
 		isDark:    m.terminal.styles.IsDark,
@@ -137,10 +133,7 @@ func (m *Model) welcomeFacts(width int) string {
 		return ""
 	}
 
-	var runtime agent.RuntimeStatus
-	if m.engine != nil {
-		runtime = m.engine.Status()
-	}
+	runtime := m.engine.Status()
 
 	name := m.terminal.styles.Text.Primary.Bold(true).Render("bits")
 	if m.version != "" {

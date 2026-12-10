@@ -223,7 +223,7 @@ func TestSelectionInsideTheHeaderCopiesNothing(t *testing.T) {
 // Header rows are excluded from the transcript's row mapping, so the panel is
 // never painted as selected.
 func TestHeaderRowsAreNotSelectableInTheVisibleFrame(t *testing.T) {
-	m := welcomeModel(120, 40)
+	m := welcomeModel(t, 120, 40)
 	m.resume = *resumeFixture(8)
 	m.relayout()
 
@@ -456,7 +456,7 @@ func TestSelectionStaysVisibleWithoutColor(t *testing.T) {
 		{profile: colorprofile.TrueColor, reverse: false},
 	} {
 		t.Run(test.profile.String(), func(t *testing.T) {
-			m := newShell()
+			m := newBareModel(t)
 			m.Update(tea.ColorProfileMsg{Profile: test.profile})
 
 			cell := m.selectionCellStyle()

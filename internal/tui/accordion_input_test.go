@@ -34,7 +34,7 @@ func accordionDocumentLines(m *Model) int {
 
 func accordionTestModel(t *testing.T) *Model {
 	t.Helper()
-	m := newShell()
+	m := newBareModel(t)
 	m.mode = ModeChat
 	m.state.Blocks = []agent.Block{accordionTestBlock()}
 	m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
@@ -209,7 +209,7 @@ func TestMouseMotionSetsPointerShapeOverTheAccordionZone(t *testing.T) {
 // output occupies two expanded rows, so one wheel notch crosses a block boundary.
 func scrollableAccordionTestModel(t *testing.T) *Model {
 	t.Helper()
-	m := newShell()
+	m := newBareModel(t)
 	m.mode = ModeChat
 	blocks := make([]agent.Block, 0, 6)
 	for i := range 6 {

@@ -225,7 +225,7 @@ type recentConversationsMsg struct {
 // syncResume reloads the offer once per conversation, as soon as a new one is
 // empty and idle: at startup and after /new, never over a restored transcript.
 func (m *Model) syncResume() tea.Cmd {
-	if m.engine == nil || m.op.busy() || m.state.ConversationID != "" || len(m.state.Blocks) != 0 {
+	if m.loggedOut || m.op.busy() || m.state.ConversationID != "" || len(m.state.Blocks) != 0 {
 		return nil
 	}
 	if m.resume.started && m.resume.epoch == m.conversationEpoch {
@@ -240,9 +240,6 @@ func (m *Model) syncResume() tea.Cmd {
 // the user's first turn with ErrOperationActive; a newer read or a stop drops
 // its result.
 func (m *Model) fetchRecentConversations() tea.Cmd {
-	if m.engine == nil {
-		return nil
-	}
 	m.resume.setConversations(nil)
 	ctx, generation := m.resume.task.start(context.Background(), historyLoadTimeout)
 	engine := m.engine

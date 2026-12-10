@@ -11,7 +11,7 @@ import (
 )
 
 func TestTerminalTitleAnimatesAndStops(t *testing.T) {
-	m := newShell()
+	m := newBareModel(t)
 	m.mode, m.workspaceDisplayPath = ModeChat, "/work/project\x07\n"
 	m.begin(opTurn, nil)
 	m.watchRun(1, nil)
@@ -60,7 +60,7 @@ func TestTerminalOutcomesAndNotifications(t *testing.T) {
 		{"restore", opRestore, agent.EventDone, true, ansi.ProgramStateIdle, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			m := newShell()
+			m := newBareModel(t)
 			m.mode = ModeChat
 			if tt.blurred {
 				m.Update(tea.BlurMsg{})

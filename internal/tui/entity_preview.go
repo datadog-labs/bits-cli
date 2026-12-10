@@ -79,9 +79,6 @@ func (m *Model) lookUpEntityPreview(msg entityPreviewRestMsg) tea.Cmd {
 	ctx, gen := p.task.start(context.Background(), entityLookupTimeout)
 	catalog, ref := m.catalog, p.ref
 	return func() tea.Msg {
-		if catalog == nil {
-			return entityPreviewMsg{gen: gen, ref: ref, err: errEntityLookupUnavailable}
-		}
 		card, err := cards.Lookup(ctx, catalog, ref)
 		return entityPreviewMsg{gen: gen, ref: ref, card: card, err: err}
 	}

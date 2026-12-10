@@ -38,3 +38,15 @@ func newModelWithSpy(t *testing.T) *Model {
 	m.editor.Focus()
 	return m
 }
+
+// newBareModel is a chat model on a backend that reports nothing about
+// itself, for tests of layout and input. Like a model before its first
+// update, it has no event pump, and its startup reads count as done so a test
+// starts them explicitly. A test that reaches the backend fails.
+func newBareModel(t *testing.T) *Model {
+	m := newShell()
+	m.engine = agent.New(&spyBackend{t: t}, agent.Config{})
+	t.Cleanup(m.engine.Close)
+	m.resume.started, m.skillMenu.started = true, true
+	return m
+}
