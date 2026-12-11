@@ -142,18 +142,19 @@ func (e *Editor) Fits(text string) bool {
 	if strings.Count(text, "\n") >= e.ta.MaxContentHeight {
 		return false
 	}
-	return e.probe(text).Value() == text
+	return e.probe(text, e.ta.MaxContentHeight).Value() == text
 }
 
 // probe is a textarea holding text as the composer would at its current
-// width, tall enough to show all of it.
-func (e *Editor) probe(text string) textarea.Model {
+// width, tall enough to show all of it, capped at rows wrapped rows as the
+// composer caps what it loads; 0 holds all of it.
+func (e *Editor) probe(text string, rows int) textarea.Model {
 	probe := textarea.New()
 	probe.ShowLineNumbers = false
 	probe.Prompt = ""
 	probe.CharLimit = e.ta.CharLimit
-	probe.MaxHeight = e.ta.MaxContentHeight
-	probe.MaxContentHeight = e.ta.MaxContentHeight
+	probe.MaxHeight = rows
+	probe.MaxContentHeight = rows
 	probe.DynamicHeight = true
 	probe.SetWidth(e.ta.Width())
 	probe.SetValue(text)
