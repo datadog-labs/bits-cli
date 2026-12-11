@@ -5,7 +5,6 @@ import (
 	"math"
 	"slices"
 	"strings"
-	"unicode"
 	"unicode/utf8"
 
 	"charm.land/bubbles/v2/textarea"
@@ -61,13 +60,13 @@ func (e *Editor) SetQueue(items []QueuedPrompt, paused bool) {
 // prompt id, whose text is the draft as sent.
 func (e *Editor) RememberQueuedMentions(id uint64, text string) {
 	raw := e.ta.Value()
-	// The text sent is the draft trimmed; a text that differs otherwise, as a
-	// resolved skill does, has no offsets to keep.
-	left := strings.TrimLeftFunc(raw, unicode.IsSpace)
-	if strings.TrimRightFunc(left, unicode.IsSpace) != text {
+	// The text sent is the draft, trimmed or, from a link, as reviewed; a text
+	// that differs otherwise, as a resolved skill does, has no offsets to keep.
+	start := strings.Index(raw, text)
+	if start < 0 || strings.TrimSpace(raw[:start]) != "" || strings.TrimSpace(raw[start+len(text):]) != "" {
 		return
 	}
-	trimmed := utf8.RuneCountInString(raw) - utf8.RuneCountInString(left)
+	trimmed := utf8.RuneCountInString(raw[:start])
 	runes := []rune(text)
 	var mentions []trackedMention
 	for _, mention := range e.completedMentions {
