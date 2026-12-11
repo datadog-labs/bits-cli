@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"fmt"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
@@ -32,6 +33,9 @@ const (
 	// full-width band, up to a compact chart.
 	widgetMaxColumns = 80
 	widgetMaxRows    = 16
+	// Cap per-collection server snapshots to avoid vertical sprawl and
+	// saturating the snapshot pool on multi-chart execute_code runs.
+	widgetMaxCollectionSnapshots = 4
 	// Until a snapshot arrives, the box assumes ddviz's usual aspect ratio.
 	widgetDefaultAspect = 450.0 / 820.0
 )
@@ -108,15 +112,23 @@ type widgets struct {
 	nextID      int
 }
 
-// widgetEntry is one app revision: its operations and stored image.
+// widgetSlot owns one card's summary, controller, and stored terminal image.
+type widgetSlot struct {
+	summary    assistant.ViewSummary
+	controller *viz.Controller
+	image      graphics.Image
+	snapshot   *viz.Snapshot
+}
+
+// widgetEntry is one app revision: its operations and stored images.
 type widgetEntry struct {
 	rev int
 	// request captures the first payload and theme for this block revision.
-	request    viz.Request
-	summary    assistant.ViewSummary // of the latest result; empty until there is one
-	controller *viz.Controller       // created on first use outside link mode
-	image      graphics.Image
-	snapshot   *viz.Snapshot // the one stored under image.ID
+	request viz.Request
+	widgetSlot
+	// items holds per-chart snapshot slots when a multi-view collection expands
+	// in snapshot mode.
+	items []widgetSlot
 }
 
 // sync reconciles every app block with its operations and view, so heights
@@ -135,7 +147,7 @@ func (w *widgets) sync(list *chat.List, mode widgetMode, dark bool, epoch uint64
 	// A second pass catches a widget that a resized box moved into view.
 	for range 2 {
 		blocks, visible := list.Widgets()
-		views := make(map[agent.BlockID]chat.WidgetView, len(blocks))
+		views := make(map[agent.BlockID][]chat.WidgetView, len(blocks))
 		for _, block := range blocks {
 			if !block.Complete || (block.App == nil && block.Widget == nil) {
 				continue
@@ -143,9 +155,9 @@ func (w *widgets) sync(list *chat.List, mode widgetMode, dark bool, epoch uint64
 			live[block.ID] = true
 			e, cmd := w.entry(block, conversationID, dark)
 			cmds = append(cmds, cmd)
-			view, cmd := w.view(e, mode, visible[block.ID], list.Width())
+			cards, cmd := w.view(e, mode, visible[block.ID], list.Width())
 			cmds = append(cmds, cmd)
-			views[block.ID] = view
+			views[block.ID] = cards
 		}
 		if !list.SetWidgetViews(views) {
 			break
@@ -174,8 +186,7 @@ func (w *widgets) webAction(e *widgetEntry) chat.WidgetAction {
 	return chat.WidgetNone
 }
 
-func (w *widgets) view(e *widgetEntry, mode widgetMode, visible bool, width int) (chat.WidgetView, tea.Cmd) {
-	view := chat.WidgetView{Title: e.summary.Title}
+func (w *widgets) view(e *widgetEntry, mode widgetMode, visible bool, width int) ([]chat.WidgetView, tea.Cmd) {
 	request := e.request
 	var state viz.State
 	if e.controller != nil {
@@ -186,6 +197,12 @@ func (w *widgets) view(e *widgetEntry, mode widgetMode, visible bool, width int)
 	hasResult := len(app.Result) > 0
 	local := mode != widgetLink && w.client.Interactive()
 	supported := app.ResourceURI == viz.DatavizURI
+	if mode == widgetInline && !local && supported && request.LegacyWidget == nil && len(e.summary.Items) > 0 {
+		if cards, cmd, ok := w.collectionView(e, request, visible, width); ok {
+			return cards, cmd
+		}
+	}
+	view := chat.WidgetView{Title: e.summary.Title}
 	canOpen := local && supported && (hasResult && app.RelayHandle != "" || request.CanRestore())
 	canSnapshot := !local && supported && (e.summary.Chart != nil || !hasResult && request.CanRestore())
 	if request.LegacyWidget != nil {
@@ -228,8 +245,81 @@ func (w *widgets) view(e *widgetEntry, mode widgetMode, visible bool, width int)
 			view.Note = failureReason(state.Render)
 		}
 	}
-	view.Hidden = request.LegacyWidget == nil && view.Action == chat.WidgetNone && view.Link == chat.WidgetNone && view.Image.Rows == 0 && view.Loading == "" && view.Note == ""
-	return view, cmd
+	if request.LegacyWidget == nil && view.Action == chat.WidgetNone && view.Link == chat.WidgetNone && view.Image.Rows == 0 && view.Loading == "" && view.Note == "" {
+		return nil, cmd
+	}
+	return []chat.WidgetView{view}, cmd
+}
+
+// collectionView expands a multi-view app into per-chart server-side snapshot
+// cards when running in snapshot mode, with a conversation link footer for any
+// non-chart or capped views.
+func (w *widgets) collectionView(e *widgetEntry, request viz.Request, visible bool, width int) ([]chat.WidgetView, tea.Cmd, bool) {
+	var skipped []assistant.ViewSummary
+	init := len(e.items) == 0
+	shown := 0
+	for _, item := range e.summary.Items {
+		if item.Chart != nil && shown < widgetMaxCollectionSnapshots {
+			if init {
+				e.items = append(e.items, widgetSlot{summary: item, image: w.newImage()})
+			}
+			shown++
+		} else {
+			skipped = append(skipped, item)
+		}
+	}
+	if len(e.items) == 0 {
+		return nil, nil, false
+	}
+
+	var cmds []tea.Cmd
+	cards := make([]chat.WidgetView, 0, len(e.items)+1)
+	fallback := chat.WidgetNone
+	if w.origin != "" {
+		fallback = chat.WidgetWeb
+	}
+	for i := range e.items {
+		slot := &e.items[i]
+		if slot.controller == nil {
+			req := request
+			req.Chart = slot.summary.Chart
+			slot.controller = viz.NewController(w.client, req)
+		}
+		state := slot.controller.State()
+		if visible && state.Render.Phase == viz.Idle {
+			cmds = append(cmds, widgetTask(slot.controller.Render(context.Background())))
+			state = slot.controller.State()
+		}
+		child := chat.WidgetView{Title: slot.summary.Title}
+		if state.Render.Phase != viz.Idle && state.CanRender() {
+			child.Action, child.Link = chat.WidgetRetry, fallback
+		} else {
+			child.Action = fallback
+		}
+		if state.Image != nil || state.Render.Phase == viz.Loading || state.Render.Phase == viz.Idle {
+			var draw tea.Cmd
+			child.Image, draw = slot.place(state.Image, width, visible)
+			cmds = append(cmds, w.images.Enqueue(draw))
+		}
+		if state.Render.Phase == viz.Loading {
+			child.Loading = "Rendering"
+		}
+		child.Note = failureReason(state.Render)
+		cards = append(cards, child)
+	}
+	if len(skipped) > 0 && w.origin != "" && request.CanRestore() {
+		title := fmt.Sprintf("%d more views", len(skipped))
+		if len(skipped) == 1 {
+			title = cmp.Or(skipped[0].Title, "1 more view")
+		}
+		cards = append(cards, chat.WidgetView{Title: title, Action: chat.WidgetConversation})
+	}
+	return cards, tea.Batch(cmds...), true
+}
+
+func (w *widgets) newImage() graphics.Image {
+	w.nextID++
+	return graphics.Image{ID: 0xB10000 + w.nextID}
 }
 
 // entry returns the block's current entry, replacing one whose view changed.
@@ -248,7 +338,6 @@ func (w *widgets) entry(block agent.Block, conversationID string, dark bool) (*w
 	if w.entries == nil {
 		w.entries = make(map[agent.BlockID]*widgetEntry)
 	}
-	w.nextID++
 	summary := request.App.Summary()
 	if block.Widget != nil {
 		summary = assistant.ViewSummary{Title: block.Widget.Title, Chart: block.Widget.Chart(time.Now())}
@@ -256,8 +345,10 @@ func (w *widgets) entry(block agent.Block, conversationID string, dark bool) (*w
 	e = &widgetEntry{
 		rev:     block.Rev,
 		request: request,
-		summary: summary,
-		image:   graphics.Image{ID: 0xB10000 + w.nextID},
+		widgetSlot: widgetSlot{
+			summary: summary,
+			image:   w.newImage(),
+		},
 	}
 	w.entries[block.ID] = e
 	return e, cmd
@@ -279,38 +370,44 @@ func sameView(left, right viz.Request) bool {
 // click still goes somewhere.
 func (w *widgets) apply(done viz.Completion) string {
 	for _, e := range w.entries {
-		if e.controller == nil {
-			continue
+		if e.controller != nil {
+			// Only an Open in flight can answer the click; a snapshot marking its
+			// widget not interactive leaves an idle Open, a limit of that widget.
+			opening := e.controller.State().Open.Phase == viz.Loading
+			if e.controller.Apply(done) {
+				// A restore can supply a title and chart definition for a saved app.
+				if app := e.controller.App(); len(app.Result) > 0 {
+					e.summary = app.Summary()
+				}
+				state := e.controller.State()
+				openFailed := opening && state.Open.Phase == viz.Unavailable
+				if state.Render.Phase == viz.Unavailable || openFailed {
+					w.unavailable = true
+				}
+				if openFailed {
+					return w.webURL(e, e.summary.Chart, w.webAction(e))
+				}
+				return ""
+			}
 		}
-		// Only an Open in flight can answer the click; a snapshot marking its
-		// widget not interactive leaves an idle Open, a limit of that widget.
-		opening := e.controller.State().Open.Phase == viz.Loading
-		if !e.controller.Apply(done) {
-			continue
+		for i := range e.items {
+			if e.items[i].controller == nil || !e.items[i].controller.Apply(done) {
+				continue
+			}
+			if e.items[i].controller.State().Render.Phase == viz.Unavailable {
+				w.unavailable = true
+			}
+			return ""
 		}
-		// A restore can supply a title and chart definition for a saved app.
-		if app := e.controller.App(); len(app.Result) > 0 {
-			e.summary = app.Summary()
-		}
-		state := e.controller.State()
-		openFailed := opening && state.Open.Phase == viz.Unavailable
-		if state.Render.Phase == viz.Unavailable || openFailed {
-			w.unavailable = true
-		}
-		if openFailed {
-			return w.webURL(e, w.webAction(e))
-		}
-		return ""
 	}
 	return ""
 }
 
-func (w *widgets) webURL(e *widgetEntry, action chat.WidgetAction) string {
+func (w *widgets) webURL(e *widgetEntry, chart *assistant.Chart, action chat.WidgetAction) string {
 	var target string
 	var err error
 	switch action {
 	case chat.WidgetWeb:
-		chart := e.summary.Chart
 		if e.request.LegacyWidget != nil {
 			chart = e.request.LegacyWidget.Chart(time.Now())
 		}
@@ -335,17 +432,27 @@ func (w *widgets) click(hit chat.LinkHit) (tea.Cmd, string) {
 	if e == nil {
 		return nil, ""
 	}
+	slot := &e.widgetSlot
+	if len(e.items) > 0 {
+		if hit.WidgetIndex >= 0 && hit.WidgetIndex < len(e.items) {
+			slot = &e.items[hit.WidgetIndex]
+		} else if hit.Action == chat.WidgetConversation {
+			return nil, w.webURL(e, nil, hit.Action)
+		} else {
+			return nil, ""
+		}
+	}
 	switch hit.Action {
 	case chat.WidgetWeb, chat.WidgetConversation:
-		return nil, w.webURL(e, hit.Action)
+		return nil, w.webURL(e, slot.summary.Chart, hit.Action)
 	case chat.WidgetOpen, chat.WidgetRetry:
-		if e.controller == nil {
+		if slot.controller == nil {
 			return nil, ""
 		}
 		if hit.Action == chat.WidgetRetry {
-			return widgetTask(e.controller.Render(context.Background())), ""
+			return widgetTask(slot.controller.Render(context.Background())), ""
 		}
-		return widgetTask(e.controller.Open(context.Background())), ""
+		return widgetTask(slot.controller.Open(context.Background())), ""
 	case chat.WidgetNone:
 	}
 	return nil, ""
@@ -356,9 +463,7 @@ func (w *widgets) click(hit chat.LinkHit) (tea.Cmd, string) {
 func (w *widgets) release() []graphics.Image {
 	var stored []graphics.Image
 	for id := range w.entries {
-		if image, ok := w.drop(id); ok {
-			stored = append(stored, image)
-		}
+		stored = append(stored, w.drop(id)...)
 	}
 	return stored
 }
@@ -373,51 +478,63 @@ func (w *widgets) close() {
 }
 
 func (w *widgets) remove(id agent.BlockID) tea.Cmd {
-	image, ok := w.drop(id)
-	if !ok {
+	images := w.drop(id)
+	if len(images) == 0 {
 		return nil
 	}
-	return w.images.Enqueue(graphics.Delete(image))
+	return w.images.Enqueue(graphics.Delete(images...))
 }
 
 // drop removes an entry without scheduling a terminal write. release collects
 // those writes into one deletion command.
-func (w *widgets) drop(id agent.BlockID) (graphics.Image, bool) {
+func (w *widgets) drop(id agent.BlockID) []graphics.Image {
 	e := w.entries[id]
 	if e == nil {
-		return graphics.Image{}, false
+		return nil
 	}
 	delete(w.entries, id)
+	var stored []graphics.Image
 	if e.controller != nil {
 		e.controller.Close()
 	}
-	return e.image, e.snapshot != nil
+	if e.snapshot != nil {
+		stored = append(stored, e.image)
+	}
+	for i := range e.items {
+		if e.items[i].controller != nil {
+			e.items[i].controller.Close()
+		}
+		if e.items[i].snapshot != nil {
+			stored = append(stored, e.items[i].image)
+		}
+	}
+	return stored
 }
 
 // place sizes the box to the transcript width. When visible, it stores a new
 // snapshot, or only re-places a stored one whose size changed. Without pixels
 // the box is reserved at its final size.
-func (e *widgetEntry) place(snapshot *viz.Snapshot, width int, visible bool) (graphics.Image, tea.Cmd) {
+func (s *widgetSlot) place(snapshot *viz.Snapshot, width int, visible bool) (graphics.Image, tea.Cmd) {
 	aspect := widgetDefaultAspect
 	if snapshot != nil {
 		aspect = float64(snapshot.Height()) / float64(snapshot.Width())
 	}
 	// Cells are about twice as tall as wide.
 	columns := max(1, min(widgetMaxColumns, width*4/5))
-	box := graphics.Image{ID: e.image.ID, Columns: columns, Rows: max(4, min(widgetMaxRows, int(float64(columns)*aspect/2)))}
+	box := graphics.Image{ID: s.image.ID, Columns: columns, Rows: max(4, min(widgetMaxRows, int(float64(columns)*aspect/2)))}
 	if snapshot == nil {
 		box.ID = 0
 		return box, nil
 	}
-	if snapshot == e.snapshot && box == e.image {
+	if snapshot == s.snapshot && box == s.image {
 		return box, nil
 	}
 	if !visible {
 		box.ID = 0
 		return box, nil
 	}
-	resized := snapshot == e.snapshot
-	e.image, e.snapshot = box, snapshot
+	resized := snapshot == s.snapshot
+	s.image, s.snapshot = box, snapshot
 	if resized {
 		return box, box.Place()
 	}

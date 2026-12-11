@@ -69,6 +69,21 @@ func TestRemoteRender(t *testing.T) {
 	if s := c.Render(context.Background(), Request{App: incident}).Status; s.Phase != Failed || s.Retry != RetryNotUseful {
 		t.Fatalf("incident view = %+v", s)
 	}
+	codeExecChart := assistant.AppPayload{ResourceURI: DatavizURI, Result: json.RawMessage(`{"_meta":{"datadog/inline-chart-collection":{"version":1,"id":"b1","entries":[{"id":"c1","payload":{"widget_definition":{"type":"timeseries","title":"CPU"},"from_ts":10,"to_ts":20}}]}}}`)}
+	if r := c.Render(context.Background(), Request{App: codeExecChart}); r.Status.Phase != Succeeded || api.got.Start.Unix() != 10 || api.got.End.Unix() != 20 {
+		t.Fatalf("single-chart execute_code: result = %+v, options = %+v", r, api.got)
+	}
+	codeExecMixed := assistant.AppPayload{ResourceURI: DatavizURI, Result: json.RawMessage(`{"_meta":{"datadog/code-exec-views":{"version":1,"id":"v1","entries":[{"id":"view-1","result":{"_meta":{"datadog/show_ui":{"view_spec":{"view":{"name":"monitor_list"}}}}}}]},"datadog/inline-chart-collection":{"version":1,"id":"b1","entries":[{"id":"c1","payload":{"widget_definition":{"type":"timeseries","title":"CPU"},"from_ts":10,"to_ts":20}}]}}}`)}
+	if s := c.Render(context.Background(), Request{App: codeExecMixed}).Status; s.Phase != Failed || s.Retry != RetryNotUseful {
+		t.Fatalf("multi-view execute_code = %+v", s)
+	}
+	if r := c.Render(context.Background(), Request{App: codeExecMixed, Chart: codeExecMixed.Summary().Items[1].Chart}); r.Status.Phase != Succeeded || api.got.Start.Unix() != 10 || api.got.End.Unix() != 20 {
+		t.Fatalf("multi-view execute_code item chart: result = %+v, options = %+v", r, api.got)
+	}
+	supplied := assistant.AppPayload{ResourceURI: DatavizURI, Result: json.RawMessage(`{"structuredContent":{"data_origin":"supplied","from_ts":10,"to_ts":20,"widget_definition":{"type":"query_value"}}}`)}
+	if s := c.Render(context.Background(), Request{App: supplied}).Status; s.Phase != Failed || s.Retry != RetryNotUseful {
+		t.Fatalf("supplied widget_data = %+v", s)
+	}
 	for _, tc := range []struct {
 		err   error
 		phase Phase

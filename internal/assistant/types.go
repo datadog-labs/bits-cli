@@ -4,8 +4,11 @@ import (
 	"cmp"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 // Role is the message author. The wire form is the string Message.Role
@@ -525,52 +528,184 @@ type Chart struct {
 	Start, End time.Time
 }
 
-// ViewSummary is the title and optional chart a client can display without a frame.
+// ViewSummary is the title, optional single chart, and nested items a client
+// can display without a frame. For a single-view result, Items is nil. For a
+// multi-view collection (such as execute_code), Chart is nil and Items lists
+// each view in order.
 type ViewSummary struct {
 	Title string
-	Chart *Chart // nil unless the result renders one widget
+	Chart *Chart        // nil unless the result renders one fetchable widget
+	Items []ViewSummary // non-empty only for multi-view collections
 }
 
-// Summary reads the app's result: the chart its widget definition describes,
-// or the name of the show_ui view. It is empty for a saved app.
+type chartPayload struct {
+	Definition json.RawMessage `json:"widget_definition"`
+	From       int64           `json:"from_ts"` // Unix seconds
+	To         int64           `json:"to_ts"`
+	DataOrigin string          `json:"data_origin"`
+}
+
+type viewResultWire struct {
+	Meta struct {
+		ShowUI struct {
+			ViewSpec struct {
+				View struct {
+					Name string `json:"name"`
+				} `json:"view"`
+			} `json:"view_spec"`
+		} `json:"datadog/show_ui"`
+		Presentation struct {
+			Caption string `json:"caption"`
+		} `json:"datadog/show_ui_presentation"`
+		CodeExecViews *struct {
+			Version int `json:"version"`
+			Entries []struct {
+				SourceTool string          `json:"source_tool"`
+				Result     json.RawMessage `json:"result"`
+			} `json:"entries"`
+		} `json:"datadog/code-exec-views"`
+		InlineCharts *struct {
+			Version int `json:"version"`
+			Entries []struct {
+				Payload chartPayload `json:"payload"`
+			} `json:"entries"`
+		} `json:"datadog/inline-chart-collection"`
+		CodeExecDetails *struct {
+			Version int    `json:"version"`
+			ID      string `json:"id"`
+			Outline *struct {
+				Goal string `json:"goal"`
+			} `json:"outline"`
+		} `json:"datadog/code-exec-details"`
+	} `json:"_meta"`
+	StructuredContent chartPayload `json:"structuredContent"`
+}
+
+// Summary reads the app's result: a standalone widget or show_ui view, or an
+// execute_code collection of views, automatic charts, and execution details.
+// It is empty for a saved app.
 func (a *AppPayload) Summary() ViewSummary {
-	var result struct {
-		Meta struct {
-			ShowUI struct {
-				ViewSpec struct {
-					View struct {
-						Name string `json:"name"`
-					} `json:"view"`
-				} `json:"view_spec"`
-			} `json:"datadog/show_ui"`
-		} `json:"_meta"`
-		StructuredContent struct {
-			Definition json.RawMessage `json:"widget_definition"`
-			From       int64           `json:"from_ts"` // Unix seconds
-			To         int64           `json:"to_ts"`
-		} `json:"structuredContent"`
-	}
-	if len(a.Result) == 0 || json.Unmarshal(a.Result, &result) != nil {
+	if len(a.Result) == 0 {
 		return ViewSummary{}
 	}
+	var result viewResultWire
+	if json.Unmarshal(a.Result, &result) != nil {
+		return ViewSummary{}
+	}
+	if summary, ok := summarizeSingle(&result); ok {
+		return summary
+	}
+
+	var items []ViewSummary
+	if views := result.Meta.CodeExecViews; views != nil && views.Version == 1 {
+		for _, entry := range views.Entries {
+			var nested *viewResultWire
+			if len(entry.Result) == 0 || json.Unmarshal(entry.Result, &nested) != nil || nested == nil {
+				continue
+			}
+			if item, ok := summarizeSingle(nested); ok {
+				items = append(items, item)
+			} else if name := humanizeName(entry.SourceTool); name != "" {
+				items = append(items, ViewSummary{Title: name})
+			}
+		}
+	}
+	if batch := result.Meta.InlineCharts; batch != nil && batch.Version == 1 {
+		for _, entry := range batch.Entries {
+			if item, ok := summarizeChart(entry.Payload, ""); ok {
+				items = append(items, item)
+			}
+		}
+	}
+
+	var goal string
+	hasDetails := false
+	if d := result.Meta.CodeExecDetails; d != nil && d.Version == 1 && d.ID != "" {
+		hasDetails = true
+		if d.Outline != nil {
+			goal = strings.TrimSpace(d.Outline.Goal)
+		}
+	}
+
+	switch len(items) {
+	case 0:
+		if hasDetails {
+			return ViewSummary{Title: cmp.Or(goal, "Code execution")}
+		}
+		return ViewSummary{}
+	case 1:
+		item := items[0]
+		item.Title = cmp.Or(item.Title, goal)
+		return item
+	default:
+		return ViewSummary{Title: collectionTitle(goal, items), Items: items}
+	}
+}
+
+func summarizeSingle(r *viewResultWire) (ViewSummary, bool) {
+	caption := strings.TrimSpace(r.Meta.Presentation.Caption)
+	if summary, ok := summarizeChart(r.StructuredContent, caption); ok {
+		return summary, true
+	}
+	// NOTE: results carry no display title unless a caption is set, so a view's
+	// registry name stands in.
+	if name := humanizeName(r.Meta.ShowUI.ViewSpec.View.Name); name != "" {
+		return ViewSummary{Title: cmp.Or(caption, name)}, true
+	}
+	return ViewSummary{}, false
+}
+
+func summarizeChart(s chartPayload, caption string) (ViewSummary, bool) {
 	// Datadog validates the rest of the definition when it renders the widget.
 	var widget struct {
 		Type  string `json:"type"`
 		Title string `json:"title"`
 	}
-	if s := result.StructuredContent; json.Unmarshal(s.Definition, &widget) == nil && widget.Type != "" {
-		chart := &Chart{Definition: s.Definition}
-		if s.From > 0 && s.To > s.From {
-			chart.Start, chart.End = time.Unix(s.From, 0), time.Unix(s.To, 0)
+	if len(s.Definition) == 0 || json.Unmarshal(s.Definition, &widget) != nil || widget.Type == "" {
+		return ViewSummary{}, false
+	}
+	title := cmp.Or(strings.TrimSpace(widget.Title), caption)
+	// Supplied-data widgets (widget_data) carry no queries, so neither snapshots
+	// nor the web sandbox can refetch them.
+	if s.DataOrigin == "supplied" {
+		return ViewSummary{Title: cmp.Or(title, humanizeName(widget.Type))}, true
+	}
+	chart := &Chart{Definition: s.Definition}
+	if s.From > 0 && s.To > s.From {
+		chart.Start, chart.End = time.Unix(s.From, 0), time.Unix(s.To, 0)
+	}
+	return ViewSummary{Title: title, Chart: chart}, true
+}
+
+func collectionTitle(goal string, items []ViewSummary) string {
+	if goal != "" {
+		return fmt.Sprintf("%s (%d views)", goal, len(items))
+	}
+	for _, item := range items {
+		if item.Title != "" {
+			return fmt.Sprintf("%s (+%d more)", item.Title, len(items)-1)
 		}
-		return ViewSummary{Title: widget.Title, Chart: chart}
 	}
-	// NOTE: results carry no display title, so a view's registry name stands in.
-	name := strings.ReplaceAll(result.Meta.ShowUI.ViewSpec.View.Name, "_", " ")
+	allCharts := true
+	for _, item := range items {
+		if item.Chart == nil {
+			allCharts = false
+			break
+		}
+	}
+	if allCharts {
+		return fmt.Sprintf("%d charts", len(items))
+	}
+	return fmt.Sprintf("%d views", len(items))
+}
+
+func humanizeName(name string) string {
+	name = strings.TrimSpace(strings.ReplaceAll(name, "_", " "))
 	if name == "" {
-		return ViewSummary{}
+		return ""
 	}
-	return ViewSummary{Title: strings.ToUpper(name[:1]) + name[1:]}
+	r, size := utf8.DecodeRuneInString(name)
+	return string(unicode.ToUpper(r)) + name[size:]
 }
 
 // ProgressPayload carries fields for the background_task_update content type;

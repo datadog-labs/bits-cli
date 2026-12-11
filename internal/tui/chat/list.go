@@ -63,8 +63,8 @@ type List struct {
 	// an ended or restored turn is stale, not progressing.
 	running bool
 
-	// widgets overrides how widget blocks render; see WidgetView.
-	widgets map[agent.BlockID]WidgetView
+	// widgets overrides how widget blocks render; an empty slice hides the block.
+	widgets map[agent.BlockID][]WidgetView
 
 	cache    map[agent.BlockID]*listLineEntry
 	renderer blockRenderer
@@ -96,12 +96,13 @@ type Surface struct {
 type LinkHit struct {
 	// Action is set on a widget, URL on a markdown link, Ref on an entity
 	// tag.
-	URL     string
-	Ref     cards.Ref
-	Action  WidgetAction
-	BlockID agent.BlockID
-	Rev     uint64
-	Row     int
+	URL         string
+	Ref         cards.Ref
+	Action      WidgetAction
+	WidgetIndex int // card index within a widget block's views
+	BlockID     agent.BlockID
+	Rev         uint64
+	Row         int
 }
 
 // presentationItem points into List.items. It never copies or rewrites source
@@ -526,27 +527,34 @@ type hoverFill struct {
 // hoverFillRows returns the rows the pointer's accordion hover should paint,
 // clamped to the viewport.
 func (l *List) hoverFillRows() (hoverFill, bool) {
-	idx, line, ok := l.accordionAtRow(l.pointerY)
-	if !ok {
-		idx, line, ok = l.widgetAtRow(l.pointerY)
+	if idx, line, ok := l.accordionAtRow(l.pointerY); ok {
+		header := l.pointerY - line
+		end := header + len(l.entry(idx).lines)
+		return hoverFill{header: header, start: max(header, 0), end: min(end, l.height)}, true
 	}
-	if !ok {
-		return hoverFill{}, false
+	if start, height, ok := l.widgetSpanAtRow(l.pointerY); ok {
+		return hoverFill{header: start, start: max(start, 0), end: min(start+height, l.height)}, true
 	}
-	header := l.pointerY - line
-	end := header + len(l.entry(idx).lines)
-	return hoverFill{header: header, start: max(header, 0), end: min(end, l.height)}, true
+	return hoverFill{}, false
 }
 
-// widgetAtRow maps a viewport row to a clickable widget item, which hovers
-// like an accordion.
-func (l *List) widgetAtRow(y int) (idx, line int, ok bool) {
-	idx, line, ok = l.itemAtRow(y)
+// widgetSpanAtRow maps a viewport row to the clickable widget card under it,
+// returning the card's viewport start row and height so hover only shades one
+// card in a multi-card collection.
+func (l *List) widgetSpanAtRow(y int) (start, height int, ok bool) {
+	idx, line, ok := l.itemAtRow(y)
 	if !ok || l.view[idx].kind != itemBlock {
 		return 0, 0, false
 	}
-	v, has := l.widgets[l.view[idx].id]
-	return idx, line, has && v.actionAt(line, l.itemHeight(idx)) != WidgetNone
+	cards, has := l.widgets[l.view[idx].id]
+	if !has {
+		return 0, 0, false
+	}
+	action, _, cardStart, cardHeight := widgetCardAt(cards, line, l.width)
+	if action == WidgetNone {
+		return 0, 0, false
+	}
+	return y - (line - cardStart), cardHeight, true
 }
 
 // ClearWidgetViews drops every widget view, so blocks render as before and
@@ -590,8 +598,8 @@ func (l *List) LinkAt(x, y int) (LinkHit, bool) {
 		return LinkHit{}, false
 	}
 	hit := LinkHit{BlockID: item.id, Rev: item.rev, Row: row}
-	if v, ok := l.widgets[item.id]; ok {
-		hit.Action = v.actionAt(row, l.itemHeight(idx))
+	if cards, ok := l.widgets[item.id]; ok {
+		hit.Action, hit.WidgetIndex, _, _ = widgetCardAt(cards, row, l.width)
 		return hit, hit.Action != WidgetNone
 	}
 	// Only the markdown renderer emits hyperlinks: every other renderer
@@ -754,8 +762,8 @@ func (l *List) renderPresentationItem(it presentationItem, c renderContext) stri
 	case itemMemory:
 		return l.renderer.renderMemory(l.items[it.start].Memory.Memories[it.memory], c)
 	case itemBlock:
-		if v, ok := l.widgets[it.id]; ok {
-			return renderWidgetView(v, c)
+		if cards, ok := l.widgets[it.id]; ok {
+			return renderWidgetViews(cards, c)
 		}
 	}
 	return l.renderer.RenderBlock(l.items[it.start], c.width, c.sty, c.frame)
@@ -768,8 +776,8 @@ func (l *List) itemAnimated(it presentationItem) bool {
 		return false
 	}
 	// A widget's own operations progress after the turn that produced it.
-	if v, ok := l.widgets[it.id]; ok && it.kind == itemBlock {
-		return v.animated()
+	if cards, ok := l.widgets[it.id]; ok && it.kind == itemBlock {
+		return widgetCardsAnimated(cards)
 	}
 	return l.itemWorking(it)
 }
@@ -806,22 +814,24 @@ func (l *List) HasAnimated() bool {
 	return false
 }
 
-// SetWidgetViews installs the widgets' current presentation. Batch visibility
-// changes so dropping several cards only rebuilds the presentation once.
-func (l *List) SetWidgetViews(views map[agent.BlockID]WidgetView) bool {
+// SetWidgetViews installs the widgets' current presentation. An empty slice
+// hides a block. Batch visibility changes so dropping several cards only
+// rebuilds the presentation once.
+func (l *List) SetWidgetViews(views map[agent.BlockID][]WidgetView) bool {
 	changed, relayout := false, false
-	for id, view := range views {
-		if old, ok := l.widgets[id]; !ok || old != view {
+	for id, cards := range views {
+		old, ok := l.widgets[id]
+		if !ok || !slices.Equal(old, cards) {
 			delete(l.cache, id)
 			changed = true
-			relayout = relayout || old.Hidden != view.Hidden
+			relayout = relayout || (ok && len(old) == 0) != (len(cards) == 0)
 		}
 	}
 	for id, old := range l.widgets {
 		if _, ok := views[id]; !ok {
 			delete(l.cache, id)
 			changed = true
-			relayout = relayout || old.Hidden
+			relayout = relayout || len(old) == 0
 		}
 	}
 	l.widgets = views
@@ -1158,8 +1168,10 @@ func (l *List) present() []presentationItem {
 	view := items[:0]
 	closed := false
 	for _, it := range items {
-		if it.kind == itemBlock && l.widgets[it.id].Hidden {
-			continue
+		if it.kind == itemBlock {
+			if cards, ok := l.widgets[it.id]; ok && len(cards) == 0 {
+				continue
+			}
 		}
 		switch it.kind {
 		case itemToolGroup:
