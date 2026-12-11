@@ -277,10 +277,12 @@ func startupModelWithStore(ctx context.Context, opts ChatOptions, store auth.Cre
 	if err != nil {
 		return nil, err
 	}
+	// Resolved once, so /cd keeps the directories the flags named at startup
+	// rather than resolving them again in each new directory. opts.SkillPaths
+	// stays as given for the restart command.
+	var skillDirs []string
 	if local.workspace != nil {
-		// Resolved once, so /cd keeps the directories the flags named at
-		// startup rather than resolving them again in each new directory.
-		if opts.SkillPaths, err = env.SkillDirs(local.workspace.Path(), opts.SkillPaths); err != nil {
+		if skillDirs, err = env.SkillDirs(local.workspace.Path(), opts.SkillPaths); err != nil {
 			return nil, fmt.Errorf("--skill: %w", err)
 		}
 	}
@@ -296,7 +298,7 @@ func startupModelWithStore(ctx context.Context, opts ChatOptions, store auth.Cre
 		Version:       version.Build(),
 		Workspace:     local.workspace,
 		PrepareDirectory: func(dir string) (func(*agent.Engine) (tui.Directory, error), error) {
-			return local.prepareDirectory(ctx, dir, opts.SkillPaths, toolSetOn)
+			return local.prepareDirectory(ctx, dir, skillDirs, toolSetOn)
 		},
 		Upgrade:       upgrade,
 		InitialPrompt: opts.InitialPrompt,
@@ -311,8 +313,11 @@ func startupModelWithStore(ctx context.Context, opts ChatOptions, store auth.Cre
 		if execErr == nil && dirErr == nil {
 			launch := []string{update.Launcher(executable)}
 			for _, skill := range opts.SkillPaths {
-				// The restart may start in the directory /cd moved to.
-				if !filepath.IsAbs(skill) {
+				// The restart may start in the directory /cd moved to. A
+				// literal ~ is expanded at startup, so it stays as given.
+				rest, tilde := strings.CutPrefix(skill, "~")
+				homeRelative := tilde && (rest == "" || os.IsPathSeparator(rest[0]))
+				if !filepath.IsAbs(skill) && !homeRelative {
 					skill = filepath.Join(dir, skill)
 				}
 				launch = append(launch, "--skill", skill)
