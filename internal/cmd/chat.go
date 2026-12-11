@@ -303,8 +303,11 @@ func startupModelWithStore(ctx context.Context, opts ChatOptions, store auth.Cre
 		if execErr == nil && dirErr == nil {
 			launch := []string{update.Launcher(executable)}
 			for _, skill := range opts.SkillPaths {
-				// The restart may start in the directory /cd moved to.
-				if !filepath.IsAbs(skill) {
+				// The restart may start in the directory /cd moved to. A
+				// literal ~ is expanded at startup, so it stays as given.
+				rest, tilde := strings.CutPrefix(skill, "~")
+				homeRelative := tilde && (rest == "" || os.IsPathSeparator(rest[0]))
+				if !filepath.IsAbs(skill) && !homeRelative {
 					skill = filepath.Join(dir, skill)
 				}
 				launch = append(launch, "--skill", skill)
