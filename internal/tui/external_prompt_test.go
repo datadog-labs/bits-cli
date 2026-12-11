@@ -12,6 +12,7 @@ import (
 	"github.com/datadog-labs/bits-cli/internal/agent"
 	"github.com/datadog-labs/bits-cli/internal/agent/fake"
 	"github.com/datadog-labs/bits-cli/internal/assistant"
+	"github.com/datadog-labs/bits-cli/internal/tui/chat"
 	"github.com/datadog-labs/bits-cli/internal/tui/editor"
 )
 
@@ -140,6 +141,7 @@ func TestExternalPromptWarning(t *testing.T) {
 			keys:    func(m *Model) { press(m, slices.Repeat([]rune{tea.KeyDown}, 15)...) },
 			warning: "↑ " + externalShort, editor: strings.Repeat("\n", 15) + "hidden",
 		},
+		{name: "no enter advice while a card has the keys", prompt: "hello", keys: func(m *Model) { _ = m.openEntityCard(chat.LinkHit{}) }, warning: externalWarning, editor: "hello"},
 		{name: "opens at the start", prompt: "hello", keys: func(m *Model) { typeText(m, "say ") }, warning: externalWarning + externalReview, editor: "say hello"},
 		{name: "kept while editing", prompt: "hello", keys: func(m *Model) { press(m, tea.KeyEnd); typeText(m, " there") }, warning: externalWarning + externalReview, editor: "hello there"},
 		{name: "cleared by ctrl+c", prompt: "hello", keys: func(m *Model) { _, _ = m.Update(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl}) }},
