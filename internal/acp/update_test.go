@@ -62,7 +62,6 @@ func TestMirrorUpdates(t *testing.T) {
 	revised := serverRead
 	revised.Rev = 1 // as when the engine records state no card shows
 	shown := []agent.Block{
-		{ID: agent.BlockID{Scope: agent.ScopeMessage, Key: "w", Kind: assistant.KindWidget}, Kind: assistant.KindWidget, Widget: &assistant.LegacyWidget{Title: "Errors"}},
 		{ID: agent.BlockID{Scope: agent.ScopeMessage, Key: "a", Kind: assistant.KindApp}, Kind: assistant.KindApp, App: &assistant.AppPayload{ToolName: "show_ui"}},
 		{ID: agent.BlockID{Scope: agent.ScopeMessage, Key: "d", Kind: assistant.KindDashboard}, Kind: assistant.KindDashboard, Dashboard: &assistant.DashboardPayload{}},
 		{ID: agent.BlockID{Scope: agent.ScopeMessage, Key: "m", Kind: assistant.KindMemory}, Kind: assistant.KindMemory, Memory: &assistant.MemoryContextPayload{Memories: make([]assistant.RetrievedMemory, 2)}},
@@ -117,7 +116,6 @@ func TestMirrorUpdates(t *testing.T) {
 		"what an editor cannot render is named on a card": {
 			states: []agent.State{{Blocks: shown}},
 			want: [][]string{{
-				"card msg:w#widget Widget: Errors",
 				"card msg:a#app View",
 				"card msg:d#dashboard Dashboard",
 				"card msg:m#memory 2 memories found",

@@ -48,27 +48,26 @@ func TestMultiAgentProjectionPreservesTranscriptPayloads(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var dashboards, widgets []string
+	var dashboards []string
 	var text string
-	for _, block := range transcript.Blocks() {
+	blocks := transcript.Blocks()
+	for _, block := range blocks {
 		if block.Tool != nil && (block.Tool.Output != localOutput || block.Tool.Detail != "Answered" || !block.Tool.IsClientSide) {
 			t.Errorf("local result changed: %+v", block.Tool)
 		}
 		if block.Dashboard != nil {
 			dashboards = append(dashboards, block.Dashboard.Title)
 		}
-		if block.Widget != nil {
-			widgets = append(widgets, block.Widget.Title)
-		}
 		if block.Markdown != nil {
 			text += block.Markdown.Content
 		}
 	}
+	// Expect 1 text block + 1 tool block + 2 dashboard blocks; widget_generated events are ignored.
+	if len(blocks) != 4 {
+		t.Errorf("block count = %d, want 4: %+v", len(blocks), blocks)
+	}
 	if fmt.Sprint(dashboards) != "[first second]" {
 		t.Errorf("dashboards lost: %v", dashboards)
-	}
-	if fmt.Sprint(widgets) != "[CPU Errors]" {
-		t.Errorf("widgets lost: %v", widgets)
 	}
 	if text != "before after" {
 		t.Errorf("streamed text = %q", text)

@@ -64,17 +64,11 @@ func (c *remoteClient) Render(ctx context.Context, r Request) Result {
 	defer cancelTimeout()
 
 	now := time.Now()
-	var chart *assistant.Chart
-	var restored *assistant.AppPayload
-	if r.LegacyWidget != nil {
-		chart = r.LegacyWidget.Chart(now)
-	} else {
-		app, loaded, status := load(ctx, c.api, r)
-		if status.Phase != Succeeded {
-			return Result{Status: status}
-		}
-		chart, restored = app.Summary().Chart, loaded
+	app, restored, status := load(ctx, c.api, r)
+	if status.Phase != Succeeded {
+		return Result{Status: status}
 	}
+	chart := app.Summary().Chart
 	if chart == nil {
 		// Unavailable would mean snapshots cannot run here at all.
 		return Result{Status: notShown, App: restored}

@@ -70,7 +70,7 @@ func (r *blockRenderer) RenderBlock(it agent.Block, width int, sty Styles, frame
 		return r.renderProgress(it, width, sty)
 	case assistant.KindMemory:
 		return renderMemoryGroup(it, renderContext{width: width, sty: sty, frame: frame})
-	case assistant.KindApp, assistant.KindWidget:
+	case assistant.KindApp:
 		return renderView(it, width, sty)
 	case assistant.KindTurnMarker, assistant.KindStop,
 		assistant.KindInternal, assistant.KindUnknown:
@@ -162,12 +162,7 @@ func renderReasoningGroup(blocks []agent.Block, c renderContext) string {
 // renderView summarizes a visualization until the widgets component gives it a view.
 func renderView(it agent.Block, width int, sty Styles) string {
 	label := "view"
-	if it.Widget != nil {
-		label = "widget"
-		if it.Widget.Title != "" {
-			label += ": " + escape.SingleLine(it.Widget.Title)
-		}
-	} else if it.App != nil {
+	if it.App != nil {
 		if title := it.App.Summary().Title; title != "" {
 			label = "view: " + escape.Inline(title)
 		}

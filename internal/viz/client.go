@@ -25,13 +25,9 @@ type API interface {
 
 // Config binds a client to one account/site. Recreate it on account changes.
 type Config struct {
-	API API
-	// CallLegacyTool serves the direct, read-only MCP route for legacy charts.
-	CallLegacyTool func(context.Context, string, json.RawMessage) (json.RawMessage, error)
-	FrameURL       string
-	Version        string
-	Debug          bool
-	DataDir        string
+	API      API
+	FrameURL string
+	Version  string
 
 	// RenderConcurrency limits hidden viewers. Values <= 0 use two.
 	// Viewers start lazily; the interactive panel has its own single viewer.
@@ -39,14 +35,13 @@ type Config struct {
 }
 
 type localClient struct {
-	ctx            context.Context
-	cancel         context.CancelFunc
-	launch         launchFunc
-	api            API
-	callLegacyTool toolCaller
-	renderers      chan viewerSession
-	interactive    chan viewerSession
-	closeOnce      sync.Once
+	ctx         context.Context
+	cancel      context.CancelFunc
+	launch      launchFunc
+	api         API
+	renderers   chan viewerSession
+	interactive chan viewerSession
+	closeOnce   sync.Once
 	// expired holds relay handles the server reported gone, including those
 	// detected by callbacks after Open has returned.
 	expired sync.Map
@@ -56,7 +51,7 @@ type localClient struct {
 // cannot change while the viewer is alive.
 type viewerSession struct {
 	viewer
-	relayHandle string // empty for the shared legacy MCP connection
+	relayHandle string
 }
 
 // Supported reports whether this system can run the ddviz helper. Without it,
@@ -79,7 +74,6 @@ func Supported() bool {
 func New(config Config) Client {
 	c := newLocal(nil, config.RenderConcurrency)
 	c.api = config.API
-	c.callLegacyTool = config.CallLegacyTool
 	c.launch = func(lifetime, startup context.Context, headless bool, tools toolCaller) (viewer, error) {
 		u, err := url.Parse(config.FrameURL)
 		if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || config.API == nil {
@@ -148,18 +142,12 @@ func (c *localClient) perform(ctx context.Context, request Request, headless boo
 	stop := context.AfterFunc(c.ctx, cancel)
 	defer stop()
 
-	var app assistant.AppPayload
-	var updated *assistant.AppPayload
-	tools := c.callLegacyTool
-	if request.LegacyWidget == nil {
-		// Restore before taking a viewer, which the restore would leave idle.
-		var status Status
-		app, updated, status = c.loadForViewer(ctx, request)
-		if status.Phase != Succeeded {
-			return Result{Status: status, App: updated}
-		}
-		tools = c.relay(app.RelayHandle)
+	// Restore before taking a viewer, which the restore would leave idle.
+	app, updated, status := c.loadForViewer(ctx, request)
+	if status.Phase != Succeeded {
+		return Result{Status: status, App: updated}
 	}
+	tools := c.relay(app.RelayHandle)
 
 	pool := c.renderers
 	if !headless {
@@ -176,15 +164,6 @@ func (c *localClient) perform(ctx context.Context, request Request, headless boo
 
 	if err := ctx.Err(); err != nil {
 		return Result{Status: failure(err), App: updated}
-	}
-
-	if request.LegacyWidget != nil {
-		// Keep direct fetches under the same concurrency limit as their previews.
-		var status Status
-		app, status = c.fetchLegacyWidget(ctx, request.LegacyWidget)
-		if status.Phase != Succeeded {
-			return Result{Status: status}
-		}
 	}
 
 	if current.viewer != nil && (current.relayHandle != app.RelayHandle || current.exited()) {

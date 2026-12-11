@@ -2,9 +2,7 @@ package tui
 
 import (
 	"bytes"
-	"cmp"
 	"context"
-	"time"
 
 	tea "charm.land/bubbletea/v2"
 
@@ -137,7 +135,7 @@ func (w *widgets) sync(list *chat.List, mode widgetMode, dark bool, epoch uint64
 		blocks, visible := list.Widgets()
 		views := make(map[agent.BlockID]chat.WidgetView, len(blocks))
 		for _, block := range blocks {
-			if !block.Complete || (block.App == nil && block.Widget == nil) {
+			if !block.Complete || block.App == nil {
 				continue
 			}
 			live[block.ID] = true
@@ -165,7 +163,7 @@ func (w *widgets) webAction(e *widgetEntry) chat.WidgetAction {
 	if w.origin == "" {
 		return chat.WidgetNone
 	}
-	if e.summary.Chart != nil && (e.request.LegacyWidget != nil || e.request.App.ResourceURI == viz.DatavizURI) {
+	if e.summary.Chart != nil && e.request.App.ResourceURI == viz.DatavizURI {
 		return chat.WidgetWeb
 	}
 	if e.request.CanRestore() {
@@ -188,11 +186,6 @@ func (w *widgets) view(e *widgetEntry, mode widgetMode, visible bool, width int)
 	supported := app.ResourceURI == viz.DatavizURI
 	canOpen := local && supported && (hasResult && app.RelayHandle != "" || request.CanRestore())
 	canSnapshot := !local && supported && (e.summary.Chart != nil || !hasResult && request.CanRestore())
-	if request.LegacyWidget != nil {
-		view.Title = cmp.Or(view.Title, "Widget")
-		canOpen = local && e.summary.Chart != nil
-		canSnapshot = !local && e.summary.Chart != nil
-	}
 	preview := mode == widgetInline && (canOpen || canSnapshot)
 
 	var cmd tea.Cmd
@@ -228,14 +221,14 @@ func (w *widgets) view(e *widgetEntry, mode widgetMode, visible bool, width int)
 			view.Note = failureReason(state.Render)
 		}
 	}
-	view.Hidden = request.LegacyWidget == nil && view.Action == chat.WidgetNone && view.Link == chat.WidgetNone && view.Image.Rows == 0 && view.Loading == "" && view.Note == ""
+	view.Hidden = view.Action == chat.WidgetNone && view.Link == chat.WidgetNone && view.Image.Rows == 0 && view.Loading == "" && view.Note == ""
 	return view, cmd
 }
 
 // entry returns the block's current entry, replacing one whose view changed.
 func (w *widgets) entry(block agent.Block, conversationID string, dark bool) (*widgetEntry, tea.Cmd) {
 	e := w.entries[block.ID]
-	request := viz.Request{LegacyWidget: block.Widget, ConversationID: conversationID, MessageID: block.MessageID, Dark: dark}
+	request := viz.Request{ConversationID: conversationID, MessageID: block.MessageID, Dark: dark}
 	if block.App != nil {
 		request.App = *block.App // revisions replace payloads without mutating them
 	}
@@ -249,14 +242,10 @@ func (w *widgets) entry(block agent.Block, conversationID string, dark bool) (*w
 		w.entries = make(map[agent.BlockID]*widgetEntry)
 	}
 	w.nextID++
-	summary := request.App.Summary()
-	if block.Widget != nil {
-		summary = assistant.ViewSummary{Title: block.Widget.Title, Chart: block.Widget.Chart(time.Now())}
-	}
 	e = &widgetEntry{
 		rev:     block.Rev,
 		request: request,
-		summary: summary,
+		summary: request.App.Summary(),
 		image:   graphics.Image{ID: 0xB10000 + w.nextID},
 	}
 	w.entries[block.ID] = e
@@ -264,9 +253,6 @@ func (w *widgets) entry(block agent.Block, conversationID string, dark bool) (*w
 }
 
 func sameView(left, right viz.Request) bool {
-	if a, b := left.LegacyWidget, right.LegacyWidget; a != nil || b != nil {
-		return a != nil && b != nil && a.Title == b.Title && bytes.Equal(a.Definition, b.Definition)
-	}
 	a, b := left.App, right.App
 	return a.ToolCallID == b.ToolCallID && a.ToolName == b.ToolName && a.ResourceURI == b.ResourceURI &&
 		a.RelayHandle == b.RelayHandle && a.Restorable == b.Restorable &&
@@ -311,9 +297,6 @@ func (w *widgets) webURL(e *widgetEntry, action chat.WidgetAction) string {
 	switch action {
 	case chat.WidgetWeb:
 		chart := e.summary.Chart
-		if e.request.LegacyWidget != nil {
-			chart = e.request.LegacyWidget.Chart(time.Now())
-		}
 		if chart == nil {
 			return ""
 		}
