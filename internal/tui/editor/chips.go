@@ -163,13 +163,20 @@ func (e *Editor) removeAttachment(i int) {
 // fitChips records the room SetMaxHeight found. The keyboard leaves a chip
 // that no longer shows.
 func (e *Editor) fitChips(fit chipFit) {
-	if e.chips.fit == fit {
-		return
+	if e.chips.fit != fit {
+		e.chips.fit = fit
+		e.invalidateBody()
 	}
-	e.chips.fit = fit
-	e.invalidateBody()
+	// The same fit can show fewer chips, as after narrowing.
+	e.leaveHiddenChip()
+}
+
+// leaveHiddenChip returns the keyboard to the text from a chip that no
+// longer shows, so backspace cannot remove an attachment the user cannot see.
+func (e *Editor) leaveHiddenChip() {
 	if e.focus == focusAttachments && e.chips.cursor >= e.reachableChips() {
 		e.focus = focusText
+		e.invalidateBody()
 	}
 }
 
@@ -203,14 +210,27 @@ func (e *Editor) chipLayout() (styles.Chip, []components.Chip, int) {
 	return e.inputStyle.Chip, chips, width
 }
 
+// chipRowCount is the number of rows chips take expanded at width, in the
+// chip style it was measured with; see SetInputStyles.
+type chipRowCount struct {
+	chips []components.Chip
+	width int
+	rows  int
+}
+
 // expandedChipRows is how many rows the expanded chips take.
+// Laying them out formats every chip, so the count is kept until the chips or
+// the width change.
 func (e *Editor) expandedChipRows() int {
 	sty, chips, width := e.chipLayout()
-	placed := components.LayoutExpandedChips(sty, chips, width, maxExpandedChipRows, -1)
-	if len(placed) == 0 {
-		return 0
+	if c := &e.chipRowCount; !slices.Equal(c.chips, chips) || c.width != width {
+		rows := 0
+		if placed := components.LayoutExpandedChips(sty, chips, width, maxExpandedChipRows, -1); len(placed) > 0 {
+			rows = placed[len(placed)-1].Row + 1
+		}
+		*c = chipRowCount{chips: chips, width: width, rows: rows}
 	}
-	return placed[len(placed)-1].Row + 1
+	return e.chipRowCount.rows
 }
 
 // renderChips lays out and draws the chip rows, recording where each chip

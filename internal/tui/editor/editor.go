@@ -102,7 +102,8 @@ type Editor struct {
 	sweep         styles.BorderSweep
 	sweepWidth    int
 	sweepCached   bool
-	rowCount      rowCount // see RowsBelow
+	rowCount      rowCount     // see RowsBelow
+	chipRowCount  chipRowCount // see expandedChipRows
 }
 
 // rowCount is the number of wrapped rows value takes at width.
@@ -283,6 +284,7 @@ func (e *Editor) SetInputStyles(inputStyle styles.Input) {
 	// Vertical padding only, matching the user block: the caret sits flush left
 	// and the background fills the width.
 	e.inputStyle = inputStyle
+	e.chipRowCount = chipRowCount{} // measured in the old chip style
 	e.resizeTextarea()
 }
 
@@ -322,6 +324,7 @@ func (e *Editor) SetWidth(w int) {
 	e.width = w
 	e.widthSet = true
 	e.resizeTextarea()
+	e.leaveHiddenChip()
 }
 
 // resizeTextarea sizes the textarea to the width left inside the block frame.
