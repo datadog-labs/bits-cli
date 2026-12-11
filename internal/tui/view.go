@@ -190,7 +190,7 @@ func (m *Model) layout() frame {
 		// The warning's row is reserved before the composer is sized, so a
 		// draft scrolls within the rows that are left and every row of it
 		// stays reachable.
-		if label, _ := m.externalPromptLabels(); label != "" {
+		if label, _, _ := m.externalPromptLabels(); label != "" {
 			free -= warningRows
 		}
 		// A docked prompt sizes around a composer that typing cannot grow:

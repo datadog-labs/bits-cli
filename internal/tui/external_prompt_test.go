@@ -25,6 +25,8 @@ const (
 	externalTooLong      = "The link's prompt is too long to show and was not loaded"
 	externalTooLongShort = "Link too long"
 	externalWaiting      = "The link's prompt loads once the composer is empty"
+	externalTooLongTiny  = "Link: long"
+	externalWaitingTiny  = "Link: wait"
 )
 
 // numberedLines is n lines numbered from 1.
@@ -248,7 +250,7 @@ func TestExternalPromptWarning(t *testing.T) {
 // warningRow is the text of the external-link warning in view, or "".
 func warningRow(view string) string {
 	for line := range strings.SplitSeq(view, "\n") {
-		if strings.Contains(line, externalWarning) || strings.Contains(line, externalShort) || strings.Contains(line, externalTooLongShort) || strings.Contains(line, "The link's prompt") {
+		if strings.Contains(line, externalWarning) || strings.Contains(line, externalShort) || strings.Contains(line, externalTooLongShort) || strings.Contains(line, "Link: ") || strings.Contains(line, "The link's prompt") {
 			return strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), "!"))
 		}
 	}
@@ -390,6 +392,29 @@ func TestExternalPromptKeepsAnEarlyPaste(t *testing.T) {
 	_, _ = m.Update(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl})
 	if got := m.editor.Value(); got != "hello" || !m.externalPrompt.marked {
 		t.Fatalf("editor = %q, marked = %t after clearing; want the draft marked", got, m.externalPrompt.marked)
+	}
+}
+
+// At the narrowest width each waiting state keeps its own label, so a waiting
+// draft does not read as a loaded one.
+func TestExternalPromptWaitingLabelsAtTheNarrowest(t *testing.T) {
+	for _, tc := range []struct {
+		name, prompt, typed, want string
+	}{
+		{name: "too long", prompt: strings.Repeat("界", 5000), want: externalTooLongTiny},
+		{name: "composer in use", prompt: "hello", typed: "mine", want: externalWaitingTiny},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := New(Config{Engine: agent.New(fake.New(), agent.Config{}), ExternalPrompt: tc.prompt})
+			_ = m.Init()
+			if tc.typed != "" {
+				_, _ = m.Update(tea.PasteMsg{Content: tc.typed})
+			}
+			_, _ = m.Update(tea.WindowSizeMsg{Width: minimumChatWidth, Height: 24})
+			if row := warningRow(screen(m)); row != tc.want || m.externalPrompt.marked {
+				t.Fatalf("row = %q, marked = %t; want %q, unmarked", row, m.externalPrompt.marked, tc.want)
+			}
+		})
 	}
 }
 
