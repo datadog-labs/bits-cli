@@ -42,44 +42,118 @@ func stubReleaseArchive(t *testing.T, v string) (name string, content []byte) {
 	arch := installerArch(t)
 	key := "stub\x00" + v + "\x00" + arch
 	return cachedReleaseArchive(t, key, func() (string, []byte, error) {
-		if runtime.GOOS != "windows" {
-			script := fmt.Sprintf("#!/bin/sh\nprintf 'bits version v%s\\n'\n", v)
-			return packReleaseArchive(v, arch, []byte(script))
-		}
-		tmpDir, err := os.MkdirTemp("", "bits-stub-*")
-		if err != nil {
-			return "", nil, err
-		}
-		defer func() { _ = os.RemoveAll(tmpDir) }()
-		src := filepath.Join(tmpDir, "main.go")
-		code := fmt.Sprintf("package main\nimport \"os\"\nfunc main() { _, _ = os.Stdout.WriteString(%q) }\n", "bits version v"+v+"\n")
-		if err := os.WriteFile(src, []byte(code), 0o600); err != nil {
-			return "", nil, err
-		}
-		built := filepath.Join(tmpDir, "bits.exe")
-		build := exec.Command("go", "build", "-o", built, src)
-		build.Env = append(os.Environ(), "GOARCH="+arch, "CGO_ENABLED=0")
-		if out, err := build.CombinedOutput(); err != nil {
-			return "", nil, fmt.Errorf("go build stub: %v\n%s", err, out)
-		}
-		bits, err := os.ReadFile(built)
-		if err != nil {
-			return "", nil, err
-		}
-		return packReleaseArchive(v, arch, bits)
+		return buildStubReleaseArchive(v, arch)
 	})
 }
 
-// releaseArchive builds bits from this checkout as release v and packs it
-// as the release archive for this platform. Results are cached per (v, flags)
-// for the lifetime of the test binary.
-func releaseArchive(t *testing.T, v string, flags ...string) (name string, content []byte) {
+func buildStubReleaseArchive(v, arch string) (name string, content []byte, err error) {
+	if runtime.GOOS != "windows" {
+		script := fmt.Sprintf("#!/bin/sh\nprintf 'bits version v%s\\n'\n", v)
+		return packReleaseArchive(v, arch, []byte(script))
+	}
+	tmpDir, err := os.MkdirTemp("", "bits-stub-*")
+	if err != nil {
+		return "", nil, err
+	}
+	defer func() { _ = os.RemoveAll(tmpDir) }()
+	src := filepath.Join(tmpDir, "main.go")
+	code := fmt.Sprintf("package main\nimport \"os\"\nfunc main() { _, _ = os.Stdout.WriteString(%q) }\n", "bits version v"+v+"\n")
+	if err := os.WriteFile(src, []byte(code), 0o600); err != nil {
+		return "", nil, err
+	}
+	built := filepath.Join(tmpDir, "bits.exe")
+	build := exec.Command("go", "build", "-o", built, src)
+	build.Env = append(os.Environ(), "GOARCH="+arch, "CGO_ENABLED=0")
+	if out, err := build.CombinedOutput(); err != nil {
+		return "", nil, fmt.Errorf("go build stub: %v\n%s", err, out)
+	}
+	bits, err := os.ReadFile(built)
+	if err != nil {
+		return "", nil, err
+	}
+	return packReleaseArchive(v, arch, bits)
+}
+
+type sharedUpdateFixture struct {
+	mu               sync.RWMutex
+	server           *httptest.Server
+	latest           atomic.Value
+	downloadsBlocked atomic.Bool
+	realArchiveData  []byte
+	err              error
+}
+
+var (
+	sharedUpdateOnce sync.Once
+	sharedUpdate     sharedUpdateFixture
+)
+
+func closeSharedUpdateServer() {
+	if sharedUpdate.server != nil {
+		sharedUpdate.server.Close()
+	}
+}
+
+func registerRelease(mux *http.ServeMux, v, archive string, data []byte) {
+	mux.HandleFunc("GET /releases/download/v"+v+"/"+archive, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write(data)
+	})
+	mux.HandleFunc("GET /releases/download/v"+v+"/bits_"+v+"_checksums.txt", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = fmt.Fprintf(w, "%x  %s\n", sha256.Sum256(data), archive)
+	})
+}
+
+// getSharedUpdateFixture builds the real bits v0.1.0 binary once, wired to a
+// shared test server, so update lifecycle tests and TestInstallScript/installs
+// reuse a single go build instead of compiling bits per subtest.
+func getSharedUpdateFixture(t *testing.T) *sharedUpdateFixture {
 	t.Helper()
 	arch := installerArch(t)
-	key := v + "\x00" + arch + "\x00" + strings.Join(flags, "\x00")
-	return cachedReleaseArchive(t, key, func() (string, []byte, error) {
-		return buildReleaseArchive(v, arch, flags...)
+	sharedUpdateOnce.Do(func() {
+		sharedUpdate.latest.Store("v0.1.2")
+		mux := http.NewServeMux()
+		mux.HandleFunc("GET /scripts/", func(w http.ResponseWriter, r *http.Request) {
+			http.ServeFile(w, r, "scripts/"+strings.TrimPrefix(r.URL.Path, "/scripts/"))
+		})
+		mux.HandleFunc("GET /install.ps1", func(w http.ResponseWriter, r *http.Request) {
+			http.ServeFile(w, r, "scripts/install.ps1")
+		})
+		mux.HandleFunc("GET /releases/latest", func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, "/releases/tag/"+sharedUpdate.latest.Load().(string), http.StatusFound)
+		})
+		mux.HandleFunc("GET /releases/tag/", func(http.ResponseWriter, *http.Request) {})
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if sharedUpdate.downloadsBlocked.Load() && strings.HasPrefix(r.URL.Path, "/releases/download/") {
+				http.NotFound(w, r)
+				return
+			}
+			mux.ServeHTTP(w, r)
+		}))
+		for _, v := range []string{"0.0.9", "0.1.1", "0.1.2"} {
+			archive, data, err := buildStubReleaseArchive(v, arch)
+			if err != nil {
+				srv.Close()
+				sharedUpdate.err = err
+				return
+			}
+			registerRelease(mux, v, archive, data)
+		}
+		archive, data, err := buildReleaseArchive("0.1.0", arch,
+			"-X github.com/datadog-labs/bits-cli/internal/update.releasesURL="+srv.URL+"/releases",
+			"-X github.com/datadog-labs/bits-cli/internal/update.installerBaseURL="+srv.URL+"/scripts")
+		if err != nil {
+			srv.Close()
+			sharedUpdate.err = err
+			return
+		}
+		registerRelease(mux, "0.1.0", archive, data)
+		sharedUpdate.realArchiveData = data
+		sharedUpdate.server = srv
 	})
+	if sharedUpdate.err != nil {
+		t.Fatal(sharedUpdate.err)
+	}
+	return &sharedUpdate
 }
 
 func cachedReleaseArchive(t *testing.T, key string, build func() (string, []byte, error)) (string, []byte) {
@@ -254,7 +328,7 @@ func TestInstallScript(t *testing.T) {
 			extraEnv := userPathEnv(isolateUserPath(t))
 			content := content
 			if tc.realBinary {
-				_, content = releaseArchive(t, "0.1.0")
+				content = getSharedUpdateFixture(t).realArchiveData
 				tc.checksum = fmt.Sprintf("%x", sha256.Sum256(content))
 			} else if tc.binaryVersion != "" {
 				_, content = stubReleaseArchive(t, tc.binaryVersion)
@@ -426,10 +500,7 @@ func TestInstallScriptLifecycle(t *testing.T) {
 	registerReleases := func(mux *http.ServeMux, rels map[string]builtRelease) {
 		for _, v := range versionsList {
 			rel := rels[v]
-			mux.HandleFunc("GET /releases/download/v"+v+"/"+rel.archive, func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(rel.data) })
-			mux.HandleFunc("GET /releases/download/v"+v+"/bits_"+v+"_checksums.txt", func(w http.ResponseWriter, _ *http.Request) {
-				_, _ = fmt.Fprintf(w, "%x  %s\n", sha256.Sum256(rel.data), rel.archive)
-			})
+			registerRelease(mux, v, rel.archive, rel.data)
 		}
 	}
 
@@ -451,37 +522,41 @@ func TestInstallScriptLifecycle(t *testing.T) {
 		{name: "reinstall keeps all versions", installed: []string{"v0.1.0", "v0.1.1", "v0.1.2"}, version: "v0.1.2", want: []string{"v0.1.0", "v0.1.1", "v0.1.2"}},
 		{name: "pinned install between two existing releases", installed: []string{"v0.1.0", "v0.1.2"}, version: "v0.1.1", want: []string{"v0.1.0", "v0.1.1", "v0.1.2"}},
 		{name: "CLI update uses the installed root and explicit version", installed: []string{"v0.1.0"}, version: "v0.1.2", want: []string{"v0.1.0", "v0.1.2"}, update: true},
-		{name: "old session cannot undo a manual rollback", installed: []string{"v0.1.0", "v0.1.1", "v0.1.0"}, version: "v0.1.0", want: []string{"v0.1.0", "v0.1.1"}, update: true, stale: true},
+		{name: "old session cannot undo a manual rollback", installed: []string{"v0.0.9", "v0.1.0", "v0.0.9"}, version: "v0.0.9", want: []string{"v0.0.9", "v0.1.0"}, update: true, stale: true},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			srv, srvLatest, srvBlocked, subMux := newLifecycleServer(t, "v0.1.2")
+			var (
+				srvURL     string
+				srvLatest  *atomic.Value
+				srvBlocked *atomic.Bool
+				sharedFix  *sharedUpdateFixture
+			)
 			if tc.update {
-				// Only the version invoked with "bits update" needs the real binary;
-				// other versions in the same subtest only run --version.
-				realVersion := "0.1.0"
-				if tc.stale {
-					realVersion = "0.1.1"
-				}
-				rels := make(map[string]builtRelease, len(stubReleases))
-				for k, v := range stubReleases {
-					rels[k] = v
-				}
-				archive, data := releaseArchive(t, realVersion,
-					"-X github.com/datadog-labs/bits-cli/internal/update.releasesURL="+srv.URL+"/releases",
-					"-X github.com/datadog-labs/bits-cli/internal/update.installerBaseURL="+srv.URL+"/scripts")
-				rels[realVersion] = builtRelease{archive: archive, data: data}
-				registerReleases(subMux, rels)
+				// Both update subtests share the single compiled v0.1.0 binary and
+				// its server. Hold RLock while downloads are allowed so installs
+				// overlap, and take Lock only for the stale update's blocked phase.
+				sharedFix = getSharedUpdateFixture(t)
+				srvURL = sharedFix.server.URL
+				srvLatest = &sharedFix.latest
+				srvBlocked = &sharedFix.downloadsBlocked
 			} else {
+				srv, latest, blocked, subMux := newLifecycleServer(t, "v0.1.2")
 				registerReleases(subMux, stubReleases)
+				srvURL = srv.URL
+				srvLatest = latest
+				srvBlocked = blocked
+				srvBlocked.Store(false)
+				srvLatest.Store("v0.1.2")
 			}
 			userPath := isolateUserPath(t)
 			extraEnv := userPathEnv(userPath)
-			srvBlocked.Store(false)
-			srvLatest.Store("v0.1.2")
 			requested := tc.version
 			if tc.latest != "" {
+				if tc.update {
+					t.Fatal("shared update fixture does not support custom latest")
+				}
 				srvLatest.Store(tc.latest)
 				requested = ""
 			}
@@ -492,18 +567,23 @@ func TestInstallScriptLifecycle(t *testing.T) {
 				root = filepath.Join(home, "bits")
 				executable += ".exe"
 			}
-			for _, v := range tc.installed {
-				if out, err := runInstallerEnv(t, home, srv.URL, v, extraEnv); err != nil {
-					t.Fatalf("install %s: %v\n%s", v, err, out)
+			func() {
+				if sharedFix != nil {
+					sharedFix.mu.RLock()
+					defer sharedFix.mu.RUnlock()
 				}
-			}
+				for _, v := range tc.installed {
+					if out, err := runInstallerEnv(t, home, srvURL, v, extraEnv); err != nil {
+						t.Fatalf("install %s: %v\n%s", v, err, out)
+					}
+				}
+			}()
 			var wantCommandSetup string
 			if tc.latest != "" {
 				var resetEnv []string
 				wantCommandSetup, resetEnv = resetInstallCommand(t, home)
 				extraEnv = append(extraEnv, resetEnv...)
 			}
-			srvBlocked.Store(tc.latest != "" || tc.stale)
 			var wantStaging []string
 			if tc.staging {
 				dir := filepath.Join(root, ".staging-old")
@@ -517,13 +597,20 @@ func TestInstallScriptLifecycle(t *testing.T) {
 				wantStaging = []string{dir}
 			}
 			if tc.update {
-				from := "v0.1.0"
 				if tc.stale {
-					from = "v0.1.1"
+					sharedFix.mu.Lock()
+					srvBlocked.Store(true)
+					defer func() {
+						srvBlocked.Store(false)
+						sharedFix.mu.Unlock()
+					}()
+				} else {
+					sharedFix.mu.RLock()
+					defer sharedFix.mu.RUnlock()
 				}
 				invoked := filepath.Join(root, "current", "bin", executable)
 				if tc.stale {
-					invoked = filepath.Join(root, "versions", from, "bin", executable)
+					invoked = filepath.Join(root, "versions", "v0.1.0", "bin", executable)
 				}
 				cmd := exec.Command(invoked, "update")
 				cmd.Env = append(os.Environ(), "HOME="+home, "XDG_DATA_HOME="+filepath.Join(home, "wrong"), "LOCALAPPDATA="+filepath.Join(home, "wrong"), "BITS_VERSION=v0.0.1", "BITS_RELEASES_URL=https://wrong.invalid", "BITS_CONFIG_DIR="+filepath.Join(home, "config"))
@@ -534,7 +621,8 @@ func TestInstallScriptLifecycle(t *testing.T) {
 					t.Fatalf("update: %v\n%s", err, out)
 				}
 			} else {
-				out, err := runInstallerEnv(t, home, srv.URL, requested, extraEnv)
+				srvBlocked.Store(tc.latest != "")
+				out, err := runInstallerEnv(t, home, srvURL, requested, extraEnv)
 				if err != nil || !strings.Contains(out, wantCommandSetup) {
 					t.Fatalf("install: %v, expected output to contain %q\n%s", err, wantCommandSetup, out)
 				}
@@ -553,7 +641,7 @@ func TestInstallScriptLifecycle(t *testing.T) {
 				t.Fatal(err)
 			}
 			for _, entry := range entries {
-				if strings.HasPrefix(entry.Name(), "v0.1.") {
+				if strings.HasPrefix(entry.Name(), "v0.") {
 					versions = append(versions, entry.Name())
 				}
 			}

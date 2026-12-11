@@ -204,16 +204,25 @@ func TestStreamsTextAndUsage(t *testing.T) {
 func markdownMessages(t *testing.T, message string) map[string]string {
 	t.Helper()
 	f := &Fake{}
-	acc := map[string]string{}
+	builders := map[string]*strings.Builder{}
 	_, err := f.Send(context.Background(), message, assistant.SendOptions{}, func(ar assistant.AssistantResponse) error {
 		m := ar.Data.Attributes.StructuredMessage
 		if m.Content.Type == assistant.ContentMarkdownFragment {
-			acc[m.MessageID] += m.Content.TextBody()
+			b := builders[m.MessageID]
+			if b == nil {
+				b = &strings.Builder{}
+				builders[m.MessageID] = b
+			}
+			b.WriteString(m.Content.TextBody())
 		}
 		return nil
 	})
 	if err != nil {
 		t.Fatalf("Send: %v", err)
+	}
+	acc := make(map[string]string, len(builders))
+	for id, b := range builders {
+		acc[id] = b.String()
 	}
 	return acc
 }

@@ -38,6 +38,7 @@ func TestMain(m *testing.M) {
 }
 
 func TestEnvironmentSnapshotCapturesGitSummaryWithoutFilenames(t *testing.T) {
+	t.Parallel()
 	repo := t.TempDir()
 	runGit(t, repo, "init", "-b", "main")
 	writeSnapshotTestFile(t, repo, "committed.txt", "one\n")
@@ -71,7 +72,9 @@ func TestEnvironmentSnapshotCapturesGitSummaryWithoutFilenames(t *testing.T) {
 }
 
 func TestSnapshotHandlesNonGitAndDetachedRepositories(t *testing.T) {
+	t.Parallel()
 	t.Run("non git", func(t *testing.T) {
+		t.Parallel()
 		ws := openSnapshotTestWorkspace(t, t.TempDir())
 		snapshot := ws.Snapshot(context.Background())
 		if snapshot.Repository.State != RepositoryAbsent || snapshot.Path != ws.Path() {
@@ -80,6 +83,7 @@ func TestSnapshotHandlesNonGitAndDetachedRepositories(t *testing.T) {
 	})
 
 	t.Run("detached", func(t *testing.T) {
+		t.Parallel()
 		repo := t.TempDir()
 		runGit(t, repo, "init", "-b", "main")
 		writeSnapshotTestFile(t, repo, "file.txt", "one\n")
@@ -95,6 +99,7 @@ func TestSnapshotHandlesNonGitAndDetachedRepositories(t *testing.T) {
 }
 
 func TestSnapshotMarksUnbornRepositoryExplicitly(t *testing.T) {
+	t.Parallel()
 	repo := t.TempDir()
 	runGit(t, repo, "init", "-b", "future")
 	snapshot := openSnapshotTestWorkspace(t, repo).Snapshot(context.Background())
@@ -157,6 +162,115 @@ exit 128
 	snapshot := openSnapshotTestWorkspace(t, t.TempDir()).Snapshot(context.Background())
 	if snapshot.Repository.State != RepositoryAbsent {
 		t.Fatalf("repository state = %v, want absent under a localized parent environment", snapshot.Repository.State)
+	}
+}
+
+func TestInspectRepositoryLayout(t *testing.T) {
+	t.Parallel()
+	t.Run("non git", func(t *testing.T) {
+		t.Parallel()
+		if got := InspectRepositoryLayout(context.Background(), t.TempDir()); got != (RepositoryLayout{}) {
+			t.Fatalf("layout = %+v, want empty", got)
+		}
+	})
+
+	t.Run("repository and linked worktree", func(t *testing.T) {
+		t.Parallel()
+		repo := t.TempDir()
+		runGit(t, repo, "init", "-b", "main")
+		writeSnapshotTestFile(t, repo, "file.txt", "one\n")
+		runGit(t, repo, "add", ".")
+		runGit(t, repo, "-c", "user.name=Bits Test", "-c", "user.email=bits@example.com", "commit", "-m", "initial")
+
+		resolvedRepo, err := filepath.EvalSymlinks(repo)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantCommon := filepath.Join(resolvedRepo, ".git")
+
+		nested := filepath.Join(repo, "a", "b")
+		if err := os.MkdirAll(nested, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if got := InspectRepositoryLayout(context.Background(), nested); got.Root != resolvedRepo || got.CommonDir != wantCommon {
+			t.Fatalf("nested layout = %+v, want Root=%q CommonDir=%q", got, resolvedRepo, wantCommon)
+		}
+
+		linked := filepath.Join(t.TempDir(), "linked")
+		runGit(t, repo, "worktree", "add", "-b", "linked", linked)
+		resolvedLinked, err := filepath.EvalSymlinks(linked)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := InspectRepositoryLayout(context.Background(), linked); got.Root != resolvedLinked || got.CommonDir != wantCommon {
+			t.Fatalf("worktree layout = %+v, want Root=%q CommonDir=%q", got, resolvedLinked, wantCommon)
+		}
+
+		linkDir := filepath.Join(t.TempDir(), "link-to-nested")
+		if err := os.Symlink(nested, linkDir); err != nil {
+			t.Logf("symlinks unavailable: %v", err)
+			return
+		}
+		if got := InspectRepositoryLayout(context.Background(), linkDir); got.Root != resolvedRepo || got.CommonDir != wantCommon {
+			t.Fatalf("symlink layout = %+v, want Root=%q CommonDir=%q", got, resolvedRepo, wantCommon)
+		}
+	})
+}
+
+func TestInspectRepositoryLayoutSkipsGitWithoutMarker(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("test helper uses a POSIX executable script")
+	}
+	directory := t.TempDir()
+	resolvedDir, err := filepath.EvalSymlinks(directory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for dir := resolvedDir; ; dir = filepath.Dir(dir) {
+		for _, name := range []string{".git", "HEAD"} {
+			if _, err := os.Lstat(filepath.Join(dir, name)); err == nil {
+				t.Skipf("temporary directory %q is under a %s marker in %q", directory, name, dir)
+			} else if !os.IsNotExist(err) {
+				t.Skipf("cannot check for a %s marker in %q: %v", name, dir, err)
+			}
+		}
+		if filepath.Dir(dir) == dir {
+			break
+		}
+	}
+
+	bin := t.TempDir()
+	fakeRoot := t.TempDir()
+	fakeCommon := t.TempDir()
+	script := fmt.Sprintf("#!/bin/sh\necho %q\necho %q\n", fakeRoot, fakeCommon)
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+
+	if got := InspectRepositoryLayout(context.Background(), directory); got != (RepositoryLayout{}) {
+		t.Fatalf("layout = %+v, want empty without spawning git", got)
+	}
+}
+
+func TestInspectRepositoryLayoutHonorsGitWorkTree(t *testing.T) {
+	worktree := t.TempDir()
+	gitDir := filepath.Join(worktree, "repo.git")
+	runGit(t, worktree, "init", "--bare", gitDir)
+	runGit(t, gitDir, "config", "core.bare", "false")
+
+	resolvedWorktree, err := filepath.EvalSymlinks(worktree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolvedGitDir, err := filepath.EvalSymlinks(gitDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("GIT_WORK_TREE", worktree)
+	if got := InspectRepositoryLayout(context.Background(), gitDir); got.Root != resolvedWorktree || got.CommonDir != resolvedGitDir {
+		t.Fatalf("layout = %+v, want Root=%q CommonDir=%q", got, resolvedWorktree, resolvedGitDir)
 	}
 }
 

@@ -557,47 +557,63 @@ func TestSend_SurfacesInBandError(t *testing.T) {
 }
 
 func TestSend_IdleTimeout(t *testing.T) {
-	c := testClient(t, func(w http.ResponseWriter, r *http.Request) {
-		writeStream(t, w, textLine("conv-1", "first")) // then go silent
-		<-r.Context().Done()                           // block until the client gives up
-	})
-	c.StreamIdleTimeout = 50 * time.Millisecond
+	synctest.Test(t, func(t *testing.T) {
+		const idle = 50 * time.Millisecond
+		c := pipeStreamClient(idle, func(ctx context.Context, pw *io.PipeWriter) {
+			_, _ = io.WriteString(pw, textLine("conv-1", "first"))
+			<-ctx.Done()
+			_ = pw.CloseWithError(ctx.Err())
+		})
 
-	start := time.Now()
-	_, err := c.Send(context.Background(), "hi", SendOptions{ConversationID: testConversationID}, nil)
-	elapsed := time.Since(start)
-	if err == nil {
-		t.Fatal("expected an idle-timeout error")
-	}
-	if !errors.Is(err, ErrStreamIdleTimeout) {
-		t.Fatalf("expected ErrStreamIdleTimeout, got %v", err)
-	}
-	if errors.Is(err, ErrServer) {
-		t.Errorf("local idle timeout must not look like a server error: %v", err)
-	}
-	if !errors.Is(err, ErrStreamBroken) {
-		t.Errorf("an idle stream had started, so it must read as broken: %v", err)
-	}
-	if !strings.Contains(err.Error(), "no data received") {
-		t.Errorf("err = %q, want idle-timeout message", err)
-	}
-	if elapsed > 2*time.Second {
-		t.Errorf("idle timeout took too long: %s", elapsed)
-	}
+		start := time.Now()
+		_, err := c.Send(context.Background(), "hi", SendOptions{ConversationID: testConversationID}, nil)
+		elapsed := time.Since(start)
+		if err == nil {
+			t.Fatal("expected an idle-timeout error")
+		}
+		if !errors.Is(err, ErrStreamIdleTimeout) {
+			t.Fatalf("expected ErrStreamIdleTimeout, got %v", err)
+		}
+		if errors.Is(err, ErrServer) {
+			t.Errorf("local idle timeout must not look like a server error: %v", err)
+		}
+		if !errors.Is(err, ErrStreamBroken) {
+			t.Errorf("an idle stream had started, so it must read as broken: %v", err)
+		}
+		if !strings.Contains(err.Error(), "no data received") {
+			t.Errorf("err = %q, want idle-timeout message", err)
+		}
+		if elapsed != idle {
+			t.Errorf("idle timeout took %s, want %s", elapsed, idle)
+		}
+	})
 }
 
 func TestSend_CallerCancellation(t *testing.T) {
-	c := testClient(t, func(w http.ResponseWriter, r *http.Request) {
-		writeStream(t, w, textLine("conv-1", "first"))
-		<-r.Context().Done()
-	})
-	ctx, cancel := context.WithCancel(context.Background())
-	go func() { time.Sleep(50 * time.Millisecond); cancel() }()
+	synctest.Test(t, func(t *testing.T) {
+		c := pipeStreamClient(0, func(ctx context.Context, pw *io.PipeWriter) {
+			_, _ = io.WriteString(pw, textLine("conv-1", "first"))
+			<-ctx.Done()
+			_ = pw.CloseWithError(ctx.Err())
+		})
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
 
-	_, err := c.Send(ctx, "hi", SendOptions{ConversationID: testConversationID}, nil)
-	if !errors.Is(err, context.Canceled) {
-		t.Fatalf("expected context.Canceled, got %v", err)
-	}
+		gotFirst := make(chan struct{})
+		go func() {
+			<-gotFirst
+			synctest.Wait()
+			cancel()
+		}()
+
+		_, err := c.Send(ctx, "hi", SendOptions{ConversationID: testConversationID}, func(AssistantResponse) error {
+			close(gotFirst)
+			return nil
+		})
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected context.Canceled, got %v", err)
+		}
+	})
 }
 
 // Only a stream that fails after the server began answering reads as
@@ -759,6 +775,30 @@ type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
+func synctestClient(idle time.Duration, rt roundTripFunc) *Client {
+	hc := &http.Client{Transport: rt}
+	return &Client{
+		BaseURL:           "https://api.test",
+		APIKey:            "api",
+		AppKey:            "app",
+		HTTPClient:        hc,
+		StreamClient:      hc,
+		StreamIdleTimeout: idle,
+	}
+}
+
+func pipeStreamClient(idle time.Duration, stream func(ctx context.Context, pw *io.PipeWriter)) *Client {
+	return synctestClient(idle, func(req *http.Request) (*http.Response, error) {
+		pr, pw := io.Pipe()
+		go stream(req.Context(), pw)
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": {"text/event-stream"}},
+			Body:       pr,
+		}, nil
+	})
+}
+
 func TestSend_KeepalivesResetIdleTimeout(t *testing.T) {
 	// The stream's total duration far exceeds StreamIdleTimeout, but periodic
 	// keepalives bridge every gap, so the turn completes rather than tripping
@@ -772,37 +812,21 @@ func TestSend_KeepalivesResetIdleTimeout(t *testing.T) {
 			gap   = 40 * time.Millisecond // 5x margin under idle
 			pings = 10
 		)
-		httpClient := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
-			pr, pw := io.Pipe()
-			go func() {
-				defer func() {
-					if err := req.Context().Err(); err != nil {
-						t.Errorf("stream request canceled before EOF: %v", err)
-					}
-					_ = pw.Close()
-				}()
-				_, _ = io.WriteString(pw, textLine("conv-1", "part1"))
-				for range pings {
-					time.Sleep(gap)
-					_, _ = io.WriteString(pw, keepaliveLine("conv-1"))
+		c := pipeStreamClient(idle, func(ctx context.Context, pw *io.PipeWriter) {
+			defer func() {
+				if err := ctx.Err(); err != nil {
+					t.Errorf("stream request canceled before EOF: %v", err)
 				}
-				time.Sleep(gap)
-				_, _ = io.WriteString(pw, textLine("conv-1", "part2"))
+				_ = pw.Close()
 			}()
-			return &http.Response{
-				StatusCode: http.StatusOK,
-				Header:     http.Header{"Content-Type": {"text/event-stream"}},
-				Body:       pr,
-			}, nil
-		})}
-		c := &Client{
-			BaseURL:           "https://api.test",
-			APIKey:            "api",
-			AppKey:            "app",
-			HTTPClient:        httpClient,
-			StreamClient:      httpClient,
-			StreamIdleTimeout: idle,
-		}
+			_, _ = io.WriteString(pw, textLine("conv-1", "part1"))
+			for range pings {
+				time.Sleep(gap)
+				_, _ = io.WriteString(pw, keepaliveLine("conv-1"))
+			}
+			time.Sleep(gap)
+			_, _ = io.WriteString(pw, textLine("conv-1", "part2"))
+		})
 
 		var got strings.Builder
 		var calls int
