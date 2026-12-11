@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"context"
 	"errors"
 	"reflect"
 	"slices"
@@ -21,6 +22,7 @@ import (
 	"github.com/datadog-labs/bits-cli/internal/assistant"
 	"github.com/datadog-labs/bits-cli/internal/tui/chat"
 	"github.com/datadog-labs/bits-cli/internal/tui/graphics"
+	loginui "github.com/datadog-labs/bits-cli/internal/tui/login"
 	"github.com/datadog-labs/bits-cli/internal/tui/splash"
 	"github.com/datadog-labs/bits-cli/internal/tui/styles"
 	"github.com/datadog-labs/bits-cli/internal/update"
@@ -61,9 +63,9 @@ func TestWelcomeFactsNeverExceedTheirWidth(t *testing.T) {
 func TestWelcomeBlockHeightMatchesReservation(t *testing.T) {
 	for name, m := range welcomeModels(0, 40) {
 		for _, ready := range []bool{false, true} {
-			m.graphics = supportFor(ready)
+			m.terminal.graphics = supportFor(ready)
 			for width := minimumChatWidth; width <= 200; width++ {
-				m.width = width
+				m.terminal.width = width
 				if !m.showSplashPanel() {
 					continue
 				}
@@ -80,9 +82,9 @@ func TestWelcomeBlockHeightMatchesReservation(t *testing.T) {
 func TestWelcomeBlockNeverOverflowsTerminalWidth(t *testing.T) {
 	for name, m := range welcomeModels(0, 40) {
 		for _, ready := range []bool{false, true} {
-			m.graphics = supportFor(ready)
+			m.terminal.graphics = supportFor(ready)
 			for width := minimumChatWidth; width <= 200; width++ {
-				m.width = width
+				m.terminal.width = width
 				if !m.showSplashPanel() {
 					continue
 				}
@@ -98,7 +100,7 @@ func TestWelcomeBlockNeverOverflowsTerminalWidth(t *testing.T) {
 func TestWelcomeLogoCentersAgainstTheTallerColumn(t *testing.T) {
 	for _, ready := range []bool{false, true} {
 		m := welcomeModels(60, 40)["engine"]
-		m.graphics = supportFor(ready)
+		m.terminal.graphics = supportFor(ready)
 		rows := strings.Split(ansi.Strip(m.splashPanelBody()), "\n")
 		logoWidth := lipgloss.Width(m.welcomeLogo())
 
@@ -221,7 +223,7 @@ func TestWelcomeNoticeSitsOneBlankRowBelowTheFacts(t *testing.T) {
 func TestWelcomeNoticeStandsAloneBelowTheLogo(t *testing.T) {
 	for _, ready := range []bool{false, true} {
 		m := welcomeModels(45, 30)["engine"]
-		m.graphics = supportFor(ready)
+		m.terminal.graphics = supportFor(ready)
 		if !m.showSplashPanel() {
 			t.Fatalf("ready=%v: splash panel hidden at 45 columns", ready)
 		}
@@ -334,14 +336,14 @@ func TestGraphicsStartupOverride(t *testing.T) {
 			for _, key := range []string{"TERM", "TERM_PROGRAM", "KITTY_WINDOW_ID", "GHOSTTY_RESOURCES_DIR", "TMUX", "STY", "ZELLIJ", "ZELLIJ_SESSION_NAME", "BITS_GRAPHICS"} {
 				t.Setenv(key, tc.env[key])
 			}
-			m := welcomeModel(100, 40)
-			m.mode = ModeLogin // Detection also runs before the login/chat handoff.
-			m.queryGraphics()
-			m.Update(tea.ColorProfileMsg{Profile: tc.profile})
-			m.Update(graphicsReply(graphics.ProbeID, "OK"))
-			_, cmd := m.Update(uv.PrimaryDeviceAttributesEvent{62})
-			if m.graphics.Support != tc.want || (cmd != nil) != (tc.want == graphics.Supported) {
-				t.Fatalf("support = %v, transmit = %v, want %v", m.graphics.Support, cmd != nil, tc.want)
+			// Detection runs during login, before the handoff to chat.
+			s := NewStartup(context.Background(), nil, loginui.New(context.Background(), nil), nil)
+			s.Init()
+			s.Update(tea.ColorProfileMsg{Profile: tc.profile})
+			s.Update(graphicsReply(graphics.ProbeID, "OK"))
+			_, cmd := s.Update(uv.PrimaryDeviceAttributesEvent{62})
+			if s.terminal.graphics.Support != tc.want || (cmd != nil) != (tc.want == graphics.Supported) {
+				t.Fatalf("support = %v, transmit = %v, want %v", s.terminal.graphics.Support, cmd != nil, tc.want)
 			}
 		})
 	}
@@ -428,8 +430,8 @@ func TestGraphicsReplyDrivesLogoForm(t *testing.T) {
 			}
 			m := welcomeModel(100, 40)
 			m.mode = ModeChat
-			m.queryGraphics()
-			m.graphics.Support = tc.before
+			m.terminal.graphics.Query()
+			m.terminal.graphics.Support = tc.before
 			for _, event := range tc.prior {
 				if _, cmd := m.Update(event); cmd != nil {
 					t.Fatal("transmitted before DA1 settled detection")
@@ -438,8 +440,8 @@ func TestGraphicsReplyDrivesLogoForm(t *testing.T) {
 
 			_, cmd := m.Update(tc.event)
 
-			if m.graphics.Support != tc.want {
-				t.Errorf("graphics = %v, want %v", m.graphics, tc.want)
+			if m.terminal.graphics.Support != tc.want {
+				t.Errorf("graphics = %v, want %v", m.terminal.graphics, tc.want)
 			}
 			if got := cmd != nil; got != tc.wantTrans {
 				t.Errorf("transmitted = %v, want %v", got, tc.wantTrans)
@@ -471,7 +473,7 @@ func TestHeaderHeightMatchesItsParts(t *testing.T) {
 	m := welcomeModel(120, 40)
 	m.resume = *resumeFixture(32)
 	for width := 40; width <= 200; width++ {
-		m.width = width
+		m.terminal.width = width
 		if !m.showSplashPanel() {
 			continue
 		}
@@ -489,9 +491,9 @@ func TestHeaderNeverExceedsTerminalWidth(t *testing.T) {
 	for name, m := range welcomeModels(0, 40) {
 		m.resume = *resumeFixture(32)
 		for _, ready := range []bool{false, true} {
-			m.graphics = supportFor(ready)
+			m.terminal.graphics = supportFor(ready)
 			for width := minimumChatWidth; width <= 200; width++ {
-				m.width = width
+				m.terminal.width = width
 				for i, line := range strings.Split(m.headerView(), "\n") {
 					if got := ansi.StringWidth(line); got > width {
 						t.Fatalf("%s ready=%v width=%d line %d measures %d columns", name, ready, width, i, got)
@@ -520,7 +522,7 @@ func TestResumeRowsDegradeUntilTheHeaderFits(t *testing.T) {
 			previous := resumeMaxRows + 1
 			minRows, maxRows := resumeMaxRows, 0
 			for height := 60; height >= 1; height-- {
-				m.height = height
+				m.terminal.height = height
 				m.relayout()
 				rows := 0
 				if m.showResume() {
@@ -643,7 +645,7 @@ func TestRecentConversationsResultDrivesTheOffer(t *testing.T) {
 			if got := m.showResume(); got != (test.rows > 0) {
 				t.Fatalf("showResume = %v, want %v", got, test.rows > 0)
 			}
-			view := m.resume.view(m.styles, 120, m.resumeVisibleRows())
+			view := m.resume.view(m.terminal.styles, 120, m.resumeVisibleRows())
 			if loading := strings.Contains(view, resumeLoading); loading != m.resume.loading() {
 				t.Fatalf("loading row shown = %v, read running = %v:\n%s", loading, m.resume.loading(), view)
 			}
@@ -657,12 +659,12 @@ func TestWelcomeVisibilityUnchangedByTheProbe(t *testing.T) {
 	m := welcomeModel(minimumChatWidth, 40)
 	m.mode = ModeChat
 	for width := minimumChatWidth; width <= 200; width++ {
-		m.width = width
+		m.terminal.width = width
 
-		m.graphics.Support = graphics.Unknown
+		m.terminal.graphics.Support = graphics.Unknown
 		before := m.showSplashPanel()
 		reserved := m.splashPanelHeight()
-		m.graphics.Support = graphics.Supported
+		m.terminal.graphics.Support = graphics.Supported
 		after := m.showSplashPanel()
 		if after != before {
 			t.Fatalf("width=%d: visibility changed from %v to %v when the probe landed",
@@ -750,7 +752,7 @@ func TestHeaderVisibleAtLaunchAtTheTightestFittingHeight(t *testing.T) {
 
 	tightest := 0
 	for height := 1; height <= 60; height++ {
-		m.height = height
+		m.terminal.height = height
 		if m.showResume() {
 			tightest = height
 			break
@@ -760,7 +762,7 @@ func TestHeaderVisibleAtLaunchAtTheTightestFittingHeight(t *testing.T) {
 		t.Fatal("the offer never fit across the swept heights")
 	}
 
-	m.height = tightest
+	m.terminal.height = tightest
 	m.syncTranscript()
 	if !m.list.Following() {
 		t.Fatal("the list is not in follow mode at launch")
@@ -846,8 +848,8 @@ func TestUpgradeOfferVisibility(t *testing.T) {
 		t.Fatalf("offer height = %d, want %d", got, want)
 	}
 	for i, line := range strings.Split(header, "\n") {
-		if w := ansi.StringWidth(line); w > m.width {
-			t.Fatalf("header line %d is %d wide, terminal is %d", i, w, m.width)
+		if w := ansi.StringWidth(line); w > m.terminal.width {
+			t.Fatalf("header line %d is %d wide, terminal is %d", i, w, m.terminal.width)
 		}
 	}
 
@@ -867,7 +869,7 @@ func TestUpgradeOfferVisibility(t *testing.T) {
 	m.postNotice(notice(chat.NoticeInfo, nil, "%s", strings.Repeat("A notice that wraps. ", 10)))
 	shown, hidden := false, false
 	for height := 40; height >= 1; height-- {
-		m.height = height
+		m.terminal.height = height
 		m.relayout()
 		if !m.showUpgrade() {
 			hidden = true
@@ -881,7 +883,7 @@ func TestUpgradeOfferVisibility(t *testing.T) {
 	if !shown || !hidden {
 		t.Fatal("did not cross the update offer's visibility boundary")
 	}
-	m.height = 40
+	m.terminal.height = 40
 
 	m.upgrade = newUpgradePrompt(&update.Offer{Current: "v1.2.3"})
 	m.relayout()

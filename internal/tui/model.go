@@ -4,7 +4,6 @@ package tui
 
 import (
 	"context"
-	"errors"
 	"image"
 	"time"
 
@@ -18,8 +17,6 @@ import (
 	"github.com/datadog-labs/bits-cli/internal/tui/chat"
 	conversationview "github.com/datadog-labs/bits-cli/internal/tui/conversations"
 	"github.com/datadog-labs/bits-cli/internal/tui/editor"
-	"github.com/datadog-labs/bits-cli/internal/tui/graphics"
-	loginui "github.com/datadog-labs/bits-cli/internal/tui/login"
 	statusview "github.com/datadog-labs/bits-cli/internal/tui/status"
 	"github.com/datadog-labs/bits-cli/internal/tui/styles"
 	"github.com/datadog-labs/bits-cli/internal/update"
@@ -33,24 +30,9 @@ type Mode int
 const (
 	ModeTermInit Mode = iota
 	ModeChat
-	ModeLogin
 	ModeConversations
 	ModeStatus
 )
-
-// Session bundles the authenticated engine and optional Datadog read surfaces
-// created at startup or after OAuth login.
-type Session struct {
-	Engine    *agent.Engine
-	Entities  EntitySearcher
-	Catalog   cards.Catalog
-	Attention AttentionSource
-	Skills    SkillsLister
-}
-
-// SessionFactory constructs the authenticated chat session after startup login
-// has persisted credentials.
-type SessionFactory func(context.Context) (Session, error)
 
 // LogoutFunc removes the durable OAuth session and best-effort revokes its
 // grant. It matches auth.Logout without coupling the TUI to a concrete store.
@@ -75,22 +57,27 @@ type SkillsLister interface {
 }
 
 type Config struct {
+	// Engine runs the conversation; required. The model keeps it for its
+	// lifetime.
+	Engine *agent.Engine
+	// The Datadog reads of the engine's backend; each is nil when the backend
+	// lacks it.
+	Entities  EntitySearcher
+	Catalog   cards.Catalog
+	Attention AttentionSource
+	Skills    SkillsLister
 	// Visualization renders widgets; nil leaves them as links to the web app.
 	Visualization viz.Client
 	Tools         *agent.ToolSet
 	ToolUI        *tools.UI
 	// Commands runs the commands the assistant leaves in the background; nil
 	// when it cannot run commands.
-	Commands       Commands
-	Version        string
-	Workspace      *workspace.Workspace
-	EntitySearcher EntitySearcher
-	Catalog        cards.Catalog
-	Attention      AttentionSource
-	Skills         SkillsLister
-	OpenURL        func(context.Context, string) error
-	Logout         LogoutFunc
-	Upgrade        *update.Offer // nil when this installation cannot update itself
+	Commands  Commands
+	Version   string
+	Workspace *workspace.Workspace
+	OpenURL   func(context.Context, string) error
+	Logout    LogoutFunc
+	Upgrade   *update.Offer // nil when this installation cannot update itself
 	// InitialPrompt is sent verbatim as the first message once chat is ready.
 	InitialPrompt string
 }
@@ -132,15 +119,6 @@ type Model struct {
 	statusIdentity string
 	// currentUser is the login the welcome panel names; zero until fetched.
 	currentUser assistant.CurrentUser
-
-	// Startup login stays inside this root model so Bubble Tea owns the
-	// alternate screen continuously while switching from login to chat.
-	startupCtx      context.Context
-	startupTask     task
-	startupStopping bool
-	loginModel      *loginui.Model
-	sessionFactory  SessionFactory
-	startupErr      error
 
 	// state is the conversation's latest state, as the engine published it.
 	state agent.State
@@ -202,8 +180,6 @@ type Model struct {
 	// per-item render cache.
 	list       *chat.List
 	chatStyles chat.Styles
-	styles     styles.Theme // terminal styles; dark until detected
-	monochrome bool         // terminal cannot paint color; set from ColorProfileMsg
 
 	// One repaint clock samples independent elapsed-time timelines. Activity
 	// covers chat spinners and picker loading; the second timeline drives the
@@ -214,11 +190,6 @@ type Model struct {
 
 	// frame is the chat geometry derived at the end of the last Update.
 	frame frame
-
-	// Terminal dimensions are cached so a chat installed after startup login can
-	// be laid out immediately; Bubble Tea does not replay its initial size event.
-	width  int
-	height int
 
 	// Selection belongs to ModeChat; selection.go encapsulates its gesture and
 	// auto-scroll state while the model supplies rendered pane frames.
@@ -241,18 +212,14 @@ type Model struct {
 	// promptPointer is where the pointer rests on the shown prompt, nil while
 	// it is elsewhere.
 	promptPointer *image.Point
-	terminal      terminalStatus
+	terminal      terminal
 
 	// chatMouseMode is the chat surface's mouse tracking, resolved once from
 	// the environment (see chatMouseMode()).
 	chatMouseMode tea.MouseMode
 
 	widgets widgets
-
-	// graphics is whether the terminal paints Kitty images, from its answer to
-	// the probe and any image it rejected.
-	graphics graphics.Detection
-	splash   splashCache
+	splash  splashCache
 
 	// resume is the startup conversation offer shown under the splash panel.
 	resume resume
@@ -272,36 +239,24 @@ type Model struct {
 	initialPrompt string
 }
 
-// New builds the root model for the given engine. When the engine is bound to a
-// conversation, the model shows its id immediately and restores its history on
-// Init.
-func New(engine *agent.Engine, configs ...Config) *Model {
+// New builds the root model on c.Engine. When the engine is bound to a
+// conversation, the model shows its id immediately and restores its history
+// on Init.
+func New(c Config) *Model {
 	m := newShell()
-	m.attach(Session{Engine: engine})
-	m.configure(configs)
+	m.configure(c)
+	m.attach(c.Engine)
 	return m
 }
 
-// attach binds the model to its session and subscribes to the engine's events
+// attach binds the model to its engine and subscribes to the engine's events
 // before any operation starts, so the pump started by initChat misses none.
-func (m *Model) attach(s Session) {
-	m.engine = s.Engine
-	if s.Entities != nil {
-		m.entitySearcher = s.Entities
-	}
-	if s.Catalog != nil {
-		m.catalog = s.Catalog
-	}
-	if s.Attention != nil {
-		m.attentionSource = s.Attention
-	}
-	if s.Skills != nil {
-		m.skills = s.Skills
-	}
-	m.widgets.origin = s.Engine.WebOrigin()
+func (m *Model) attach(engine *agent.Engine) {
+	m.engine = engine
+	m.widgets.origin = engine.WebOrigin()
 	m.list.SetLinks(m.links())
-	m.state = s.Engine.State()
-	m.events, m.unsubscribe = s.Engine.Subscribe()
+	m.state = engine.State()
+	m.events, m.unsubscribe = engine.Subscribe()
 }
 
 // links resolves transcript links: app routes on the engine's site, files in
@@ -331,43 +286,25 @@ func (m *Model) Detach() {
 	}
 }
 
-// NewWithLogin creates the same root TUI in login mode. On successful OAuth,
-// factory builds the engine and this model transitions to chat without ending
-// the Bubble Tea program or leaving the alternate screen.
-func NewWithLogin(ctx context.Context, loginModel *loginui.Model, factory SessionFactory, configs ...Config) *Model {
-	if ctx == nil {
-		ctx = context.Background()
+func (m *Model) configure(c Config) {
+	m.entitySearcher = c.Entities
+	m.catalog = c.Catalog
+	m.attentionSource = c.Attention
+	m.skills = c.Skills
+	m.widgets.client = c.Visualization
+	m.tools = c.Tools
+	m.toolUI = c.ToolUI
+	m.backgroundCommands.source = c.Commands
+	m.workspace = c.Workspace
+	if m.workspace != nil {
+		m.workspaceDisplayPath = m.workspace.DisplayPath()
 	}
-	m := newShell()
-	m.mode = ModeLogin
-	m.startupCtx = ctx
-	m.loginModel = loginModel
-	m.sessionFactory = factory
-	m.configure(configs)
-	return m
-}
-
-func (m *Model) configure(configs []Config) {
-	if len(configs) > 0 {
-		m.widgets.client = configs[0].Visualization
-		m.tools = configs[0].Tools
-		m.toolUI = configs[0].ToolUI
-		m.backgroundCommands.source = configs[0].Commands
-		m.workspace = configs[0].Workspace
-		if m.workspace != nil {
-			m.workspaceDisplayPath = m.workspace.DisplayPath()
-		}
-		m.list.SetLinks(m.links())
-		m.entitySearcher = configs[0].EntitySearcher
-		m.catalog = configs[0].Catalog
-		m.attentionSource = configs[0].Attention
-		m.skills = configs[0].Skills
-		m.openURL = configs[0].OpenURL
-		m.logout = configs[0].Logout
-		m.version = configs[0].Version
-		m.upgrade = newUpgradePrompt(configs[0].Upgrade)
-		m.initialPrompt = configs[0].InitialPrompt
-	}
+	m.list.SetLinks(m.links())
+	m.openURL = c.OpenURL
+	m.logout = c.Logout
+	m.version = c.Version
+	m.upgrade = newUpgradePrompt(c.Upgrade)
+	m.initialPrompt = c.InitialPrompt
 	if m.openURL == nil {
 		m.openURL = browser.Open
 	}
@@ -376,13 +313,12 @@ func (m *Model) configure(configs []Config) {
 func newShell() *Model {
 	theme := styles.Default(true)
 	m := &Model{
-		terminal:          terminalStatus{focused: true},
+		terminal:          newTerminal(),
 		editor:            editor.New(),
 		list:              chat.NewList(),
 		animActivity:      newAnimationTimeline(activityAnimInterval),
 		animBorderSweep:   newAnimationTimeline(borderSweepInterval),
 		status:            statusview.New(1, 1, theme),
-		styles:            theme,
 		searchSessionID:   newSearchSessionID(),
 		entitySearchCache: newExpiringCache[string, assistant.SearchEntitiesResponse](entitySearchCacheTTL, entitySearchCacheMax),
 		preview:           entityPreview{found: newExpiringCache[cards.Ref, cards.Card](entityPreviewTTL, entityPreviewMax)},
@@ -401,7 +337,7 @@ func newShell() *Model {
 	})
 	m.editor.SetCommands(commandCompletionSpecs())
 	m.pushSkillsLibrary()
-	m.applyStyles(m.styles)
+	m.applyStyles(m.terminal.styles)
 	return m
 }
 
@@ -412,23 +348,10 @@ func (m *Model) ConversationID() string { return m.state.ConversationID }
 // LoggedOut show confirmation message after /logout is used
 func (m *Model) LoggedOut() bool { return m.loggedOut }
 
-// StartupError reports why login could not transition into chat. Cancellation
-// remains distinguishable from post-login client construction failures.
-func (m *Model) StartupError() error {
-	// The login model is kept until the handoff to chat, which a cancel prevents.
-	if m.loginModel != nil && m.loginModel.Canceled() {
-		return loginui.ErrCanceled
-	}
-	if m.startupErr != nil {
-		return m.startupErr
-	}
-	return nil
-}
-
 // applyStyles propagates one complete theme to every component that copies
 // style values. Keep this as the single fan-out point for theme changes.
 func (m *Model) applyStyles(theme styles.Theme) {
-	m.styles = theme
+	m.terminal.styles = theme
 	m.splash = splashCache{}
 	m.chatStyles = chat.StylesFor(theme)
 	m.list.SetStyles(m.chatStyles)
@@ -452,8 +375,7 @@ func (m *Model) applyStyles(theme styles.Theme) {
 }
 
 // setMode switches the top-level screen. It is the single entry point for mode
-// changes; Update relayouts after every handler, so a startup login can hand
-// control to chat without replacing or quitting the root model.
+// changes; Update relayouts after every handler.
 func (m *Model) setMode(mode Mode) {
 	if m.mode == ModeChat && mode != ModeChat {
 		m.selection.clear()
@@ -463,24 +385,22 @@ func (m *Model) setMode(mode Mode) {
 	m.mode = mode
 }
 
-// Init starts the active screen. Login owns initial color detection; a direct
-// chat startup and the later login-to-chat handoff both use initChat.
+// Init starts chat on a direct start; after login, adopt starts it instead.
+// The probe answers at once for a terminal that must not be asked, so
+// graphics.Unknown always means an answer is on its way.
 func (m *Model) Init() tea.Cmd {
-	if m.mode == ModeLogin {
-		if m.loginModel == nil {
-			m.startupErr = errors.New("startup login is unavailable")
-			return tea.Quit
-		}
-		// Probe during login so the logo is ready at the handoff to chat.
-		return tea.Batch(m.loginModel.Init(), m.queryGraphics())
-	}
-	return tea.Batch(m.initChat(), m.queryGraphics())
+	return tea.Batch(m.initChat(), m.terminal.graphics.Query())
 }
 
-// queryGraphics probes the terminal. One that must not be asked is known
-// unsupported at once, so Unknown always means an answer is on its way.
-func (m *Model) queryGraphics() tea.Cmd {
-	return m.graphics.Query()
+// adopt starts chat on the terminal that startup login probed, in the order a
+// direct start sees: Init, then the window size, which Bubble Tea sends only
+// once. Startup returns the chat from Update, so Bubble Tea never calls Init.
+func (m *Model) adopt(t terminal) tea.Cmd {
+	m.terminal = t
+	m.applyStyles(t.styles)
+	start := m.initChat()
+	_, resize := m.Update(tea.WindowSizeMsg{Width: t.width, Height: t.height})
+	return tea.Batch(start, resize)
 }
 
 // initChat focuses the editor, starts the engine event pump and, when

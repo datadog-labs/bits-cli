@@ -43,7 +43,7 @@ func openCard(m *Model) {
 
 func drawnView(t *testing.T, m *Model) *uv.ScreenBuffer {
 	t.Helper()
-	buf := uv.NewScreenBuffer(m.width, m.height)
+	buf := uv.NewScreenBuffer(m.terminal.width, m.terminal.height)
 	buf.Method = ansi.GraphemeWidth
 	uv.NewStyledString(m.View().Content).Draw(&buf, buf.Bounds())
 	return &buf
@@ -103,7 +103,7 @@ func TestExitCardHighlightFollowsSelection(t *testing.T) {
 	m.exitCard.buttons.Selected = exitKeepWorking
 	m.relayout()
 	buf := drawnView(t, m)
-	fill := hexOf(m.styles.ExitCard.Selected.GetBackground())
+	fill := hexOf(m.terminal.styles.ExitCard.Selected.GetBackground())
 	quitAt, keepAt := labelAt(t, m, "Quit"), labelAt(t, m, "Keep working")
 	quit := buf.Lines[quitAt.Y][quitAt.X]
 	keep := buf.Lines[keepAt.Y][keepAt.X]
@@ -209,7 +209,7 @@ func TestExitCardFadesBehind(t *testing.T) {
 		if now.Content != was.Content {
 			t.Fatalf("cell %v changed text from %q to %q", at, was.Content, now.Content)
 		}
-		if got, want := hexOf(now.Style.Fg), hexOf(fadeColor(was.Style.Fg, m.styles.Background)); got != want {
+		if got, want := hexOf(now.Style.Fg), hexOf(fadeColor(was.Style.Fg, m.terminal.styles.Background)); got != want {
 			t.Fatalf("cell %v fg = %s, want %s (faded from %s)", at, got, want, hexOf(was.Style.Fg))
 		}
 		if hexOf(now.Style.Fg) != hexOf(was.Style.Fg) {
@@ -223,7 +223,7 @@ func TestExitCardFadesBehind(t *testing.T) {
 
 func TestExitCardMonochromeSkipsFade(t *testing.T) {
 	m := newExitCardModel(t, 120, 40)
-	m.monochrome = true
+	m.terminal.monochrome = true
 	card := openedCardRect(t, m)
 	before := styledText(t, m, card)
 	if len(before) == 0 {
@@ -551,7 +551,7 @@ func pressEsc(m *Model) {
 func startBlockedTurn(t *testing.T) *Model {
 	t.Helper()
 	backend := newCancellableConversationBackend()
-	m := New(agent.New(backend, agent.Config{ConversationID: "old"}))
+	m := New(Config{Engine: agent.New(backend, agent.Config{ConversationID: "old"})})
 	m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
 	setConversationInput(m, "active prompt")
 	_, _ = m.submit()
@@ -579,7 +579,7 @@ func startFork(t *testing.T) *Model {
 	b := &tuiForkBackend{resumeBackend: newResumeBackend()}
 	e := agent.New(b, agent.Config{ConversationID: forkSourceID})
 	t.Cleanup(e.Close)
-	m := New(e)
+	m := New(Config{Engine: e})
 	t.Cleanup(m.Detach)
 	m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
 	if _, cmd := m.dispatchCommand("fork", ""); cmd == nil || m.op.kind != opFork {
@@ -879,7 +879,7 @@ func TestSubmitExitWordOpensCardWithoutSending(t *testing.T) {
 
 func TestSubmitExitWordWithAttachmentSends(t *testing.T) {
 	backend := newCancellableConversationBackend()
-	m := New(agent.New(backend, agent.Config{ConversationID: "old"}))
+	m := New(Config{Engine: agent.New(backend, agent.Config{ConversationID: "old"})})
 	m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
 	t.Cleanup(func() {
 		m.cancelOperation()

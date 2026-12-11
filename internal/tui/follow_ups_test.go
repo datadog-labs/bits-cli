@@ -22,7 +22,7 @@ const suggestScript = `say("Done."); tool("suggest_follow_ups", {"prompts": ["A"
 func newFollowUpsModel(t *testing.T, scripts ...string) *Model {
 	t.Helper()
 	f := &fake.Fake{ContinueDir: t.TempDir(), BundledFixtures: true}
-	m := New(agent.New(f, agent.Config{}), Config{Catalog: f})
+	m := New(Config{Engine: agent.New(f, agent.Config{}), Catalog: f})
 	m.Update(tea.WindowSizeMsg{Width: 80, Height: 30})
 	for _, script := range scripts {
 		setConversationInput(m, script)
@@ -193,7 +193,7 @@ func TestFollowUpsWaitForApprovals(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	m := New(agent.New(&fake.Fake{ContinueDir: t.TempDir()}, agent.Config{}), Config{Tools: set})
+	m := New(Config{Engine: agent.New(&fake.Fake{ContinueDir: t.TempDir()}, agent.Config{}), Tools: set})
 	m.Update(tea.WindowSizeMsg{Width: 80, Height: 30})
 	setConversationInput(m, `tool("suggest_follow_ups", {"prompts": ["A"]}, out="{}"); call("approval_request", {"tool_name": "mute_monitor", "tool_args": {}}); say("Muted.")`)
 	_, _ = m.submit()
@@ -220,7 +220,7 @@ func TestFollowUpsHideInASharedConversation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	m := New(agent.New(f, agent.Config{ConversationID: id}), Config{})
+	m := New(Config{Engine: agent.New(f, agent.Config{ConversationID: id})})
 	m.Update(tea.WindowSizeMsg{Width: 80, Height: 30})
 	_ = m.initChat()
 	drainConversationRemote(t, m)

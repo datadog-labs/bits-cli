@@ -49,7 +49,7 @@ func newPermissionsModel(t *testing.T, mode agent.PermissionsMode) (*Model, *tur
 		t.Fatal(err)
 	}
 	backend := &turnBackend{t: t}
-	model := New(agent.New(backend, agent.Config{PermissionsMode: mode}), Config{Tools: tools})
+	model := New(Config{Engine: agent.New(backend, agent.Config{PermissionsMode: mode}), Tools: tools})
 	model.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
 	return model, backend
 }

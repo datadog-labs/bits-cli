@@ -33,7 +33,7 @@ func writePNG(t *testing.T, name string) string {
 // file for a retry, and a sent prompt is recalled with the image as sent.
 func TestADroppedImageIsRetriedFromItsFileAndRecalledAsSent(t *testing.T) {
 	backend := &acceptingBackend{requests: make(chan assistant.SendOptions, 2)}
-	m := New(agent.New(backend, agent.Config{}))
+	m := New(Config{Engine: agent.New(backend, agent.Config{})})
 	m.editor.Focus()
 	submit := func() {
 		_, _ = m.handleEditorKey(tea.KeyPressMsg{Code: tea.KeyEnter})
@@ -78,7 +78,7 @@ func TestADroppedImageIsRetriedFromItsFileAndRecalledAsSent(t *testing.T) {
 }
 
 func TestADropOverTheImageLimitAttachesNothing(t *testing.T) {
-	m := New(agent.New(&acceptingBackend{}, agent.Config{}))
+	m := New(Config{Engine: agent.New(&acceptingBackend{}, agent.Config{})})
 	m.editor.Focus()
 	var paths []string
 	for range imageinput.MaxImages + 1 {
@@ -93,7 +93,7 @@ func TestADropOverTheImageLimitAttachesNothing(t *testing.T) {
 }
 
 func TestTextMentioningAnImagePathIsPastedAsText(t *testing.T) {
-	m := New(agent.New(&acceptingBackend{}, agent.Config{}))
+	m := New(Config{Engine: agent.New(&acceptingBackend{}, agent.Config{})})
 	m.editor.Focus()
 	text := "look at " + writePNG(t, "shot.png")
 

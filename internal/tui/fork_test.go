@@ -84,7 +84,7 @@ func TestForkPicksPrompt(t *testing.T) {
 			b.histories <- resumeHistoryReply{response: history(answer("copy", false))}
 			e := agent.New(b, agent.Config{ConversationID: forkSourceID})
 			defer e.Close()
-			m := New(e)
+			m := New(Config{Engine: e})
 			m.setMode(ModeChat)
 			defer m.Detach()
 			_, cmd := m.dispatchCommand("fork", "")
@@ -134,9 +134,9 @@ func TestForkPromptKeepsSelectionVisible(t *testing.T) {
 	p := newForkPrompt(choices)
 	e := agent.New(newResumeBackend(), agent.Config{})
 	defer e.Close()
-	m := New(e)
+	m := New(Config{Engine: e})
 	defer m.Detach()
-	p.SetStyles(m.styles)
+	p.SetStyles(m.terminal.styles)
 	p.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeyUp})) // wraps to the oldest
 	view, answerable := p.Layout(components.Slot{Width: 60, Height: 5})
 	if !answerable || !strings.Contains(view, "oldest prompt") || strings.Contains(view, "latest") {
@@ -154,7 +154,7 @@ func TestForkSwitchesInPlace(t *testing.T) {
 	b.histories <- resumeHistoryReply{response: response}
 	e := agent.New(b, agent.Config{ConversationID: forkSourceID})
 	defer e.Close()
-	m := New(e)
+	m := New(Config{Engine: e})
 	m.setMode(ModeChat)
 	defer m.Detach()
 	commands := &fakeCommands{running: 1}
@@ -189,7 +189,7 @@ func TestForkLoadFailureKeepsSourceAndCreatedID(t *testing.T) {
 	b.histories <- resumeHistoryReply{err: errors.New("offline")}
 	e := agent.New(b, agent.Config{ConversationID: forkSourceID})
 	defer e.Close()
-	m := New(e)
+	m := New(Config{Engine: e})
 	m.setMode(ModeChat)
 	defer m.Detach()
 	commands := &fakeCommands{running: 1}
@@ -210,7 +210,7 @@ func TestForkGuards(t *testing.T) {
 			b := &tuiForkBackend{resumeBackend: newResumeBackend()}
 			e := agent.New(b, agent.Config{ConversationID: forkSourceID})
 			defer e.Close()
-			m := New(e)
+			m := New(Config{Engine: e})
 			defer m.Detach()
 			argument := ""
 			switch kind {
@@ -239,7 +239,7 @@ func TestForkCancellationAndFollowUps(t *testing.T) {
 			b.histories <- resumeHistoryReply{response: history(assistant.AssistantMessage("copy", assistant.TextContent("Copied answer")))}
 			e := agent.New(b, agent.Config{ConversationID: forkSourceID})
 			defer e.Close()
-			m := New(e)
+			m := New(Config{Engine: e})
 			defer m.Detach()
 			_, cmd := m.dispatchCommand("fork", "")
 			msg := forkResult(t, m, cmd)
@@ -305,7 +305,7 @@ func TestForkDoesNotResumeCopiedTools(t *testing.T) {
 	}
 	e := agent.New(b, agent.Config{ConversationID: forkSourceID})
 	defer e.Close()
-	m := New(e, Config{Tools: toolSet})
+	m := New(Config{Engine: e, Tools: toolSet})
 	defer m.Detach()
 	_, cmd := m.dispatchCommand("fork", "")
 	follow := m.applyForkResult(forkResult(t, m, cmd))
@@ -343,7 +343,7 @@ func TestForkCancelStopsHistoryRead(t *testing.T) {
 			b := &blockedForkHistory{tuiForkBackend: &tuiForkBackend{resumeBackend: newResumeBackend()}, blocked: blocked, started: make(chan struct{})}
 			e := agent.New(b, agent.Config{ConversationID: forkSourceID})
 			defer e.Close()
-			m := New(e)
+			m := New(Config{Engine: e})
 			defer m.Detach()
 			_, cmd := m.dispatchCommand("fork", "")
 			if blocked == resumeConversationID {
@@ -398,7 +398,7 @@ func TestForkMarkerReconstructedFromHistory(t *testing.T) {
 	if err = e.InstallConversation(context.Background(), conversation); err != nil {
 		t.Fatal(err)
 	}
-	m := New(e)
+	m := New(Config{Engine: e})
 	defer m.Detach()
 	m.list.SetWidth(100)
 	m.list.SetHeight(20)
@@ -420,7 +420,7 @@ func TestForkTimeoutDoesNotAdviseRetry(t *testing.T) {
 	b := &tuiForkBackend{resumeBackend: newResumeBackend(), err: &assistant.APIError{StatusCode: 504}}
 	e := agent.New(b, agent.Config{ConversationID: forkSourceID})
 	defer e.Close()
-	m := New(e)
+	m := New(Config{Engine: e})
 	defer m.Detach()
 	_, cmd := m.dispatchCommand("fork", "")
 	m.applyForkResult(forkResult(t, m, cmd))

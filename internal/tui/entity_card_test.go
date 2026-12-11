@@ -239,8 +239,8 @@ func TestEntityCardAlertingMonitors(t *testing.T) {
 func TestEntityCardActions(t *testing.T) {
 	opened := make(chan string, 1)
 	f := &fake.Fake{ContinueDir: t.TempDir(), BundledFixtures: true}
-	m := New(agent.New(f, agent.Config{}), Config{
-		Catalog: f,
+	m := New(Config{
+		Engine: agent.New(f, agent.Config{}), Catalog: f,
 		OpenURL: func(_ context.Context, url string) error { opened <- url; return nil },
 	})
 	m.Update(tea.WindowSizeMsg{Width: 80, Height: 60})
@@ -303,8 +303,8 @@ func TestEntityCardFromLinks(t *testing.T) {
 		"[another site's monitor](https://app.datadoghq.com/monitors/12345), and more.\")"
 	opened := make(chan string, 1)
 	backend := originFake{Fake: &fake.Fake{ContinueDir: t.TempDir(), BundledFixtures: true}, origin: origin}
-	m := New(agent.New(backend, agent.Config{}), Config{
-		Catalog: backend,
+	m := New(Config{
+		Engine: agent.New(backend, agent.Config{}), Catalog: backend,
 		OpenURL: func(_ context.Context, url string) error { opened <- url; return nil },
 	})
 	m.Update(tea.WindowSizeMsg{Width: 100, Height: 60})
@@ -426,7 +426,7 @@ func TestEntityCardAndApprovals(t *testing.T) {
 	}
 	newModel := func() *Model {
 		f := &fake.Fake{ContinueDir: t.TempDir(), BundledFixtures: true}
-		m := New(agent.New(f, agent.Config{}), Config{Tools: set, Catalog: f})
+		m := New(Config{Engine: agent.New(f, agent.Config{}), Catalog: f, Tools: set})
 		m.Update(tea.WindowSizeMsg{Width: 80, Height: 30})
 		return m
 	}

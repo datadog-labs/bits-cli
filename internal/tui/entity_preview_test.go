@@ -21,7 +21,7 @@ import (
 func searchMenu(t *testing.T, width, down int) *Model {
 	t.Helper()
 	f := &fake.Fake{ContinueDir: t.TempDir(), BundledFixtures: true}
-	m := New(agent.New(f, agent.Config{}), Config{Catalog: f})
+	m := New(Config{Engine: agent.New(f, agent.Config{}), Catalog: f})
 	m.Update(tea.WindowSizeMsg{Width: width, Height: 30})
 	results, err := f.SearchEntities(t.Context(), assistant.SearchEntitiesInput{RawQuery: "c"})
 	if err != nil {

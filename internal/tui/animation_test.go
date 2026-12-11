@@ -171,7 +171,7 @@ func TestTerminalEventDisarmsDespiteStaleRunningBlock(t *testing.T) {
 }
 
 func TestPendingNewClearsStaleRunningBlockAndDisarms(t *testing.T) {
-	m := New(agent.New(&immediateConversationBackend{}, agent.Config{ConversationID: "old"}))
+	m := New(Config{Engine: agent.New(&immediateConversationBackend{}, agent.Config{ConversationID: "old"})})
 	m.mode = ModeChat
 	m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
 	m.state.Blocks = []agent.Block{animToolBlock(agent.ToolRunning)}
@@ -191,7 +191,7 @@ func TestPendingNewClearsStaleRunningBlockAndDisarms(t *testing.T) {
 }
 
 func TestIdleNewAfterClosedStaleTurnRemainsDisarmed(t *testing.T) {
-	m := New(agent.New(&immediateConversationBackend{}, agent.Config{ConversationID: "old"}))
+	m := New(Config{Engine: agent.New(&immediateConversationBackend{}, agent.Config{ConversationID: "old"})})
 	m.mode = ModeChat
 	m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
 	m.state.Blocks = []agent.Block{animToolBlock(agent.ToolRunning)}
@@ -212,7 +212,7 @@ func TestIdleNewAfterClosedStaleTurnRemainsDisarmed(t *testing.T) {
 
 func TestConversationSwitchSettlesPersistedRunningBlockAndStaysDisarmed(t *testing.T) {
 	backend := newResumeBackend()
-	m := New(agent.New(backend, agent.Config{ConversationID: "old"}))
+	m := New(Config{Engine: agent.New(backend, agent.Config{ConversationID: "old"})})
 	m.mode = ModeChat
 	m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
 	m.state.Blocks = []agent.Block{animToolBlock(agent.ToolRunning)}
@@ -317,7 +317,7 @@ func TestAnimationFrameReachesTheList(t *testing.T) {
 }
 
 func TestPickerLoadingUsesSharedClockAndStopsOnClose(t *testing.T) {
-	m := New(agent.New(newResumeBackend(), agent.Config{}))
+	m := New(Config{Engine: agent.New(newResumeBackend(), agent.Config{})})
 	m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
 	settleResume(m)
 	m.openConversationPicker()
@@ -331,7 +331,7 @@ func TestPickerLoadingUsesSharedClockAndStopsOnClose(t *testing.T) {
 	if m.animClock.armed || m.advanceAnimations(animationTickMsg{generation: generation, at: time.Now()}) != nil {
 		t.Fatal("closed picker kept its clock alive")
 	}
-	m.applyStyles(m.styles.WithoutMotion())
+	m.applyStyles(m.terminal.styles.WithoutMotion())
 	m.openConversationPicker()
 	t.Cleanup(func() { m.closeConversationPicker() })
 	if cmd := m.syncAnimations(); cmd != nil || m.animClock.armed {
@@ -352,7 +352,7 @@ func TestQueuePulseSharesActivityClockWithoutTools(t *testing.T) {
 		t.Fatal("queue started a second repaint chain")
 	}
 	m.advanceAnimations(animationTickMsg{generation: m.animClock.generation, at: start.Add(100 * time.Millisecond)})
-	if !m.animActivity.active || !strings.Contains(m.editor.QueueView(11), m.styles.Input.Pending.Frame(2)) {
+	if !m.animActivity.active || !strings.Contains(m.editor.QueueView(11), m.terminal.styles.Input.Pending.Frame(2)) {
 		t.Fatal("queue did not pulse on the tool activity's frame and cadence")
 	}
 	// Waiting on an approval stills the sweep, not the pending prompt.

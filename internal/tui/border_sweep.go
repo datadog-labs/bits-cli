@@ -22,14 +22,14 @@ func (m *Model) transcriptAnimationWanted() bool {
 
 // resumeAnimationWanted spins the offer's loading row, like the picker's.
 func (m *Model) resumeAnimationWanted() bool {
-	return m.animationsVisible() && m.styles.Chat.Motion && m.resume.loading() && m.showResume()
+	return m.animationsVisible() && m.terminal.styles.Chat.Motion && m.resume.loading() && m.showResume()
 }
 
 // borderSweepWanted distinguishes active work from a wait on the user. If a
 // shown prompt coexists with a running tool, work is still progressing and
 // the sweep remains active.
 func (m *Model) borderSweepWanted() bool {
-	if !m.animationsVisible() || !m.styles.Input.SweepMotion || m.op.run == 0 {
+	if !m.animationsVisible() || !m.terminal.styles.Input.SweepMotion || m.op.run == 0 {
 		return false
 	}
 	if m.chatPhase != chat.PhaseWaiting && m.chatPhase != chat.PhaseStreaming {

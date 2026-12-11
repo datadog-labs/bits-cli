@@ -13,7 +13,7 @@ import (
 
 func newTurboModel(t *testing.T, mode string) *Model {
 	t.Helper()
-	m := New(agent.New(&turnBackend{t: t}, agent.Config{InferenceMode: mode}))
+	m := New(Config{Engine: agent.New(&turnBackend{t: t}, agent.Config{InferenceMode: mode})})
 	m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
 	return m
 }

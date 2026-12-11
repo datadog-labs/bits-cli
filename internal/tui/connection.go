@@ -36,7 +36,7 @@ func (m *Model) connectionStatus(now time.Time) chat.Notice {
 	if !m.reconnectingShown(now) {
 		return chat.Notice{}
 	}
-	if !m.styles.Chat.Motion {
+	if !m.terminal.styles.Chat.Motion {
 		return notice(chat.NoticeWarn, nil, "Reconnecting…")
 	}
 	// One, two, three dots, then one again as the activity frame advances.
@@ -53,7 +53,7 @@ func (m *Model) reconnectingShown(now time.Time) bool {
 // reconnectingAnimationWanted moves the reconnecting row's dots while it
 // shows, unless motion is off.
 func (m *Model) reconnectingAnimationWanted(now time.Time) bool {
-	return m.animationsVisible() && m.styles.Chat.Motion && m.reconnectingShown(now)
+	return m.animationsVisible() && m.terminal.styles.Chat.Motion && m.reconnectingShown(now)
 }
 
 // observeConnection follows the state's outages at now: it wakes up when

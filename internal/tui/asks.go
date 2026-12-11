@@ -93,7 +93,7 @@ func (m *Model) openToolUI(ui *tools.Request) {
 		ui.Respond(nil, fmt.Errorf("no interactive UI for tool %q", ui.Call.Name))
 		return
 	}
-	form.SetStyles(m.styles)
+	form.SetStyles(m.terminal.styles)
 	m.toolUIs = append(m.toolUIs, &toolAsk{ui: ui, form: form})
 	m.reshow()
 }
@@ -108,7 +108,7 @@ func (m *Model) syncApprovals(pending []agent.Block) {
 			continue
 		}
 		panel := newApprovalPrompt(block)
-		panel.SetStyles(m.styles)
+		panel.SetStyles(m.terminal.styles)
 		m.approvals[id] = &approvalAsk{
 			block: block,
 			panel: panel,
