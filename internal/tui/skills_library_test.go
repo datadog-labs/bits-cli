@@ -55,7 +55,7 @@ func newLibraryModel(t *testing.T, backend *libraryBackend) *Model {
 	if backend.skills == nil && backend.err == nil {
 		backend.skills = testLibrarySkills
 	}
-	m := New(agent.New(backend, agent.Config{}))
+	m := New(agent.New(backend, agent.Config{}), Config{Skills: backend})
 	m.editor.Focus()
 	return m
 }
@@ -264,7 +264,7 @@ func TestLocalSkillsWorkWhenLibraryFails(t *testing.T) {
 	root := t.TempDir()
 	installTestSkill(t, root, "review", false)
 	backend := &libraryBackend{err: errors.New("unavailable")}
-	m := New(agent.New(backend, agent.Config{ClientSkills: env.NewSkills(root, nil)}))
+	m := New(agent.New(backend, agent.Config{ClientSkills: env.NewSkills(root, nil)}), Config{Skills: backend})
 	m.editor.Focus()
 	runLibraryLoad(t, m, m.openSkillsLibrary())
 	m.editor.Reset()

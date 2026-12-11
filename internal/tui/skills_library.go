@@ -72,6 +72,8 @@ func (m *Model) syncSkillsLibrary() tea.Cmd {
 	return m.loadSkillsLibrary()
 }
 
+var errSkillsUnavailable = errors.New("backend does not support listing skills")
+
 func (m *Model) loadSkillsLibrary() tea.Cmd {
 	if m.engine == nil || m.searchesBlocked() {
 		return nil
@@ -79,13 +81,18 @@ func (m *Model) loadSkillsLibrary() tea.Cmd {
 	if m.skillsLibrary.engine != m.engine {
 		m.resetSkillsLibrary()
 	}
+	if m.skills == nil {
+		m.skillsLibrary.err = errSkillsUnavailable
+		m.pushSkillsLibrary()
+		return nil
+	}
 	ctx, generation := m.skillsLibrary.task.start(context.Background(), 0)
 	m.skillsLibrary.loading = true
 	m.pushSkillsLibrary()
-	engine := m.engine
+	skills := m.skills
 	return func() tea.Msg {
-		skills, err := engine.ServerSkills(ctx)
-		return skillsLibraryResultMsg{generation: generation, skills: skills, err: err}
+		list, err := skills.ListSkills(ctx)
+		return skillsLibraryResultMsg{generation: generation, skills: list, err: err}
 	}
 }
 
@@ -197,10 +204,10 @@ func (l *skillsLibrary) sentInvocation(raw string) (short, arguments string, ok 
 // form before any load. The user sends it again once the catalog is in.
 func (m *Model) awaitSkillsLibrary() (tea.Cmd, bool) {
 	lib := &m.skillsLibrary
-	if m.engine == nil || m.searchesBlocked() {
+	if m.skills == nil || m.searchesBlocked() {
 		return nil, false
 	}
-	if lib.engine == m.engine && (lib.entries != nil || errors.Is(lib.err, agent.ErrSkillsUnsupported)) {
+	if lib.engine == m.engine && lib.entries != nil {
 		return nil, false
 	}
 	if lib.engine != m.engine {
@@ -218,7 +225,7 @@ func (m *Model) catalogMissing() tea.Cmd {
 	}
 	err := lib.err
 	load := m.loadSkillsLibrary()
-	if err != nil {
+	if err != nil || m.skills == nil {
 		return tea.Batch(load, m.postNotice(notice(chat.NoticeWarn, err, "Could not load the Skills Library. Local skills still work with /skill:<name>.")))
 	}
 	return tea.Batch(load, m.postNotice(notice(chat.NoticeInfo, nil, "Skills Library is still loading. Try again in a moment.")))

@@ -27,8 +27,8 @@ func TestViewsPaintTheThemeBackground(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			root := NewWithLogin(context.Background(), loginui.New(context.Background(), nil),
-				func(context.Context) (*agent.Engine, error) {
-					return agent.New(fake.New(), agent.Config{}), nil
+				func(context.Context) (Session, error) {
+					return Session{Engine: agent.New(fake.New(), agent.Config{})}, nil
 				})
 
 			_, _ = root.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
@@ -61,8 +61,8 @@ func TestViewsPaintTheThemeBackground(t *testing.T) {
 // the dark default.
 func TestBackgroundFollowsTerminalModeChange(t *testing.T) {
 	root := NewWithLogin(context.Background(), loginui.New(context.Background(), nil),
-		func(context.Context) (*agent.Engine, error) {
-			return agent.New(fake.New(), agent.Config{}), nil
+		func(context.Context) (Session, error) {
+			return Session{Engine: agent.New(fake.New(), agent.Config{})}, nil
 		})
 	_, _ = root.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
 

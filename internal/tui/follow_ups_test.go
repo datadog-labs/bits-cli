@@ -21,7 +21,8 @@ const suggestScript = `say("Done."); tool("suggest_follow_ups", {"prompts": ["A"
 // lays the chat out as the program does after them.
 func newFollowUpsModel(t *testing.T, scripts ...string) *Model {
 	t.Helper()
-	m := New(agent.New(&fake.Fake{ContinueDir: t.TempDir(), BundledFixtures: true}, agent.Config{}), Config{})
+	f := &fake.Fake{ContinueDir: t.TempDir(), BundledFixtures: true}
+	m := New(agent.New(f, agent.Config{}), Config{Catalog: f})
 	m.Update(tea.WindowSizeMsg{Width: 80, Height: 30})
 	for _, script := range scripts {
 		setConversationInput(m, script)

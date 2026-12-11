@@ -10,13 +10,30 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/datadog-labs/bits-cli/internal/agent"
+	"github.com/datadog-labs/bits-cli/internal/agent/fake"
+	"github.com/datadog-labs/bits-cli/internal/assistant"
 	"github.com/datadog-labs/bits-cli/internal/auth"
 	"github.com/datadog-labs/bits-cli/internal/deeplink"
 	"github.com/datadog-labs/bits-cli/internal/tools"
 	"github.com/datadog-labs/bits-cli/internal/tui"
+	"github.com/datadog-labs/bits-cli/internal/tui/cards"
 	loginui "github.com/datadog-labs/bits-cli/internal/tui/login"
 	"github.com/datadog-labs/bits-cli/internal/update"
 	"github.com/datadog-labs/bits-cli/internal/version"
+	"github.com/datadog-labs/bits-cli/internal/workspace"
+)
+
+// The chat finds each Datadog read by asserting the backend's type, which
+// fails silently; these keep every backend offering all of them.
+var (
+	_ tui.EntitySearcher  = (*assistant.Client)(nil)
+	_ cards.Catalog       = (*assistant.Client)(nil)
+	_ tui.AttentionSource = (*assistant.Client)(nil)
+	_ tui.SkillsLister    = (*assistant.Client)(nil)
+	_ tui.EntitySearcher  = (*fake.Fake)(nil)
+	_ cards.Catalog       = (*fake.Fake)(nil)
+	_ tui.AttentionSource = (*fake.Fake)(nil)
+	_ tui.SkillsLister    = (*fake.Fake)(nil)
 )
 
 func printLoggedOut(w io.Writer) error {
@@ -171,6 +188,19 @@ func startupModel(ctx context.Context, opts ChatOptions, local localResources, u
 	return startupModelWithStore(ctx, opts, auth.DefaultStore(), local, upgrade, links)
 }
 
+func newChatSession(ctx context.Context, opts ChatOptions, ws *workspace.Workspace, store auth.CredentialStore) (tui.Session, error) {
+	engine, b, err := newEngineWithBackend(ctx, opts, ws, store)
+	if err != nil {
+		return tui.Session{}, err
+	}
+	s := tui.Session{Engine: engine}
+	s.Entities, _ = b.(tui.EntitySearcher)
+	s.Catalog, _ = b.(cards.Catalog)
+	s.Attention, _ = b.(tui.AttentionSource)
+	s.Skills, _ = b.(tui.SkillsLister)
+	return s, nil
+}
+
 // startupModelWithStore watches every engine it builds with links, unless
 // links is nil.
 func startupModelWithStore(ctx context.Context, opts ChatOptions, store auth.CredentialStore, local localResources, upgrade *update.Offer, links *deepLinks) (*tui.Model, error) {
@@ -199,20 +229,24 @@ func startupModelWithStore(ctx context.Context, opts ChatOptions, store auth.Cre
 	}
 	// An engine lives as long as the chat: runChat cancels ctx on every exit
 	// path, including logout and errors, which closes it.
-	bound := func(engine *agent.Engine, err error) (*agent.Engine, error) {
+	bound := func(s tui.Session, err error) (tui.Session, error) {
 		if err != nil {
-			return engine, err
+			return s, err
 		}
-		context.AfterFunc(ctx, engine.Close)
+		context.AfterFunc(ctx, s.Engine.Close)
 		if links != nil {
-			links.watch(engine)
+			links.watch(s.Engine)
 		}
-		return engine, nil
+		return s, nil
 	}
 	opts.reconnect = true
-	engine, err := bound(newEngine(ctx, opts, local.workspace, store))
+	session, err := bound(newChatSession(ctx, opts, local.workspace, store))
 	if err == nil {
-		return tui.New(engine, config), nil
+		config.EntitySearcher = session.Entities
+		config.Catalog = session.Catalog
+		config.Attention = session.Attention
+		config.Skills = session.Skills
+		return tui.New(session.Engine, config), nil
 	}
 	if !errors.Is(err, ErrLoginRequired) {
 		return nil, err
@@ -234,7 +268,7 @@ func startupModelWithStore(ctx context.Context, opts ChatOptions, store auth.Cre
 		})
 		return loginErr
 	})
-	return tui.NewWithLogin(ctx, loginModel, func(factoryCtx context.Context) (*agent.Engine, error) {
-		return bound(newEngine(factoryCtx, opts, local.workspace, store))
+	return tui.NewWithLogin(ctx, loginModel, func(factoryCtx context.Context) (tui.Session, error) {
+		return bound(newChatSession(factoryCtx, opts, local.workspace, store))
 	}, config), nil
 }

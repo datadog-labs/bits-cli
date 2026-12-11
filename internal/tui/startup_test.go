@@ -36,9 +36,9 @@ func startupEngineResult(t *testing.T, cmd tea.Cmd) engineReadyMsg {
 func TestStartupLoginTransitionsToChatInSameRootModel(t *testing.T) {
 	loginModel := loginui.New(context.Background(), nil)
 	factoryCalls := 0
-	root := NewWithLogin(context.Background(), loginModel, func(context.Context) (*agent.Engine, error) {
+	root := NewWithLogin(context.Background(), loginModel, func(context.Context) (Session, error) {
 		factoryCalls++
-		return agent.New(fake.New(), agent.Config{}), nil
+		return Session{Engine: agent.New(fake.New(), agent.Config{})}, nil
 	})
 
 	_, _ = root.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
@@ -100,8 +100,8 @@ func TestStartupHandoffKeepsOneAltScreenSession(t *testing.T) {
 	loginModel := loginui.New(context.Background(), func(context.Context, string, <-chan string, func(loginui.BrowserStatus)) error {
 		return nil
 	})
-	root := NewWithLogin(context.Background(), loginModel, func(context.Context) (*agent.Engine, error) {
-		return agent.New(fake.New(), agent.Config{}), nil
+	root := NewWithLogin(context.Background(), loginModel, func(context.Context) (Session, error) {
+		return Session{Engine: agent.New(fake.New(), agent.Config{})}, nil
 	})
 	program := tea.NewProgram(root,
 		tea.WithInput(bytes.NewReader(nil)),
@@ -187,8 +187,8 @@ func waitForOutput(t *testing.T, output *synchronizedBuffer, text string) {
 func TestStartupHandoffTinyTerminalShowsBoundedResizePrompt(t *testing.T) {
 	for _, size := range []struct{ width, height int }{{10, 2}, {24, 4}} {
 		t.Run(fmt.Sprintf("%dx%d", size.width, size.height), func(t *testing.T) {
-			root := NewWithLogin(context.Background(), loginui.New(context.Background(), nil), func(context.Context) (*agent.Engine, error) {
-				return agent.New(fake.New(), agent.Config{}), nil
+			root := NewWithLogin(context.Background(), loginui.New(context.Background(), nil), func(context.Context) (Session, error) {
+				return Session{Engine: agent.New(fake.New(), agent.Config{})}, nil
 			})
 			_, _ = root.Update(tea.WindowSizeMsg{Width: size.width, Height: size.height})
 			_, factory := root.Update(loginui.CompletedMsg{})
@@ -212,9 +212,9 @@ func TestStartupHandoffTinyTerminalShowsBoundedResizePrompt(t *testing.T) {
 
 func TestStartupLoginCompletionIsSingleFlight(t *testing.T) {
 	factoryCalls := 0
-	root := NewWithLogin(context.Background(), loginui.New(context.Background(), nil), func(context.Context) (*agent.Engine, error) {
+	root := NewWithLogin(context.Background(), loginui.New(context.Background(), nil), func(context.Context) (Session, error) {
 		factoryCalls++
-		return agent.New(fake.New(), agent.Config{}), nil
+		return Session{Engine: agent.New(fake.New(), agent.Config{})}, nil
 	})
 	_, first := root.Update(loginui.CompletedMsg{})
 	_, duplicate := root.Update(loginui.CompletedMsg{})
@@ -229,8 +229,8 @@ func TestStartupLoginCompletionIsSingleFlight(t *testing.T) {
 
 func TestStartupLoginFactoryErrorQuitsWithStoredError(t *testing.T) {
 	want := errors.New("load persisted login")
-	root := NewWithLogin(context.Background(), loginui.New(context.Background(), nil), func(context.Context) (*agent.Engine, error) {
-		return nil, want
+	root := NewWithLogin(context.Background(), loginui.New(context.Background(), nil), func(context.Context) (Session, error) {
+		return Session{}, want
 	})
 	_, cmd := root.Update(loginui.CompletedMsg{})
 	_, quit := root.Update(startupEngineResult(t, cmd))
@@ -248,11 +248,11 @@ func TestControlCAfterCompletedLoginInvalidatesPendingFactory(t *testing.T) {
 	loginModel := loginui.New(context.Background(), func(context.Context, string, <-chan string, func(loginui.BrowserStatus)) error {
 		return nil
 	})
-	root := NewWithLogin(context.Background(), loginModel, func(ctx context.Context) (*agent.Engine, error) {
+	root := NewWithLogin(context.Background(), loginModel, func(ctx context.Context) (Session, error) {
 		close(factoryStarted)
 		<-ctx.Done()
 		close(factoryCanceled)
-		return nil, ctx.Err()
+		return Session{}, ctx.Err()
 	})
 	_, loginCmd := root.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	for _, msg := range flattenMsgs(t, loginCmd) {
@@ -284,9 +284,9 @@ func TestControlCAfterCompletedLoginInvalidatesPendingFactory(t *testing.T) {
 
 func TestStartupLoginCancellationRemainsProgramExit(t *testing.T) {
 	factoryCalls := 0
-	root := NewWithLogin(context.Background(), loginui.New(context.Background(), nil), func(context.Context) (*agent.Engine, error) {
+	root := NewWithLogin(context.Background(), loginui.New(context.Background(), nil), func(context.Context) (Session, error) {
 		factoryCalls++
-		return nil, nil
+		return Session{}, nil
 	})
 	_, quit := root.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
 	if !errors.Is(root.StartupError(), loginui.ErrCanceled) || factoryCalls != 0 {
@@ -298,8 +298,8 @@ func TestStartupLoginCancellationRemainsProgramExit(t *testing.T) {
 }
 
 func TestStartupLoginInitializesConversationRestore(t *testing.T) {
-	root := NewWithLogin(context.Background(), loginui.New(context.Background(), nil), func(context.Context) (*agent.Engine, error) {
-		return agent.New(fake.New(), agent.Config{ConversationID: "conversation-1"}), nil
+	root := NewWithLogin(context.Background(), loginui.New(context.Background(), nil), func(context.Context) (Session, error) {
+		return Session{Engine: agent.New(fake.New(), agent.Config{ConversationID: "conversation-1"})}, nil
 	})
 	_, cmd := root.Update(loginui.CompletedMsg{})
 	_, initCmd := root.Update(startupEngineResult(t, cmd))
@@ -330,8 +330,8 @@ func TestStartupPastedCallbackContinuesIntoChat(t *testing.T) {
 			return ctx.Err()
 		}
 	})
-	root := NewWithLogin(context.Background(), loginModel, func(context.Context) (*agent.Engine, error) {
-		return agent.New(fake.New(), agent.Config{}), nil
+	root := NewWithLogin(context.Background(), loginModel, func(context.Context) (Session, error) {
+		return Session{Engine: agent.New(fake.New(), agent.Config{})}, nil
 	})
 	program := tea.NewProgram(root,
 		tea.WithInput(bytes.NewReader(nil)),

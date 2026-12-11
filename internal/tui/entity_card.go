@@ -24,6 +24,8 @@ import (
 
 const entityLookupTimeout = 15 * time.Second
 
+var errEntityLookupUnavailable = errors.New("entity details are unavailable")
+
 // entityCard shows what Datadog knows about the entity tag the user clicked.
 // It docks above the composer like follow-up suggestions, and over a waiting
 // ask, which it neither answers nor dismisses: the ask shows again once the
@@ -175,14 +177,14 @@ func (m *Model) showEntity(ref cards.Ref) tea.Cmd {
 	c.close()
 	c.page = &entityPage{ref: ref}
 	c.controls.Selected = cards.Control{Role: cards.Buttons}
-	if ref == (cards.Ref{}) || m.engine == nil || m.searchesBlocked() {
-		c.page.err = errors.New("entity details are unavailable")
+	if ref == (cards.Ref{}) || m.catalog == nil || m.searchesBlocked() {
+		c.page.err = errEntityLookupUnavailable
 		return nil
 	}
 	ctx, gen := c.task.start(context.Background(), entityLookupTimeout)
-	engine := m.engine
+	catalog := m.catalog
 	return func() tea.Msg {
-		card, err := cards.Lookup(ctx, engine, ref)
+		card, err := cards.Lookup(ctx, catalog, ref)
 		return entityCardMsg{gen: gen, card: card, err: err}
 	}
 }
@@ -270,9 +272,12 @@ func (m *Model) toggleAlertingMonitors() tea.Cmd {
 	}
 	c.page.monitors = &cards.MonitorList{Notice: "Loading alerting monitors…"}
 	ctx, gen := c.detailsTask.start(context.Background(), entityLookupTimeout)
-	engine, tag := m.engine, c.page.card.Ref.Tag()
+	catalog, tag := m.catalog, c.page.card.Ref.Tag()
 	return func() tea.Msg {
-		matches, err := engine.AlertingMonitors(ctx, tag)
+		if catalog == nil {
+			return alertingMonitorsMsg{gen: gen, err: errEntityLookupUnavailable}
+		}
+		matches, err := catalog.AlertingMonitors(ctx, tag)
 		return alertingMonitorsMsg{gen: gen, matches: matches, err: err}
 	}
 }

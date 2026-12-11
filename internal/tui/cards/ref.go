@@ -9,8 +9,22 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/datadog-labs/bits-cli/internal/agent"
+	"github.com/datadog-labs/bits-cli/internal/assistant"
 )
+
+// Catalog reads Datadog entity details for entity cards and their expanded views.
+type Catalog interface {
+	LookupService(ctx context.Context, name string) (assistant.Service, error)
+	LookupServiceHealth(ctx context.Context, name string) (assistant.ServiceHealth, error)
+	CountMonitors(ctx context.Context, tag string) ([]assistant.MonitorCount, error)
+	AlertingMonitors(ctx context.Context, tag string) (assistant.MonitorMatches, error)
+	LookupTeam(ctx context.Context, handle string) (assistant.Team, error)
+	LookupTeamByID(ctx context.Context, id string) (assistant.Team, error)
+	LookupHost(ctx context.Context, name string) (assistant.Host, error)
+	LookupMonitor(ctx context.Context, id string) (assistant.Monitor, error)
+	LookupIncident(ctx context.Context, id string) (assistant.Incident, error)
+	IncidentMessages(ctx context.Context, id string) ([]assistant.IncidentMessage, error)
+}
 
 // Kind is a kind of Datadog entity the assistant tags in its answers.
 type Kind uint8
@@ -174,18 +188,18 @@ func SearchRef(entityType, id string) (Ref, bool) {
 func (r Ref) Tag() string { return r.Kind.Key() + ":" + r.Key }
 
 // Lookup looks up the entity named by r and builds its card.
-func Lookup(ctx context.Context, engine *agent.Engine, r Ref) (Card, error) {
+func Lookup(ctx context.Context, catalog Catalog, r Ref) (Card, error) {
 	switch r.Kind {
 	case Service:
-		return lookupService(ctx, engine, r)
+		return lookupService(ctx, catalog, r)
 	case Team:
-		return lookupTeam(ctx, engine, r)
+		return lookupTeam(ctx, catalog, r)
 	case Monitor:
-		return lookupMonitor(ctx, engine, r)
+		return lookupMonitor(ctx, catalog, r)
 	case Incident:
-		return lookupIncident(ctx, engine, r)
+		return lookupIncident(ctx, catalog, r)
 	case Host:
-		return lookupHost(ctx, engine, r)
+		return lookupHost(ctx, catalog, r)
 	}
 	return Card{}, fmt.Errorf("unknown entity kind %d", r.Kind)
 }

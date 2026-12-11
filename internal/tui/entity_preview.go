@@ -60,7 +60,7 @@ func (m *Model) syncEntityPreview() tea.Cmd {
 	}
 	p.task.stop()
 	p.ref, p.name, p.failed = ref, a.Label, nil
-	if ref == (cards.Ref{}) || m.engine == nil || m.searchesBlocked() {
+	if ref == (cards.Ref{}) || m.catalog == nil || m.searchesBlocked() {
 		return nil
 	}
 	if _, ok := p.found.get(ref, time.Now()); ok {
@@ -77,9 +77,12 @@ func (m *Model) lookUpEntityPreview(msg entityPreviewRestMsg) tea.Cmd {
 		return nil
 	}
 	ctx, gen := p.task.start(context.Background(), entityLookupTimeout)
-	engine, ref := m.engine, p.ref
+	catalog, ref := m.catalog, p.ref
 	return func() tea.Msg {
-		card, err := cards.Lookup(ctx, engine, ref)
+		if catalog == nil {
+			return entityPreviewMsg{gen: gen, ref: ref, err: errEntityLookupUnavailable}
+		}
+		card, err := cards.Lookup(ctx, catalog, ref)
 		return entityPreviewMsg{gen: gen, ref: ref, card: card, err: err}
 	}
 }

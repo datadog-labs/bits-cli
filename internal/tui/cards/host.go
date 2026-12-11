@@ -3,12 +3,10 @@ package cards
 import (
 	"context"
 	"time"
-
-	"github.com/datadog-labs/bits-cli/internal/agent"
 )
 
-func lookupHost(ctx context.Context, engine *agent.Engine, r Ref) (Card, error) {
-	h, err := engine.LookupHost(ctx, r.Key)
+func lookupHost(ctx context.Context, catalog Catalog, r Ref) (Card, error) {
+	h, err := catalog.LookupHost(ctx, r.Key)
 	if err != nil {
 		return Card{}, err
 	}
