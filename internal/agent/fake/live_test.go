@@ -196,3 +196,68 @@ func TestOlderDroppedRoundDoesNotClearNewerLiveRound(t *testing.T) {
 		}
 	})
 }
+
+// remote_turn schedules a turn from another session on the open conversation:
+// subscribers receive the reflected prompt, started marker, streamed output,
+// and ended marker after the delay, and later snapshots replay it as saved.
+func TestRemoteTurnBroadcastsToSubscribers(t *testing.T) {
+	for _, test := range []struct {
+		name     string
+		script   string
+		wantLive []string
+		wantCall string
+	}{
+		{
+			name:   "stream_answer",
+			script: `load("remote.star", "stream_answer"); stream_answer(delay="1s")`,
+			wantLive: []string{
+				"user", "Waiting for a turn from another session.", "usage", "replay",
+				"user", "started", "This turn started in another session and streamed live.", "usage", "ended",
+			},
+		},
+		{
+			name:   "remote_client_call",
+			script: `load("remote.star", "remote_client_call"); remote_client_call(delay="1s")`,
+			wantLive: []string{
+				"user", "Waiting for a remote client tool call.", "usage", "replay",
+				"user", "started", "Requesting a client tool from another session. ", "usage", "ended",
+			},
+			wantCall: "read_file",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := &Fake{BundledFixtures: true}
+				id, err := f.Send(context.Background(), test.script, assistant.SendOptions{}, func(assistant.AssistantResponse) error {
+					return nil
+				})
+				if err != nil {
+					t.Fatalf("Send: %v", err)
+				}
+				var got []assistant.Message
+				err = f.Subscribe(context.Background(), id, assistant.SubscribeOptions{}, func(msg assistant.Message) error {
+					got = append(got, msg)
+					if msg.Content.TurnStatus != nil && msg.Content.TurnStatus.Status == "ended" {
+						return errSeenEnd
+					}
+					return nil
+				})
+				if !errors.Is(err, errSeenEnd) || !slices.Equal(tokens(got), test.wantLive) {
+					t.Fatalf("live = %q (%v), want %q", tokens(got), err, test.wantLive)
+				}
+				if test.wantCall != "" {
+					found := slices.ContainsFunc(got, func(m assistant.Message) bool {
+						return m.Content.Type == assistant.ContentClientToolCall && m.Content.Tool != nil && m.Content.Tool.Metadata != nil && m.Content.Tool.Metadata.Name == test.wantCall
+					})
+					if !found {
+						t.Fatalf("missing client tool call %q in remote turn", test.wantCall)
+					}
+				}
+				snapshot, err := subscribe(f, id, assistant.SubscribeOptions{CloseAfterReplay: true})
+				if err != nil || slices.Contains(snapshot, "started") || !slices.Contains(snapshot, test.wantLive[6]) {
+					t.Fatalf("snapshot after remote turn = %q (%v)", snapshot, err)
+				}
+			})
+		})
+	}
+}

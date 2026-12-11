@@ -134,7 +134,7 @@ func TestResumeRequiresEveryHandlerToOptIn(t *testing.T) {
 	for _, name := range []string{"write", "unknown", spec.ApprovalRequest} {
 		e := New(&scriptBackend{}, Config{PermissionsMode: ModeSkipPermissions})
 		e.continuation = continuationFromHistory([]assistant.Message{clientCallMsg("one", "input", `{}`), clientCallMsg("two", name, `{}`)})
-		if e.CanResumeTools(set) {
+		if e.SettleRestoredTools(set) {
 			t.Fatalf("batch containing %s is resumable", name)
 		}
 		events := collect(resumeEvents(e, t.Context(), TurnInput{Tools: set}))

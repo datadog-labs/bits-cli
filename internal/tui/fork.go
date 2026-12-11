@@ -259,6 +259,7 @@ func (m *Model) applyForkResult(msg forkResultMsg) tea.Cmd {
 	if err == nil && !m.op.interrupted() {
 		err = m.engine.InstallConversation(msg.ctx, msg.conversation)
 		if err == nil {
+			m.op.completed = true
 			stopped := m.enterConversation()
 			m.state = m.engine.State()
 			m.selection.clear()

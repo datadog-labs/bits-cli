@@ -256,6 +256,14 @@ func TestAnimationClockStaysIdleWithoutVisibleRunningWork(t *testing.T) {
 			}
 		})
 	}
+	t.Run("remote running tool outside a run", func(t *testing.T) {
+		m := animModel(agent.ToolRunning)
+		m.op = operation{}
+		m.syncTranscript()
+		if cmd := m.syncAnimations(); cmd != nil || m.animClock.armed {
+			t.Fatal("clock armed without running work")
+		}
+	})
 }
 
 func TestAnimationClockStopsWhileChatIsHiddenAndRestarts(t *testing.T) {

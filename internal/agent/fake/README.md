@@ -91,6 +91,7 @@ inline preview.
 | `task(name, updates, agent=, every=, status=, follow_ups=)` | a started background task, then one update every `every` (`2s`) and a final one with `status` (`succeeded`); a succeeded final update carries `follow_ups` as a `suggest_follow_ups` call, as an investigation's does; returns its id |
 | `fail(status)`, `fail("net")`, `fail("timeout")` | a backend failure after the output so far, which ends the turn |
 | `drop(outage=, refuse=)` | nothing; the response stream breaks after the output so far while the turn runs on, seen only by subscribing; `outage="12s"` fails subscriptions as if offline for that long, `refuse=403` then refuses them ([Dropped connections](#dropped-connections)) |
+| `remote_turn(fn, delay=, prompt=)` | nothing; schedules `fn` to run as a turn started from another session on the current conversation after `delay` (reflected prompt, `started`, streamed output, `ended`) |
 | `sleep("2s")` | a stall |
 | `breakpoint(name)` | nothing; stops until continued ([Breakpoints](#breakpoints)) |
 | `shared_by(user)` | nothing; the conversation now belongs to `user`, who shared it with you ([Shared conversations](#shared-conversations)) |
@@ -138,6 +139,20 @@ is seen by subscribing to the conversation: the replay holds the saved
 messages, then the running round after a `turn_status` started marker, then
 the replay marker, and live messages follow until the round's ended marker.
 `testdata/connection.star` has ready-made scenarios.
+
+## Turns from another session
+
+`remote_turn(fn, delay=, prompt=)` runs `fn` as a turn sent from another
+session on the current conversation: it records and broadcasts the reflected
+user prompt, a `turn_status` started marker, `fn`'s streamed output, and an
+ended marker on subscriptions. Use `delay="1s"` when following an open
+conversation so a subscriber can attach after the current turn ends.
+`testdata/remote.star` has ready-made scenarios:
+
+```text
+load("remote.star", "stream_answer"); stream_answer()
+load("remote.star", "remote_client_call"); remote_client_call()
+```
 
 ## Breakpoints
 
