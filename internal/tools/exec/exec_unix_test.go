@@ -43,6 +43,7 @@ func TestExecServiceUnixSuccessAndInheritedEnvironment(t *testing.T) {
 }
 
 func TestExecServiceUnixNonZeroExit(t *testing.T) {
+	t.Parallel()
 	service := newUnixTestExecService(4096)
 	outcome := service.run(context.Background(), ExecRequest{Command: "exit 7", CWD: t.TempDir()})
 	if outcome.Status != ExecNonZeroExit || outcome.ExitCode == nil || *outcome.ExitCode != 7 {
@@ -54,6 +55,7 @@ func TestExecServiceUnixNonZeroExit(t *testing.T) {
 }
 
 func TestExecServiceUnixNaturalSignalExit(t *testing.T) {
+	t.Parallel()
 	service := newUnixTestExecService(4096)
 	outcome := service.run(context.Background(), ExecRequest{
 		Command: "kill -TERM $$",
@@ -74,6 +76,7 @@ func TestExecServiceUnixNaturalSignalExit(t *testing.T) {
 }
 
 func TestExecServiceUnixLaunchFailure(t *testing.T) {
+	t.Parallel()
 	service := newUnixTestExecService(4096)
 	missing := filepath.Join(t.TempDir(), "missing")
 	outcome := service.run(context.Background(), ExecRequest{Command: "true", CWD: missing})
@@ -103,6 +106,7 @@ func TestExecServiceUnixIgnoresShellEnvironment(t *testing.T) {
 }
 
 func TestExecServiceUnixUsesRequestedShell(t *testing.T) {
+	t.Parallel()
 	service := NewExecService("")
 	outcome := service.run(context.Background(), ExecRequest{
 		Command: `printf '%s' "$BASH_VERSION"`,
@@ -121,6 +125,7 @@ func TestExecServiceUnixUsesRequestedShell(t *testing.T) {
 }
 
 func TestExecServiceUnixResolvesRelativeShellBeforeChangingDirectory(t *testing.T) {
+	t.Parallel()
 	processDirectory, err := os.Getwd()
 	if err != nil {
 		t.Fatal(err)
@@ -189,6 +194,7 @@ func TestDirectExecLauncherPreservesLogicalWorkingDirectory(t *testing.T) {
 }
 
 func TestDirectExecLauncherUsesLoginCommandFlags(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	shell := filepath.Join(dir, "fake-shell")
 	if err := os.WriteFile(shell, []byte("#!/bin/sh\nprintf '%s|%s' \"$1\" \"$2\"\n"), 0o700); err != nil {
@@ -328,6 +334,7 @@ func TestExecServiceUnixStopsSurvivingGroupDescendant(t *testing.T) {
 }
 
 func TestExecServiceUnixReapsDirectChild(t *testing.T) {
+	t.Parallel()
 	service := newUnixTestExecService(4096)
 	outcome := service.run(context.Background(), ExecRequest{
 		Command: `printf '%s' $$`,
@@ -371,6 +378,7 @@ func watchProcesses(t *testing.T, dir string) *processWatch {
 	w := &processWatch{lines: make(chan string, 4), closed: make(chan struct{})}
 	go func() {
 		defer close(w.closed)
+		defer close(w.lines)
 		f, err := os.Open(path) // blocks until the command opens it
 		if err != nil {
 			return
@@ -394,14 +402,15 @@ func watchProcesses(t *testing.T, dir string) *processWatch {
 func (w *processWatch) pid(t *testing.T) int {
 	t.Helper()
 	select {
-	case line := <-w.lines:
+	case line, ok := <-w.lines:
+		if !ok {
+			t.Fatal("watched processes exited before writing a pid")
+		}
 		pid, err := strconv.Atoi(line)
 		if err != nil {
 			t.Fatalf("watched line %q is not a pid", line)
 		}
 		return pid
-	case <-w.closed:
-		t.Fatal("watched processes exited before writing a pid")
 	case <-time.After(10 * time.Second):
 		t.Fatal("command did not write a pid")
 	}
