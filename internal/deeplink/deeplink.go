@@ -18,6 +18,11 @@ const (
 	host   = "open"
 	// maxPromptRunes keeps a draft short enough to review before sending.
 	maxPromptRunes = 5000
+	// maxPromptLines is the composer's row cap, maxContentHeight in
+	// internal/tui/editor, which this package cannot import. Each line takes
+	// a row at any width, so a draft with more could never load. The two
+	// must match.
+	maxPromptLines = 500
 )
 
 // Link is what a deep link asks Bits to open. A new parameter becomes a new
@@ -93,7 +98,7 @@ func Parse(raw string) (Link, error) {
 // the replacement character U+FFFD, which valid UTF-8 may encode, so the draft
 // sent would differ from the link's, or one holding U+FFFD would never load.
 func validPrompt(prompt string) bool {
-	if !utf8.ValidString(prompt) || utf8.RuneCountInString(prompt) > maxPromptRunes {
+	if !utf8.ValidString(prompt) || utf8.RuneCountInString(prompt) > maxPromptRunes || strings.Count(prompt, "\n") >= maxPromptLines {
 		return false
 	}
 	var previous rune // 0 at the start, where nothing precedes
