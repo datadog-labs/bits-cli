@@ -2,9 +2,11 @@ package tui
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -75,17 +77,16 @@ func newCdModel(t *testing.T, backend agent.Backend, start string) *Model {
 			next := openTestWorkspace(t, dir)
 			instructions, skills := env.NewInstructions(dir), env.NewSkills(dir, nil)
 			toolSet, err := agent.NewToolSet(tools.NewEditorTools(next)...)
-			var found []agent.SkillSummary
 			if err == nil {
-				found, err = skills.List(context.Background())
+				_, err = skills.List(context.Background())
 			}
 			if err != nil {
 				return nil, err
 			}
-			snapshot, files := instructions.Load(context.Background())
+			snapshot := instructions.Snapshot(context.Background())
 			return func(engine *agent.Engine) (Directory, error) {
 				err := engine.SetEnvironment(env.UserContext(next, ""), instructions, snapshot, skills)
-				return Directory{Workspace: next, Tools: toolSet, Instructions: files, Skills: len(found)}, err
+				return Directory{Workspace: next, Tools: toolSet}, err
 			}, nil
 		},
 	})
@@ -120,8 +121,8 @@ func isolateHome(t *testing.T) {
 
 // The guarantee users rely on: after /cd, the next environment context sent
 // to the model names the new directory, the conversation keeps its history,
-// the notice says which instructions and skills now apply, and the footer
-// and window title follow.
+// its instructions and skills apply, and the footer and window title
+// follow.
 func TestCdNextTurnCarriesTheNewDirectory(t *testing.T) {
 	isolateHome(t)
 	start := t.TempDir()
@@ -145,13 +146,12 @@ func TestCdNextTurnCarriesTheNewDirectory(t *testing.T) {
 	if got := backend.last(); !strings.Contains(got, cwdElement(start)) {
 		t.Fatalf("first context = %q, want cwd %s", got, start)
 	}
-	want := "Changed directory to " + next + ". Project instructions: " + filepath.Join("..", "AGENTS.md") + ", AGENTS.md. Client skills: 1."
-	if got := submitInput(t, m, "/cd service"); got.Level != chat.NoticeInfo || got.Text != want {
+	if got := submitInput(t, m, "/cd service"); got.Level != chat.NoticeInfo || got.Text != "Changed directory to "+next+"." {
 		t.Fatalf("/cd notice = %+v", got)
 	}
 	submitInput(t, m, "and now?")
-	if got := backend.last(); !strings.Contains(got, cwdElement(next)) {
-		t.Fatalf("context after /cd = %q, want cwd %s", got, next)
+	if got := backend.last(); !strings.Contains(got, cwdElement(next)) || !strings.Contains(got, "service rules") || !strings.Contains(got, `name="deploy"`) {
+		t.Fatalf("context after /cd = %q, want cwd %s with its instructions and skill", got, next)
 	}
 	if prompts := m.state.UserPrompts(); len(prompts) != 2 || prompts[0].Text != "where am I?" {
 		t.Fatalf("prompts after /cd = %q, want the earlier history kept", prompts)
@@ -393,4 +393,34 @@ func runCmds(cmd tea.Cmd) {
 			}
 		}
 	}()
+}
+
+// A --skill directory /cd could not read is named in a warning after the
+// change, which still happens.
+func TestCdWarnsAboutSkippedSkillDirectories(t *testing.T) {
+	isolateHome(t)
+	start := t.TempDir()
+	next := filepath.Join(start, "other")
+	if err := os.Mkdir(next, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	m := newCdModel(t, &spyBackend{t: t}, start)
+	skipped := errors.New("--skill /gone: no such file or directory")
+	m.prepareDirectory = func(dir string) (func(*agent.Engine) (Directory, error), error) {
+		ws := openTestWorkspace(t, dir)
+		return func(*agent.Engine) (Directory, error) {
+			return Directory{Workspace: ws, SkippedSkillDirs: []error{skipped}}, nil
+		}, nil
+	}
+	submitInput(t, m, "/cd other")
+	if m.workspace.Path() != next {
+		t.Fatalf("workspace = %q, want %q", m.workspace.Path(), next)
+	}
+	var texts []string
+	for _, item := range m.notices {
+		texts = append(texts, item.Notice.Text)
+	}
+	if want := []string{"Changed directory to " + next + ".", "Skipped --skill /gone: no such file or directory."}; !slices.Equal(texts, want) || m.notices[1].Notice.Level != chat.NoticeWarn {
+		t.Fatalf("notices = %q, want %q with a warning", texts, want)
+	}
 }

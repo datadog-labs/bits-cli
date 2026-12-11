@@ -2,8 +2,11 @@ package env
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"html"
+	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -65,6 +68,30 @@ func SkillDirs(workspace string, dirs []string) ([]string, error) {
 		}
 	}
 	return resolved, nil
+}
+
+// UnreadableSkillDirs reports each of dirs, as SkillDirs resolved them, that
+// can no longer be listed, such as a --skill directory removed since
+// startup. Discovery skips those silently; callers can say so.
+func UnreadableSkillDirs(dirs []string) []error {
+	var errs []error
+	for _, dir := range dirs {
+		f, err := os.Open(dir)
+		if err == nil {
+			_, err = f.ReadDir(1)
+			if errors.Is(err, io.EOF) {
+				err = nil
+			}
+			err = errors.Join(err, f.Close())
+		}
+		if err != nil {
+			if path, ok := errors.AsType[*fs.PathError](err); ok {
+				err = path.Err
+			}
+			errs = append(errs, fmt.Errorf("--skill %s: %w", dir, err))
+		}
+	}
+	return errs
 }
 
 // SkillSummary is the presentation metadata exposed to completion clients.

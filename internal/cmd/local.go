@@ -76,7 +76,8 @@ func (l localResources) backgroundCommands() tui.Commands {
 // prepareDirectory loads what the session needs to work in dir: its
 // workspace, the tool set toolSet builds on it, and the project instructions
 // and client skills found from it; skillDirs are the --skill directories,
-// already resolved. It changes nothing, so it can run off the event loop.
+// already resolved. One that can no longer be read is skipped and reported,
+// not fatal: a stale flag should not block every /cd. It changes nothing, so it can run off the event loop.
 // The returned commit makes dir the workspace of engine's later turns, with
 // the instructions as loaded here; on error, commit too changes nothing,
 // including while a turn is active, and closes the new workspace. Commands
@@ -92,22 +93,21 @@ func (l *localResources) prepareDirectory(ctx context.Context, dir string, skill
 	instructions := env.NewInstructions(ws.Path())
 	skills := env.NewSkills(ws.Path(), skillDirs)
 	set, err := toolSet(localResources{workspace: ws, commands: l.commands})
-	var found []agent.SkillSummary
 	if err == nil {
-		if found, err = skills.List(ctx); err != nil {
+		if _, err = skills.List(ctx); err != nil {
 			err = fmt.Errorf("find client skills: %w", err)
 		}
 	}
 	if err != nil {
 		return nil, errors.Join(err, ws.Close())
 	}
-	snapshot, files := instructions.Load(ctx)
+	snapshot, skipped := instructions.Snapshot(ctx), env.UnreadableSkillDirs(skillDirs)
 	return func(engine *agent.Engine) (tui.Directory, error) {
 		if err := engine.SetEnvironment(env.UserContext(ws, engine.WebOrigin()), instructions, snapshot, skills); err != nil {
 			return tui.Directory{}, errors.Join(err, ws.Close())
 		}
 		l.workspace = ws
-		return tui.Directory{Workspace: ws, Tools: set, Instructions: files, Skills: len(found)}, nil
+		return tui.Directory{Workspace: ws, Tools: set, SkippedSkillDirs: skipped}, nil
 	}, nil
 }
 

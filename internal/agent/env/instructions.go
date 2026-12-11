@@ -50,16 +50,9 @@ type instructionFile struct {
 // Snapshot loads ancestor instructions from the filesystem
 // root to the active directory, including ancestors outside Git repositories.
 func (p *Instructions) Snapshot(parent context.Context) string {
-	snapshot, _ := p.Load(parent)
-	return snapshot
-}
-
-// Load returns Snapshot with the files whose instructions it includes,
-// outermost first.
-func (p *Instructions) Load(parent context.Context) (string, []string) {
 	active, err := filepath.Abs(p.workspacePath)
 	if err != nil {
-		return "", nil
+		return ""
 	}
 	repository, shadowed := instructionRepository(parent, active)
 	var directories []string
@@ -71,7 +64,6 @@ func (p *Instructions) Load(parent context.Context) (string, []string) {
 	}
 	slices.Reverse(directories)
 	var snapshot strings.Builder
-	var files []string
 	remaining := instructionTotalLimit
 	seen := make(map[string]bool)
 	for _, dir := range directories {
@@ -100,7 +92,6 @@ func (p *Instructions) Load(parent context.Context) (string, []string) {
 			continue
 		}
 		remaining -= len(file.content)
-		files = append(files, file.path)
 		if snapshot.Len() == 0 {
 			snapshot.WriteString(instructionsContextStart + instructionsInsertionNotice + "\n\n")
 		}
@@ -113,7 +104,7 @@ func (p *Instructions) Load(parent context.Context) (string, []string) {
 	if snapshot.Len() > 0 {
 		snapshot.WriteString(instructionsContextEnd)
 	}
-	return snapshot.String(), files
+	return snapshot.String()
 }
 
 // instructionRepository identifies the worktree confinement boundary and the

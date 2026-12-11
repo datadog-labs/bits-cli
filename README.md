@@ -67,10 +67,11 @@ straight into active issues.
 - `/cd <path>` moves the conversation to another directory: absolute, relative
   to the current one, or under `~`. The next answer, the file and command
   tools, and project instructions and local skills all come from the new
-  directory, and Bits lists which instruction files and how many skills it
-  loaded. Approvals given earlier in the session are asked for again, and the
-  resume hint printed on exit changes into it. If any of this fails, nothing
-  changes. Without a path, `/cd` shows the current directory.
+  directory. Approvals given earlier in the session are asked for again, and
+  the resume hint printed on exit changes into it. If any of this fails,
+  nothing changes, except that a `--skill` directory that can no longer be
+  read is skipped with a warning. Without a path, `/cd` shows the current
+  directory.
 - `/rename [title]` renames the current conversation. Without a title, Bits
   asks for one.
 - `/web` opens the current conversation in Datadog.

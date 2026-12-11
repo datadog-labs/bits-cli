@@ -187,7 +187,7 @@ func TestChangeDirectoryReloadsProjectContext(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
-	a, b, extra := t.TempDir(), t.TempDir(), t.TempDir()
+	a, b, extra, gone := t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir()
 	for path, content := range map[string]string{
 		filepath.Join(a, "AGENTS.md"):                              "rules of a",
 		filepath.Join(a, ".agents", "skills", "alpha", "SKILL.md"): "---\nname: alpha\ndescription: skill of a\n---\nbody",
@@ -218,7 +218,7 @@ func TestChangeDirectoryReloadsProjectContext(t *testing.T) {
 		t.Fatal(err)
 	}
 	backend := &recordingBackend{Fake: fake.New()}
-	skillDirs := []string{extra}
+	skillDirs := []string{extra, gone}
 	config, err := engineConfig(ChatOptions{PermissionsMode: agent.ModeSkipPermissions, SkillPaths: skillDirs}, local.workspace)
 	if err != nil {
 		t.Fatal(err)
@@ -254,7 +254,7 @@ func TestChangeDirectoryReloadsProjectContext(t *testing.T) {
 	}
 	expect("after the failed /cd", turn(), map[string]bool{"rules of b": false, `name="beta"`: false, `name="alpha"`: true})
 
-	// The next turn sends the instructions the notice listed, even once the
+	// The next turn sends the instructions as /cd loaded them, even once the
 	// file is gone.
 	dir := changeDirectory(t, &local, engine, b, skillDirs, toolSetOn)
 	// The caller closes the workspace it left, as the chat does.
@@ -262,19 +262,28 @@ func TestChangeDirectoryReloadsProjectContext(t *testing.T) {
 		t.Fatal(err)
 	}
 	toolSet = dir.Tools
-	if want := []string{filepath.Join(b, "CLAUDE.md")}; !slices.Equal(dir.Instructions, want) || dir.Skills != 3 {
-		t.Fatalf("loaded instructions %q and %d skills, want %q and 3", dir.Instructions, dir.Skills, want)
+	if len(dir.SkippedSkillDirs) != 0 {
+		t.Fatalf("skipped --skill directories = %v, want none", dir.SkippedSkillDirs)
 	}
 	if err := os.Remove(filepath.Join(b, "CLAUDE.md")); err != nil {
 		t.Fatal(err)
 	}
 	expect("in b", turn(), map[string]bool{"rules of b": true, `name="beta"`: true, `name="gamma"`: true, `name="shared"`: true, "rules of a": false, `name="alpha"`: false})
 
-	toolSet = changeDirectory(t, &local, engine, a, skillDirs, toolSetOn).Tools
+	// A --skill directory gone since startup is reported, and /cd still
+	// moves, keeping the skills it can read.
+	if err := os.Remove(gone); err != nil {
+		t.Fatal(err)
+	}
+	back := changeDirectory(t, &local, engine, a, skillDirs, toolSetOn)
+	toolSet = back.Tools
 	if err := dir.Workspace.Close(); err != nil {
 		t.Fatal(err)
 	}
-	expect("back in a", turn(), map[string]bool{"rules of a": true, `name="alpha"`: true, "rules of b": false, `name="beta"`: false})
+	if len(back.SkippedSkillDirs) != 1 || !strings.HasPrefix(back.SkippedSkillDirs[0].Error(), "--skill "+gone+": ") {
+		t.Fatalf("skipped --skill directories = %v, want %s", back.SkippedSkillDirs, gone)
+	}
+	expect("back in a", turn(), map[string]bool{"rules of a": true, `name="alpha"`: true, `name="shared"`: true, "rules of b": false, `name="beta"`: false})
 }
 
 // changeDirectory prepares dir and commits it, as /cd does.

@@ -23,10 +23,9 @@ import (
 type Directory struct {
 	Workspace *workspace.Workspace
 	Tools     *agent.ToolSet
-	// Instructions are the project instruction files the next turn sends.
-	Instructions []string
-	// Skills counts the client skills found.
-	Skills int
+	// SkippedSkillDirs explains each --skill directory that could not be
+	// read, whose skills are missing until it can.
+	SkippedSkillDirs []error
 }
 
 // directoryPreparedMsg carries a /cd target loaded off the event loop.
@@ -85,18 +84,10 @@ func (m *Model) applyDirectory(msg directoryPreparedMsg) tea.Cmd {
 	closeSearch, left := m.stopCompletionSearches(), m.workspace
 	m.workspace, m.workspaceDisplayPath, m.tools = dir.Workspace, dir.Workspace.DisplayPath(), dir.Tools
 	m.list.SetLinks(m.links())
-	instructions := "none"
-	if len(dir.Instructions) > 0 {
-		names := make([]string, len(dir.Instructions))
-		for i, file := range dir.Instructions {
-			names[i] = file
-			if relative, relErr := filepath.Rel(dir.Workspace.Path(), file); relErr == nil {
-				names[i] = relative
-			}
-		}
-		instructions = strings.Join(names, ", ")
+	m.postNotice(notice(chat.NoticeInfo, nil, "Changed directory to %s.", escape.Inline(m.workspaceDisplayPath)))
+	for _, skipped := range dir.SkippedSkillDirs {
+		m.postNotice(notice(chat.NoticeWarn, skipped, "Skipped %s.", escape.Inline(skipped.Error())))
 	}
-	changed := notice(chat.NoticeInfo, nil, "Changed directory to %s. Project instructions: %s. Client skills: %d.", escape.Inline(m.workspaceDisplayPath), escape.Inline(instructions), dir.Skills)
 	var status tea.Cmd
 	if m.mode == ModeStatus {
 		status = m.openStatus()
@@ -111,7 +102,7 @@ func (m *Model) applyDirectory(msg directoryPreparedMsg) tea.Cmd {
 		_ = left.CloseWhenIdle()
 		return fileSearchClosedMsg{}
 	}
-	return tea.Batch(release, m.loadClientSkillMenu(), status, m.postNotice(changed))
+	return tea.Batch(release, m.loadClientSkillMenu(), status)
 }
 
 // resumeDuringCdNotice refuses a resume while a /cd target loads: the
