@@ -75,7 +75,7 @@ func stubDecisions(m *Model, accept func(sent int) bool) *[]agent.ApprovalDecisi
 // Each approval docks in turn with a fresh prompt, the docked one is never
 // replaced, and the next to dock is the earliest call in the transcript.
 func TestApprovalsDockOneAtATimeInTranscriptOrder(t *testing.T) {
-	m := newShell()
+	m := newBareModel(t)
 	m.Update(tea.WindowSizeMsg{Width: 80, Height: 30})
 	a, b, c := awaitingCall("a"), awaitingCall("b"), awaitingCall("c")
 	m.state.Blocks = []agent.Block{a, b, c}
@@ -106,7 +106,7 @@ func TestApprovalsDockOneAtATimeInTranscriptOrder(t *testing.T) {
 // A question and an approval wait at once: the first to arrive keeps the dock
 // until answered, then the other docks.
 func TestQuestionAndApprovalTakeTurns(t *testing.T) {
-	m := newShell()
+	m := newBareModel(t)
 	m.Update(tea.WindowSizeMsg{Width: 80, Height: 30})
 	m.state.Blocks = []agent.Block{awaitingCall("approve"), {ID: agent.BlockID{Scope: agent.ScopeTool, Key: "question"}, Kind: assistant.KindToolCall}}
 
@@ -145,7 +145,7 @@ func TestApprovalIsHiddenWhenItCannotBeShownWhole(t *testing.T) {
 		Tool: &agent.ToolBlock{Name: spec.ExecCommand, Input: string(input), Status: agent.ToolAwaitingApproval, IsClientSide: true},
 	}
 	for height := minimumChatHeight; height <= 40; height++ {
-		m := newShell()
+		m := newBareModel(t)
 		m.Update(tea.WindowSizeMsg{Width: 80, Height: height})
 		m.syncApprovals([]agent.Block{command})
 		m.relayout()
@@ -162,7 +162,7 @@ func TestApprovalIsHiddenWhenItCannotBeShownWhole(t *testing.T) {
 // lists it until the engine settles it, and is not asked again; an answer
 // that did not get through stays docked and is retried.
 func TestAnsweredApprovalLeavesTheDock(t *testing.T) {
-	m := newShell()
+	m := newBareModel(t)
 	m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
 	pending := []agent.Block{awaitingCall("a")}
 	m.syncApprovals(pending)
@@ -187,7 +187,7 @@ func TestAnsweredApprovalLeavesTheDock(t *testing.T) {
 // An approval drafts only over a draft present when it docks: one created
 // beside a draft the user has cleared since opens on Allow.
 func TestApprovalDraftsOverTheDraftItDocksOver(t *testing.T) {
-	m := newShell()
+	m := newBareModel(t)
 	m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
 	m.editor.SetValue("fix the")
 	m.syncApprovals([]agent.Block{awaitingCall("a"), awaitingCall("b"), awaitingCall("c")})
@@ -214,7 +214,7 @@ func TestApprovalDraftsOverTheDraftItDocksOver(t *testing.T) {
 // A question takes the keyboard from a draft, so it closes the draft's
 // completion menu.
 func TestQuestionClosesTheCompletionMenu(t *testing.T) {
-	m := newShell()
+	m := newBareModel(t)
 	m.Update(tea.WindowSizeMsg{Width: 80, Height: 30})
 	for _, r := range "/sta" {
 		m.Update(tea.KeyPressMsg{Code: r, Text: string(r)})

@@ -66,7 +66,8 @@ func newCdModel(t *testing.T, backend agent.Backend, start string) *Model {
 	if err != nil {
 		t.Fatal(err)
 	}
-	m := New(agent.New(backend, agent.Config{UserContext: env.UserContext(ws, "")}), Config{
+	m := New(Config{
+		Engine:    agent.New(backend, agent.Config{UserContext: env.UserContext(ws, "")}),
 		Tools:     toolSet,
 		Workspace: ws,
 		PrepareDirectory: func(dir string) (func(*agent.Engine) (Directory, error), error) {

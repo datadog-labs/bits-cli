@@ -23,7 +23,7 @@ const fullAccessConfirmation = "Enabling full access will automatically approve 
 var fullAccessOptions = [...]components.Option{{Label: "Yes, enable full access"}, {Label: "Cancel"}}
 
 func (m *Model) switchPermissions(argument string) tea.Cmd {
-	if m.tools == nil || m.engine == nil {
+	if m.tools == nil {
 		return m.postNotice(notice(chat.NoticeError, nil, "This session has no tool permissions to configure."))
 	}
 	current := m.engine.PermissionsMode()

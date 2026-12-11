@@ -42,7 +42,7 @@ func TestConnectionStatus(t *testing.T) {
 			}
 			m.state.Outages = []agent.Connection{c}
 			m.animActivity.frame = test.frame
-			m.styles.Chat.Motion = !test.still
+			m.terminal.styles.Chat.Motion = !test.still
 			if got := m.connectionStatus(lostAt.Add(test.after)).Text; got != test.want {
 				t.Fatalf("status = %q, want %q", got, test.want)
 			}

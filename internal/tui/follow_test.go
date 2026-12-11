@@ -16,8 +16,8 @@ import (
 	"github.com/datadog-labs/bits-cli/internal/tui/styles"
 )
 
-func followTestModel() *Model {
-	m := newShell()
+func followTestModel(t *testing.T) *Model {
+	m := newBareModel(t)
 	m.mode = ModeChat
 	m.resize(60, 16)
 	m.relayout()
@@ -32,7 +32,7 @@ func followTestModel() *Model {
 }
 
 func TestFollowControlReturnsToStreamingTailWithoutGrowingView(t *testing.T) {
-	m := followTestModel()
+	m := followTestModel(t)
 	m.relayout()
 	if !m.frame.follow.Empty() {
 		t.Fatal("control shown at bottom")
@@ -50,14 +50,14 @@ func TestFollowControlReturnsToStreamingTailWithoutGrowingView(t *testing.T) {
 	if m.list.VisibleSurface().Top != top || m.list.Following() {
 		t.Fatal("streaming moved the reading position")
 	}
-	if lipgloss.Height(view) != m.height || !strings.Contains(ansi.Strip(view), "New activity · ↓ Jump to latest") {
+	if lipgloss.Height(view) != m.terminal.height || !strings.Contains(ansi.Strip(view), "New activity · ↓ Jump to latest") {
 		t.Fatalf("missing control or changed view height:\n%s", ansi.Strip(view))
 	}
 	for _, width := range []int{12, 24, 60} {
 		m.resize(width, 16)
 		m.relayout()
 		view = m.View().Content
-		if m.frame.follow.Empty() || lipgloss.Width(view) > width || lipgloss.Height(view) != m.height {
+		if m.frame.follow.Empty() || lipgloss.Width(view) > width || lipgloss.Height(view) != m.terminal.height {
 			t.Fatalf("width %d: missing target or incorrect view dimensions", width)
 		}
 	}
@@ -99,7 +99,7 @@ func TestFollowControlReturnsToStreamingTailWithoutGrowingView(t *testing.T) {
 func TestFollowControlCancelsReleaseAndYieldsToOtherSurfaces(t *testing.T) {
 	for _, action := range []string{"outside", "selection", "resize", "mode"} {
 		t.Run(action, func(t *testing.T) {
-			m := followTestModel()
+			m := followTestModel(t)
 			m.list.ScrollBy(-4)
 			m.relayout()
 			area := m.frame.follow
@@ -138,7 +138,7 @@ func TestFollowControlBorderUsesItsOwnToken(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			theme := styles.Default(test.isDark)
-			m := followTestModel()
+			m := followTestModel(t)
 			m.applyStyles(theme)
 			m.chatPhase = chat.PhaseStreaming
 			m.op = operation{kind: opTurn, run: 1}

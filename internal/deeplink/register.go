@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/datadog-labs/bits-cli/internal/config"
+	"github.com/datadog-labs/bits-cli/internal/update"
 	"github.com/gofrs/flock"
 )
 
@@ -19,15 +20,17 @@ const (
 	stampFile = "deeplink.json"
 	// maxReason bounds the error text kept to recognize a repeated failure.
 	maxReason = 200
+	// locateFailed starts the error of a binary that does not resolve.
+	locateFailed = "locate bits"
 )
 
 // stamp records the last registration, so a chat redoes it only when the
 // binary, the terminal, the login shell, the handler or where it goes
 // changed, or when the last one was incomplete.
 //
-// NOTE: config directories that share one data directory, through
-// BITS_CONFIG_DIR, each register once, and the last one wins until another's
-// binary changes.
+// NOTE: config directories, through BITS_CONFIG_DIR, that register different
+// binaries take the handler from each other: on Windows each chat rewrites it,
+// elsewhere the last to register keeps it until another's binary changes.
 type stamp struct {
 	Executable string `json:"executable"`
 	// Terminal is the terminal the handler opens links in, where the OS lets
@@ -52,48 +55,79 @@ type stamp struct {
 // be registered to open links in terminal without changing anything and
 // returns where its handler goes, what it holds and the login shell it runs
 // bits through, if any; install puts it there and reports whether it became
-// the default.
+// the default; present reports whether it is still there, with an error
+// wrapping fs.ErrNotExist when it is not.
 type handler struct {
 	prepare func(executable, terminal string) (target string, entry []byte, shell string, err error)
 	install func(ctx context.Context, target string, entry []byte) (mimeDefault bool, err error)
+	present func(target string, entry []byte) error
 }
 
 // Register makes the running binary the handler of datadog-bits-cli:// links
 // unless it already is. It returns an error only the first time a given
 // failure happens.
 func Register(ctx context.Context) error {
-	return register(ctx, os.Executable)
-}
-
-// register locates the binary with executable, which tests replace.
-func register(ctx context.Context, executable func() (string, error)) error {
-	// This OS has no handler yet: write nothing, not even a stamp, and do not
-	// locate the binary, which can fail where links are not supported.
-	if handlerVersion == 0 {
-		return nil
-	}
-	exe, err := executable()
+	exe, err := os.Executable()
 	if err != nil {
-		return fmt.Errorf("locate bits: %w", err)
-	}
-	exe, err = filepath.EvalSymlinks(exe)
-	if err != nil {
-		return fmt.Errorf("locate bits: %w", err)
-	}
-	tmp := os.TempDir()
-	// A temporary directory that does not resolve cannot hold exe, which
-	// resolved, so comparing its unresolved path is as good.
-	if resolved, err := filepath.EvalSymlinks(tmp); err == nil {
-		tmp = resolved
-	}
-	if transient(exe, tmp) {
-		return nil
+		return fmt.Errorf("%s: %w", locateFailed, err)
 	}
 	dir, err := config.Dir()
 	if err != nil {
 		return err
 	}
-	return ensure(ctx, dir, exe, linkTerminal(), handler{prepare: prepareHandler, install: installHandler})
+	return register(ctx, dir, exe, os.TempDir(), update.ResolveExecutable, handler{prepare: prepareHandler, install: installHandler, present: handlerPresent})
+}
+
+// register installs the handler for executable, as resolve finds it, unless
+// it is transient. A failure to resolve it is reported once, like a failed
+// install, under the unresolved path.
+func register(ctx context.Context, dir, executable, tempDir string, resolve func(string) (string, error), h handler) error {
+	resolved, isTransient, err := locate(executable, tempDir, resolve)
+	if err != nil {
+		return withLock(dir, func(path string) error { return reportOnce(path, executable, err) })
+	}
+	if isTransient {
+		return nil
+	}
+	return ensure(ctx, dir, executable, resolved, linkTerminal(), h)
+}
+
+// loadRecovered loads the stamp at path, forgetting that launched did not
+// resolve, now that it does, so the failure is reported again if it comes
+// back. Failures of other binaries, and install failures, stay recorded so
+// they are still reported once.
+func loadRecovered(path, launched string) stamp {
+	s := loadStamp(path)
+	if !strings.HasPrefix(s.Failure, failurePrefix(launched)+locateFailed+": ") {
+		return s
+	}
+	s.Failure = ""
+	if err := saveStamp(path, s); err != nil {
+		// NOTE: the failure then stays on disk unless the handler is
+		// installed again, and is not reported again if it comes back. That
+		// beats failing a registration that works.
+		return s
+	}
+	return s
+}
+
+// locate returns the path to register for executable, as resolve finds it,
+// and whether it is a transient build.
+//
+// NOTE: if Windows refuses to resolve bits.exe (for example, no rights to
+// query a parent folder on a share), registration is skipped and the error is
+// reported once.
+func locate(executable, tempDir string, resolve func(string) (string, error)) (path string, isTransient bool, err error) {
+	resolved, err := resolve(executable)
+	if err != nil {
+		return "", false, fmt.Errorf("%s: %w", locateFailed, err)
+	}
+	// A temporary directory that does not resolve is compared as given
+	// rather than failing registration.
+	if resolved, err := resolve(tempDir); err == nil {
+		tempDir = resolved
+	}
+	return resolved, transient(resolved, tempDir), nil
 }
 
 // transient reports whether executable is a build that is deleted when it
@@ -112,15 +146,32 @@ func transient(executable, tempDir string) bool {
 	return false
 }
 
-// ensure installs the handler for executable and terminal unless the stamp in
-// dir shows it is in place. An empty terminal keeps the previous one. When it
-// did not become the default, the next chat tries again.
-func ensure(ctx context.Context, dir, executable, terminal string, h handler) (err error) {
+// ensure installs the handler for executable, which launched resolved to, and
+// terminal unless the stamp in dir shows it is in place. An empty terminal
+// keeps the previous one. When it did not become the default, the next chat
+// tries again.
+func ensure(ctx context.Context, dir, launched, executable, terminal string, h handler) error {
+	return withLock(dir, func(path string) error {
+		// Clearing under the same lock as the check means a busy lock skips
+		// both, so the handler is never verified while a recovered failure
+		// stays marked reported.
+		installErr := replaceHandler(ctx, path, loadRecovered(path, launched), executable, terminal, h)
+		// A chat that ended and cut the install short did not fail: the
+		// stamp is unverified, so the next chat retries.
+		if installErr == nil || ctx.Err() != nil {
+			return nil
+		}
+		return reportOnce(path, executable, installErr)
+	})
+}
+
+// withLock runs f with the stamp's path in dir unless another chat holds the
+// registration lock. That chat does the work; this one never waits for it and
+// checks again next time.
+func withLock(dir string, f func(path string) error) (err error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	// Another chat registering the same handler does the work; this one never
-	// waits for it and checks again next time.
 	lock := flock.New(filepath.Join(dir, stampFile+".lock"))
 	locked, err := lock.TryLock()
 	if err != nil {
@@ -134,24 +185,20 @@ func ensure(ctx context.Context, dir, executable, terminal string, h handler) (e
 			err = errors.Join(err, fmt.Errorf("unlock link registration: %w", unlockErr))
 		}
 	}()
+	return f(filepath.Join(dir, stampFile))
+}
 
-	path := filepath.Join(dir, stampFile)
-	prev := loadStamp(path)
-	installErr := replaceHandler(ctx, path, prev, executable, terminal, h)
-	// A chat that ended and cut the install short did not fail: the stamp
-	// is unverified, so the next chat retries.
-	if installErr == nil || ctx.Err() != nil {
+// reportOnce returns err unless the stamp at path shows it was already
+// reported for executable, and records it there. Only the failure changes:
+// the rest of the stamp is whatever was saved before err.
+func reportOnce(path, executable string, err error) error {
+	failure := failureKey(executable, err)
+	s := loadStamp(path)
+	if failure == s.Failure {
 		return nil
 	}
-	failure := failureKey(executable, installErr)
-	if failure == prev.Failure {
-		return nil
-	}
-	// The saved stamp says what changed before the failure: nothing, or the
-	// handler, if replaceHandler got far enough to mark it unverified.
-	failed := loadStamp(path)
-	failed.Failure = failure
-	return errors.Join(installErr, saveStamp(path, failed))
+	s.Failure = failure
+	return errors.Join(err, saveStamp(path, s))
 }
 
 // replaceHandler installs the handler for executable unless prev shows it in
@@ -172,7 +219,7 @@ func replaceHandler(ctx context.Context, path string, prev stamp, executable, te
 	// have deleted it, or a chat with another config directory may have
 	// replaced it and failed midway.
 	if current == want {
-		_, err := os.Stat(target)
+		err := h.present(target, entry)
 		if err == nil {
 			return nil
 		}
@@ -202,7 +249,12 @@ func failureKey(executable string, err error) string {
 	}
 	// JSON would replace invalid UTF-8, and the key would never match again.
 	reason = strings.ToValidUTF8(reason, "")
-	return fmt.Sprintf("%s v%d: %s", executable, handlerVersion, reason)
+	return failurePrefix(executable) + reason
+}
+
+// failurePrefix starts the key of every failure of executable.
+func failurePrefix(executable string) string {
+	return fmt.Sprintf("%s v%d: ", executable, handlerVersion)
 }
 
 // loadStamp treats a missing or corrupt stamp as no registration.

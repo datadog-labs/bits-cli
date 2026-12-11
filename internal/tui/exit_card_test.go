@@ -43,7 +43,7 @@ func openCard(m *Model) {
 
 func drawnView(t *testing.T, m *Model) *uv.ScreenBuffer {
 	t.Helper()
-	buf := uv.NewScreenBuffer(m.width, m.height)
+	buf := uv.NewScreenBuffer(m.terminal.width, m.terminal.height)
 	buf.Method = ansi.GraphemeWidth
 	uv.NewStyledString(m.View().Content).Draw(&buf, buf.Bounds())
 	return &buf
@@ -103,7 +103,7 @@ func TestExitCardHighlightFollowsSelection(t *testing.T) {
 	m.exitCard.buttons.Selected = exitKeepWorking
 	m.relayout()
 	buf := drawnView(t, m)
-	fill := hexOf(m.styles.ExitCard.Selected.GetBackground())
+	fill := hexOf(m.terminal.styles.ExitCard.Selected.GetBackground())
 	quitAt, keepAt := labelAt(t, m, "Quit"), labelAt(t, m, "Keep working")
 	quit := buf.Lines[quitAt.Y][quitAt.X]
 	keep := buf.Lines[keepAt.Y][keepAt.X]
@@ -209,7 +209,7 @@ func TestExitCardFadesBehind(t *testing.T) {
 		if now.Content != was.Content {
 			t.Fatalf("cell %v changed text from %q to %q", at, was.Content, now.Content)
 		}
-		if got, want := hexOf(now.Style.Fg), hexOf(fadeColor(was.Style.Fg, m.styles.Background)); got != want {
+		if got, want := hexOf(now.Style.Fg), hexOf(fadeColor(was.Style.Fg, m.terminal.styles.Background)); got != want {
 			t.Fatalf("cell %v fg = %s, want %s (faded from %s)", at, got, want, hexOf(was.Style.Fg))
 		}
 		if hexOf(now.Style.Fg) != hexOf(was.Style.Fg) {
@@ -223,7 +223,7 @@ func TestExitCardFadesBehind(t *testing.T) {
 
 func TestExitCardMonochromeSkipsFade(t *testing.T) {
 	m := newExitCardModel(t, 120, 40)
-	m.monochrome = true
+	m.terminal.monochrome = true
 	card := openedCardRect(t, m)
 	before := styledText(t, m, card)
 	if len(before) == 0 {
@@ -442,7 +442,7 @@ func clickAt(p image.Point) tea.MouseClickMsg {
 
 func TestExitCardClicks(t *testing.T) {
 	open := func() *Model {
-		m := scrolledFollowModel()
+		m := scrolledFollowModel(t)
 		if m.frame.follow.Empty() {
 			t.Fatal("fixture shows no jump-to-latest control")
 		}
@@ -551,7 +551,7 @@ func pressEsc(m *Model) {
 func startBlockedTurn(t *testing.T) *Model {
 	t.Helper()
 	backend := newCancellableConversationBackend()
-	m := New(agent.New(backend, agent.Config{ConversationID: "old"}))
+	m := New(Config{Engine: agent.New(backend, agent.Config{ConversationID: "old"})})
 	m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
 	setConversationInput(m, "active prompt")
 	_, _ = m.submit()
@@ -579,7 +579,7 @@ func startFork(t *testing.T) *Model {
 	b := &tuiForkBackend{resumeBackend: newResumeBackend()}
 	e := agent.New(b, agent.Config{ConversationID: forkSourceID})
 	t.Cleanup(e.Close)
-	m := New(e)
+	m := New(Config{Engine: e})
 	t.Cleanup(m.Detach)
 	m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
 	if _, cmd := m.dispatchCommand("fork", ""); cmd == nil || m.op.kind != opFork {
@@ -760,8 +760,8 @@ func TestEscOpensExitCardOnlyAtEndOfChain(t *testing.T) {
 
 // scrolledFollowModel scrolls up from the tail and draws once, so the
 // jump-to-latest control is on screen.
-func scrolledFollowModel() *Model {
-	m := followTestModel()
+func scrolledFollowModel(t *testing.T) *Model {
+	m := followTestModel(t)
 	m.resize(60, 30)
 	m.relayout()
 	m.list.ScrollToBottom()
@@ -785,7 +785,7 @@ func TestExitCardOpenClearsHover(t *testing.T) {
 	})
 
 	t.Run("follow control", func(t *testing.T) {
-		m := scrolledFollowModel()
+		m := scrolledFollowModel(t)
 		m.Update(tea.MouseMotionMsg{X: m.frame.follow.Min.X + 1, Y: m.frame.follow.Min.Y + 1})
 		if !m.follow.hover || !m.pointerIsHand {
 			t.Fatalf("fixture is not hovering the control: hover %v, hand %v", m.follow.hover, m.pointerIsHand)
@@ -799,7 +799,7 @@ func TestExitCardOpenClearsHover(t *testing.T) {
 }
 
 func TestExitCardOpenDropsStaleFollowPress(t *testing.T) {
-	m := scrolledFollowModel()
+	m := scrolledFollowModel(t)
 	m.Update(clickAt(m.frame.follow.Min.Add(image.Pt(1, 1))))
 	if m.follow.pressed.Empty() {
 		t.Fatal("fixture did not press the control")
@@ -825,7 +825,7 @@ func TestExitCardSuppressesHandWhileOpen(t *testing.T) {
 	})
 
 	t.Run("follow control", func(t *testing.T) {
-		m := scrolledFollowModel()
+		m := scrolledFollowModel(t)
 		openCard(m)
 		m.follow.hover = true
 		m.reconcilePointerShape()
@@ -879,7 +879,7 @@ func TestSubmitExitWordOpensCardWithoutSending(t *testing.T) {
 
 func TestSubmitExitWordWithAttachmentSends(t *testing.T) {
 	backend := newCancellableConversationBackend()
-	m := New(agent.New(backend, agent.Config{ConversationID: "old"}))
+	m := New(Config{Engine: agent.New(backend, agent.Config{ConversationID: "old"})})
 	m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
 	t.Cleanup(func() {
 		m.cancelOperation()

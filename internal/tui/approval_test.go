@@ -101,7 +101,7 @@ func TestApprovalDenialContinuesStreaming(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				model := New(agent.New(backend, agent.Config{}), Config{Tools: tools})
+				model := New(Config{Engine: agent.New(backend, agent.Config{}), Tools: tools})
 				model.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
 				setConversationInput(model, "Run the action")
 				_, _ = model.submit()
@@ -139,7 +139,7 @@ func TestApprovalBlursEditorUntilResolved(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	model := New(agent.New(backend, agent.Config{}), Config{Tools: tools})
+	model := New(Config{Engine: agent.New(backend, agent.Config{}), Tools: tools})
 	model.Init() // focuses the editor, starting the cursor blink
 	model.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
 	if !model.editor.Focused() {
@@ -169,7 +169,7 @@ func TestConcealedApprovalIgnoresAllKeysUntilResized(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	model := New(agent.New(backend, agent.Config{}), Config{Tools: tools})
+	model := New(Config{Engine: agent.New(backend, agent.Config{}), Tools: tools})
 	model.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
 	setConversationInput(model, "Run the action")
 	_, _ = model.submit()
@@ -220,7 +220,7 @@ func TestToolApprovalComposerSuppressedInSkipPermissions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	model := New(agent.New(backend, agent.Config{PermissionsMode: agent.ModeSkipPermissions}), Config{Tools: tools})
+	model := New(Config{Engine: agent.New(backend, agent.Config{PermissionsMode: agent.ModeSkipPermissions}), Tools: tools})
 	model.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
 	setConversationInput(model, "Run the action")
 	_, _ = model.submit()
@@ -255,7 +255,7 @@ func TestApprovalPanelResponsiveLayout(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			model := New(agent.New(backend, agent.Config{}), Config{Tools: tools})
+			model := New(Config{Engine: agent.New(backend, agent.Config{}), Tools: tools})
 			model.Update(tea.WindowSizeMsg{Width: width, Height: 24})
 			setConversationInput(model, "Run the action")
 			_, _ = model.submit()
@@ -297,7 +297,7 @@ func TestApprovalPanelResponsiveLayout(t *testing.T) {
 			}
 			if width == 120 {
 				firstLine := strings.Split(plain, "\n")[0]
-				margin := model.styles.Approval.Panel.HorizontalMargin
+				margin := model.terminal.styles.Approval.Panel.HorizontalMargin
 				if got := strings.Index(firstLine, "╭"); got != margin {
 					t.Fatalf("wide panel left offset = %d, want %d:\n%s", got, margin, plain)
 				}
@@ -315,7 +315,7 @@ func TestExecCommandApprovalPanelShowsFullMultilineCommand(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	model := newShell()
+	model := newBareModel(t)
 	model.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
 	model.syncApprovals([]agent.Block{{
 		Kind: assistant.KindToolCall,
@@ -354,7 +354,7 @@ func TestExecCommandApprovalPanelPagesLongCommands(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	model := newShell()
+	model := newBareModel(t)
 	model.Update(tea.WindowSizeMsg{Width: 80, Height: 22})
 	model.syncApprovals([]agent.Block{{
 		Kind: assistant.KindToolCall,
@@ -403,7 +403,7 @@ func TestToolApprovalComposerE2E(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			model := New(agent.New(backend, agent.Config{}), Config{Tools: tools})
+			model := New(Config{Engine: agent.New(backend, agent.Config{}), Tools: tools})
 			model.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
 			setConversationInput(model, "Run the action")
 			_, _ = model.submit()
@@ -425,7 +425,7 @@ func TestToolApprovalComposerE2E(t *testing.T) {
 			if i < 0 {
 				t.Fatalf("no approval choice labeled %q", tt.selection)
 			}
-			wantChip := approvalChoices[i].chip(model.styles.Approval.Selected, false)
+			wantChip := approvalChoices[i].chip(model.terminal.styles.Approval.Selected, false)
 			if !strings.Contains(view, "Permission Required") || !strings.Contains(view, "Run the test action?") || !strings.Contains(approval, wantChip) {
 				t.Fatalf("approval panel not rendered:\n%s", view)
 			}
@@ -469,7 +469,7 @@ func TestApprovalKeepsTranscriptScrollable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	model := newShell()
+	model := newBareModel(t)
 	model.Update(tea.WindowSizeMsg{Width: 80, Height: 40})
 	for i := range 80 {
 		model.notices = append(model.notices, chat.NoticeItem{ID: uint64(i + 1), Notice: chat.Notice{Level: chat.NoticeInfo, Text: fmt.Sprintf("line %d", i)}})
@@ -531,7 +531,7 @@ func TestCtrlXStopsTheToolsFromAnApproval(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	model := New(agent.New(backend, agent.Config{}), Config{Tools: tools})
+	model := New(Config{Engine: agent.New(backend, agent.Config{}), Tools: tools})
 	model.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
 	setConversationInput(model, "Run the action")
 	_, _ = model.submit()
@@ -589,7 +589,7 @@ func TestApprovalFullAccessShowsDisclaimerOnlyWhenFocused(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			model := New(agent.New(backend, agent.Config{}), Config{Tools: tools})
+			model := New(Config{Engine: agent.New(backend, agent.Config{}), Tools: tools})
 			awaitApproval(t, model, width)
 
 			plain := ansi.Strip(model.frame.promptView)
@@ -650,7 +650,7 @@ func TestApprovalNeverAnswersWithAHiddenChoice(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		model := New(agent.New(&approvalBackend{t: t}, agent.Config{}), Config{Tools: tools})
+		model := New(Config{Engine: agent.New(&approvalBackend{t: t}, agent.Config{}), Tools: tools})
 		awaitApproval(t, model, approvalMinWidth)
 		panel := model.approvals[model.shown.callID()].panel
 		if strings.Contains(model.frame.promptView, "Session") {
@@ -744,7 +744,7 @@ func TestApprovalCompactFormKeepsFocusOnEveryChoice(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			model := New(agent.New(backend, agent.Config{}), Config{Tools: tools})
+			model := New(Config{Engine: agent.New(backend, agent.Config{}), Tools: tools})
 			awaitApproval(t, model, size[0])
 			model.Update(tea.WindowSizeMsg{Width: size[0], Height: size[1]})
 
@@ -821,7 +821,7 @@ func TestDraftingOverAnApproval(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			m := New(agent.New(&approvalBackend{t: t}, agent.Config{}), Config{Tools: tools})
+			m := New(Config{Engine: agent.New(&approvalBackend{t: t}, agent.Config{}), Tools: tools})
 			m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
 			setConversationInput(m, "Run the action")
 			_, _ = m.submit()
@@ -867,7 +867,7 @@ func newClickApproval(t *testing.T, width, height int) (*Model, *approvalPrompt)
 	if err != nil {
 		t.Fatal(err)
 	}
-	model := New(agent.New(&approvalBackend{t: t}, agent.Config{}), Config{Tools: tools})
+	model := New(Config{Engine: agent.New(&approvalBackend{t: t}, agent.Config{}), Tools: tools})
 	awaitApproval(t, model, width)
 	model.Update(tea.WindowSizeMsg{Width: width, Height: height})
 	return model, model.approvals[model.shown.callID()].panel

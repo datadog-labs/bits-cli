@@ -34,7 +34,19 @@ func (s *spyBackend) Send(context.Context, any, assistant.SendOptions, func(assi
 // reaches spy.Send and fails with a clear cause instead of nil-panicking first.
 func newModelWithSpy(t *testing.T) *Model {
 	t.Helper()
-	m := New(agent.New(&spyBackend{t: t}, agent.Config{}))
+	m := New(Config{Engine: agent.New(&spyBackend{t: t}, agent.Config{})})
 	m.editor.Focus()
+	return m
+}
+
+// newBareModel is a chat model on a backend that reports nothing about
+// itself, for tests of layout and input. Like a model before its first
+// update, it has no event pump, and its startup reads count as done so a test
+// starts them explicitly. A test that reaches the backend fails.
+func newBareModel(t *testing.T) *Model {
+	m := newShell()
+	m.engine = agent.New(&spyBackend{t: t}, agent.Config{})
+	t.Cleanup(m.engine.Close)
+	m.resume.started, m.skillMenu.started = true, true
 	return m
 }

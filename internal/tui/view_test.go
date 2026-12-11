@@ -69,7 +69,7 @@ func TestLayoutTilesTheScreen(t *testing.T) {
 		{"task under a replacing tool UI", 80, 24, []func(*Model){tasks(2), toolUI}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			m := newShell()
+			m := newBareModel(t)
 			m.Update(tea.WindowSizeMsg{Width: tc.width, Height: tc.height})
 			for _, setup := range tc.setup {
 				setup(m)
@@ -141,8 +141,7 @@ func TestChatFooterRendersBelowEditor(t *testing.T) {
 	t.Cleanup(func() { _ = ws.Close() })
 
 	m := New(
-		agent.New(&spyBackend{t: t}, agent.Config{}),
-		Config{Workspace: ws},
+		Config{Engine: agent.New(&spyBackend{t: t}, agent.Config{}), Workspace: ws},
 	)
 	_ = m.editor.Focus()
 	m.state.Usage = &assistant.Usage{TokensUsed: 330_000}
@@ -233,7 +232,7 @@ func TestFrameAtClassifiesEveryRow(t *testing.T) {
 // Without local access the footer names the missing workspace instead of
 // dropping the slot.
 func TestChatFooterWithoutWorkspace(t *testing.T) {
-	m := newShell()
+	m := newBareModel(t)
 	m.mode = ModeChat
 	m.resize(80, 24)
 	if footer := ansi.Strip(m.chatFooter()); !strings.Contains(footer, noWorkspaceLabel) {
@@ -253,7 +252,7 @@ func TestChatFooterUsesSecondaryText(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			theme := styles.Default(test.isDark)
-			m := newShell()
+			m := newBareModel(t)
 			m.applyStyles(theme)
 			m.mode = ModeChat
 			m.resize(80, 24)

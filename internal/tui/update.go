@@ -10,7 +10,6 @@ import (
 	"unicode"
 
 	tea "charm.land/bubbletea/v2"
-	"github.com/charmbracelet/colorprofile"
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/datadog-labs/bits-cli/internal/agent"
@@ -20,7 +19,6 @@ import (
 	"github.com/datadog-labs/bits-cli/internal/tui/cards"
 	"github.com/datadog-labs/bits-cli/internal/tui/chat"
 	conversationview "github.com/datadog-labs/bits-cli/internal/tui/conversations"
-	loginui "github.com/datadog-labs/bits-cli/internal/tui/login"
 	"github.com/datadog-labs/bits-cli/internal/tui/splash"
 	"github.com/datadog-labs/bits-cli/internal/viz"
 )
@@ -50,13 +48,8 @@ const selectionAutoScrollInterval = 25 * time.Millisecond
 
 // engineEventMsg carries one event of the engine subscription into Update.
 type (
-	engineEventMsg   struct{ ev agent.Event }
-	selectionTickMsg struct{ token uint64 }
-	engineReadyMsg   struct {
-		generation uint64
-		engine     *agent.Engine
-		err        error
-	}
+	engineEventMsg       struct{ ev agent.Event }
+	selectionTickMsg     struct{ token uint64 }
 	browserOpenResultMsg struct {
 		epoch   uint64
 		url     string
@@ -118,13 +111,10 @@ const (
 	focusPrompt                // a tool approval or a tool's UI is shown (see prompt), unless the user drafts
 	focusPicker                // the /resume conversation picker
 	focusStatus                // the local /status document
-	focusLogin                 // startup OAuth
 )
 
 func (m *Model) focus() focus {
 	switch m.mode {
-	case ModeLogin:
-		return focusLogin
 	case ModeConversations:
 		return focusPicker
 	case ModeStatus:
@@ -143,8 +133,8 @@ func (m *Model) focus() focus {
 // reconcileFocus makes the editor's focus (and thus its cursor/blink) match the
 // current input owner. Called once at the end of Update so every state change
 // reconciles uniformly: the editor blinks only while it owns input and stays
-// dark — ignoring keys and pastes — whenever the approval, picker, or login
-// owns it. It returns the blink command on the transition back into input.
+// dark — ignoring keys and pastes — whenever the approval or picker owns
+// it. It returns the blink command on the transition back into input.
 func (m *Model) reconcileFocus() tea.Cmd {
 	want := m.focus() == focusEditor
 	if want == m.editor.Focused() {
@@ -204,13 +194,18 @@ func (m *Model) reconcilePointerShape() tea.Cmd {
 // follows from state — geometry, animations, editor focus, pointer shape — in
 // one place, so no handler has to remember to relayout.
 func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
-	m.updateTerminal(msg)
-	if cmd, ok := m.widgets.images.Handle(msg); ok {
+	if cmd, ok := m.terminal.images.Handle(msg); ok {
 		return m, cmd
 	}
+	// After logout only the image queue drains before quitting; nothing may
+	// start again against the deleted credentials.
+	if m.loggedOut {
+		return m, nil
+	}
+	m.terminal.update(msg)
 	// ctrl+c wins over every chat surface and skips reconciliation (we are
-	// tearing down). Login handles its own ctrl+c.
-	if key, ok := msg.(tea.KeyPressMsg); ok && m.mode != ModeLogin {
+	// tearing down).
+	if key, ok := msg.(tea.KeyPressMsg); ok {
 		if key.String() != "ctrl+c" {
 			m.quitConfirm.armed = false
 		} else if m.ctrlCQuits() {
@@ -221,33 +216,23 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	var cmd tea.Cmd
 	switch msg := msg.(type) {
 	case tea.FocusMsg, tea.BlurMsg, terminalTickMsg:
-		// Terminal events are handled above, including during login.
+		// Terminal events are handled above.
 	case viz.Completion:
 		if page := m.widgets.apply(msg); page != "" {
 			cmd = m.openBrowser(page, "")
 		}
-	case uv.PrimaryDeviceAttributesEvent:
-		if m.graphics.ObserveDeviceAttributes() && !m.widgets.closed {
-			cmd = m.widgets.images.Enqueue(splash.Transmit())
+	case uv.PrimaryDeviceAttributesEvent, tea.TerminalVersionMsg, uv.KittyGraphicsEvent, tea.ColorProfileMsg:
+		if m.terminal.observe(msg) && !m.widgets.closed {
+			cmd = m.terminal.images.Enqueue(splash.Transmit())
 		}
-	case tea.TerminalVersionMsg:
-		m.graphics.ObserveTerminalVersion(msg.Name)
-	case uv.KittyGraphicsEvent:
-		// Replies can arrive in any mode, login included.
-		m.graphics.Observe(msg, splash.ImageID)
-	case tea.ColorProfileMsg:
-		// Arrives in any mode. Selection is the only paint that needs it: when
-		// colors are off, ultraviolet drops Fg and Bg but keeps attributes.
-		m.monochrome = msg.Profile == colorprofile.NoTTY || msg.Profile == colorprofile.ASCII
-		m.graphics.ObserveColorProfile(msg.Profile)
 	case quitConfirmExpiredMsg:
 		m.expireQuitConfirm(msg)
 	case recentConversationsMsg:
 		m.applyRecentConversations(msg)
+	case attentionMsg:
+		m.applyAttention(msg)
 	default:
 		switch {
-		case m.mode == ModeLogin:
-			cmd = m.updateLogin(msg)
 		case isCtrlC(msg):
 			cmd = m.handleCtrlC()
 		case m.frame.tooSmall && isUserInput(msg):
@@ -263,10 +248,6 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			_, cmd = m.dispatch(msg)
 		}
 	}
-	if m.mode == ModeLogin {
-		return m, tea.Batch(cmd, m.syncTerminalStatus())
-	}
-
 	// The preview follows the menu however its items change: a key, or
 	// search results arriving.
 	loadSkillMenu, loadOffer, preview := m.syncClientSkills(), m.syncResume(), m.syncEntityPreview()
@@ -511,9 +492,6 @@ func (m *Model) openConversationInBrowser() tea.Cmd {
 	if strings.TrimSpace(m.state.ConversationID) == "" {
 		return m.postNotice(notice(chat.NoticeWarn, nil, "Start a conversation before using /web."))
 	}
-	if m.engine == nil {
-		return m.postNotice(notice(chat.NoticeError, nil, "This conversation has no Datadog web site."))
-	}
 	target, err := browser.ConversationURL(m.engine.WebOrigin(), m.state.ConversationID)
 	if err != nil {
 		return m.postNotice(notice(chat.NoticeError, err, "Could not build a web link for this conversation."))
@@ -522,9 +500,6 @@ func (m *Model) openConversationInBrowser() tea.Cmd {
 }
 
 func (m *Model) openSettingsInBrowser() tea.Cmd {
-	if m.engine == nil {
-		return m.postNotice(notice(chat.NoticeError, nil, "Assistant settings have no Datadog web site."))
-	}
 	target, err := browser.SettingsURL(m.engine.WebOrigin())
 	if err != nil {
 		return m.postNotice(notice(chat.NoticeError, err, "Could not build a web link for Assistant settings."))
@@ -842,79 +817,6 @@ func (m *Model) applyRunEvent(ev agent.Event) tea.Cmd {
 	return cmd
 }
 
-func (m *Model) updateLogin(msg tea.Msg) tea.Cmd {
-	switch msg := msg.(type) {
-	case tea.WindowSizeMsg:
-		m.width, m.height = msg.Width, msg.Height
-	case tea.BackgroundColorMsg:
-		m.setDarkBackground(msg.IsDark())
-	case loginui.CompletedMsg:
-		if m.startupTask.running() || m.startupStopping {
-			return nil
-		}
-		factory := m.engineFactory
-		factoryCtx, generation := m.startupTask.start(m.startupCtx, 0)
-		return func() tea.Msg {
-			if factory == nil {
-				return engineReadyMsg{generation: generation, err: errors.New("authenticated chat is unavailable")}
-			}
-			engine, err := factory(factoryCtx)
-			return engineReadyMsg{generation: generation, engine: engine, err: err}
-		}
-	case engineReadyMsg:
-		// stopStartup advances the generation, so a stopped factory's result drops.
-		if msg.generation != m.startupTask.gen {
-			return nil
-		}
-		m.startupTask.done()
-		if msg.err != nil {
-			m.startupErr = msg.err
-			return tea.Quit
-		}
-		if msg.engine == nil {
-			m.startupErr = errors.New("authenticated chat returned no engine")
-			return tea.Quit
-		}
-		m.attach(msg.engine)
-		if m.entitySearcher == nil {
-			m.entitySearcher = msg.engine
-		}
-		m.loginModel = nil
-		m.engineFactory = nil
-		m.startupCtx = nil
-		if m.width > 0 {
-			m.editor.SetWidth(m.width)
-			m.list.SetWidth(m.width)
-		}
-		m.setMode(ModeChat)
-		return m.initChat()
-	}
-
-	if m.loginModel == nil {
-		m.startupErr = errors.New("startup login is unavailable")
-		return tea.Quit
-	}
-	next, cmd := m.loginModel.Update(msg)
-	if loginModel, ok := next.(*loginui.Model); ok {
-		m.loginModel = loginModel
-	}
-	if key, ok := msg.(tea.KeyPressMsg); ok && key.String() == "ctrl+c" {
-		m.stopStartup()
-	}
-	if m.loginModel.Canceled() {
-		m.stopStartup()
-	}
-	return cmd
-}
-
-func (m *Model) stopStartup() {
-	if m.startupStopping {
-		return
-	}
-	m.startupStopping = true
-	m.startupTask.stop()
-}
-
 // handleKey routes a keypress to the surface that owns input. Global quit is
 // handled earlier in Update.
 //
@@ -1009,12 +911,9 @@ func (m *Model) handleEditorKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 // editKey handles a key for the composer itself: its controls, the offers,
 // submission, and editing.
 func (m *Model) editKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
-	if m.editor.ControlKey(msg.String()) {
-		return m, nil
-	}
-
-	// The offers are only visible with an empty composer, so these keys have no
-	// competing meaning: submit() already no-ops on empty input.
+	// The offers are only visible with an empty composer and idle engine, so
+	// these keys have no competing meaning: submit() no-ops on empty input and
+	// the editor has no chips or queued prompts to Tab through.
 	if m.showUpgrade() {
 		switch msg.String() {
 		case "up":
@@ -1027,7 +926,7 @@ func (m *Model) editKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			return m, m.chooseUpgrade()
 		}
 	}
-	if m.showResume() {
+	if m.attentionVisibleRows() > 0 || m.showResume() {
 		key := msg.String()
 		switch key {
 		case "up", "down":
@@ -1035,13 +934,25 @@ func (m *Model) editKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			if key == "up" {
 				delta = -1
 			}
-			m.resume.move(delta, m.resumeVisibleRows())
+			m.moveWelcome(delta)
 			return m, nil
+		case "tab", "shift+tab":
+			if m.attentionVisibleRows() > 0 && m.resumeFocusable() {
+				m.toggleWelcomeSection()
+				return m, nil
+			}
 		case "enter":
+			if m.attentionFocused() {
+				return m, m.openAttention(m.attention.items[m.attentionIndex()])
+			}
 			if id, ok := m.resume.selectedID(); ok {
 				return m, m.resumeSelectedConversation(id)
 			}
 		}
+	}
+
+	if m.editor.ControlKey(msg.String()) {
+		return m, nil
 	}
 
 	switch msg.String() {
@@ -1100,7 +1011,7 @@ func (m *Model) handlePromptKey(msg tea.KeyPressMsg) tea.Cmd {
 }
 
 func (m *Model) resumePendingTools() tea.Cmd {
-	if m.engine == nil || m.op.busy() {
+	if m.op.busy() {
 		return nil
 	}
 	m.engine.SettleRestoredTools(m.tools)
@@ -1161,15 +1072,15 @@ func (m *Model) applyEvent(ev agent.Event) tea.Cmd {
 // cannot paint color keeps attributes but loses Fg and Bg, which would leave a
 // selection indistinguishable, so those fall back to reverse video.
 func (m *Model) selectionCellStyle() uv.Style {
-	if m.monochrome {
+	if m.terminal.monochrome {
 		return uv.Style{Attrs: uv.AttrReverse}
 	}
-	return uv.Style{Fg: m.styles.Selection.Foreground, Bg: m.styles.Selection.Background}
+	return uv.Style{Fg: m.terminal.styles.Selection.Foreground, Bg: m.terminal.styles.Selection.Background}
 }
 
 // setDarkBackground adapts styles to the detected terminal background.
 func (m *Model) setDarkBackground(isDark bool) {
-	if isDark == m.styles.IsDark {
+	if isDark == m.terminal.styles.IsDark {
 		return
 	}
 	m.applyStyles(m.theme(isDark))
@@ -1178,7 +1089,7 @@ func (m *Model) setDarkBackground(isDark bool) {
 func (m *Model) resize(w, h int) {
 	m.selection.clear()
 	m.follow = followControl{}
-	m.width, m.height = w, h
+	m.terminal.width, m.terminal.height = w, h
 	m.editor.SetWidth(w)
 	m.list.SetWidth(w)
 	if m.picker != nil {

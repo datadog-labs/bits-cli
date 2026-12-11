@@ -34,7 +34,7 @@ type statusClosedMsg struct{ generation uint64 }
 func (m *Model) openStatus() tea.Cmd {
 	statusContext, generation := m.statusTask.start(context.Background(), 0)
 	m.statusIdentity = "collecting…"
-	m.status.SetSize(m.width, m.height)
+	m.status.SetSize(m.terminal.width, m.terminal.height)
 	m.status.Open(m.statusRuntime())
 	m.setMode(ModeStatus)
 	// Read on the event loop: /cd replaces the workspace there.
@@ -50,9 +50,6 @@ func (m *Model) openStatus() tea.Cmd {
 		}
 	}
 	identityCommand := func() tea.Msg {
-		if engine == nil {
-			return statusIdentityMsg{generation: generation, err: agent.ErrCurrentUserUnsupported}
-		}
 		identity, err := engine.CurrentUser(statusContext)
 		return statusIdentityMsg{generation: generation, identity: identity, err: err}
 	}
@@ -116,16 +113,13 @@ func (m *Model) syncStatus() {
 }
 
 func (m *Model) statusRuntime() statusview.Runtime {
-	var runtime agent.RuntimeStatus
-	if m.engine != nil {
-		runtime = m.engine.Status()
-	}
+	runtime := m.engine.Status()
 	authenticationState := runtime.Backend.AuthenticationState
 	if m.authStateOverride != "" {
 		authenticationState = m.authStateOverride
 	}
 	permissionsMode := ""
-	if m.engine != nil && m.tools != nil {
+	if m.tools != nil {
 		permissionsMode = string(m.engine.PermissionsMode())
 	}
 	return statusview.Runtime{
@@ -262,9 +256,6 @@ func (m *Model) markConnected() {
 	m.connectivity = statusview.ConnectivityConnected
 	// A failure outlives successes from the operation that observed it.
 	if m.authStateOverride == authStateFailed && m.op.gen <= m.authFailureGeneration {
-		return
-	}
-	if m.engine == nil {
 		return
 	}
 	backend := m.engine.Status().Backend

@@ -5,12 +5,11 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/datadog-labs/bits-cli/internal/agent"
 	"github.com/datadog-labs/bits-cli/internal/assistant"
 )
 
-func lookupMonitor(ctx context.Context, engine *agent.Engine, r Ref) (Card, error) {
-	m, err := engine.LookupMonitor(ctx, r.Key)
+func lookupMonitor(ctx context.Context, catalog Catalog, r Ref) (Card, error) {
+	m, err := catalog.LookupMonitor(ctx, r.Key)
 	if err != nil {
 		return Card{}, err
 	}
@@ -33,7 +32,7 @@ func monitorCard(m assistant.Monitor, now time.Time) Card {
 		}
 		text := m.State
 		if !m.Since.IsZero() {
-			text += " for " + elapsed(now.Sub(m.Since))
+			text += " for " + Elapsed(now.Sub(m.Since))
 		}
 		c.Status = &Status{Text: text, Tone: tone}
 	}

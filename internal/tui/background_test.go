@@ -8,8 +8,6 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 
-	"github.com/datadog-labs/bits-cli/internal/agent"
-	"github.com/datadog-labs/bits-cli/internal/agent/fake"
 	loginui "github.com/datadog-labs/bits-cli/internal/tui/login"
 	"github.com/datadog-labs/bits-cli/internal/tui/styles"
 )
@@ -26,10 +24,7 @@ func TestViewsPaintTheThemeBackground(t *testing.T) {
 		{name: "light", terminal: "#FFFFFF", want: styles.Default(false).Background},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			root := NewWithLogin(context.Background(), loginui.New(context.Background(), nil),
-				func(context.Context) (*agent.Engine, error) {
-					return agent.New(fake.New(), agent.Config{}), nil
-				})
+			root := NewStartup(context.Background(), nil, loginui.New(context.Background(), nil), newFakeChat)
 
 			_, _ = root.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
 			_, _ = root.Update(tea.BackgroundColorMsg{Color: lipgloss.Color(test.terminal)})
@@ -42,14 +37,16 @@ func TestViewsPaintTheThemeBackground(t *testing.T) {
 			if cmd == nil {
 				t.Fatal("login completion produced no command")
 			}
-			if _, initCmd := root.Update(startupEngineResult(t, cmd)); initCmd == nil {
-				t.Fatal("engine result did not initialize chat")
+			model, initCmd := root.Update(startupChatResult(t, cmd))
+			if initCmd == nil {
+				t.Fatal("chat result did not initialize chat")
 			}
-			if root.mode != ModeChat {
-				t.Fatalf("mode = %v, want ModeChat", root.mode)
+			chat, ok := model.(*Model)
+			if !ok || chat.mode != ModeChat {
+				t.Fatalf("model = %T, want the chat in ModeChat", model)
 			}
 
-			if got := root.View().BackgroundColor; got != test.want {
+			if got := chat.View().BackgroundColor; got != test.want {
 				t.Errorf("chat view background = %v, want %v", got, test.want)
 			}
 		})
@@ -60,10 +57,7 @@ func TestViewsPaintTheThemeBackground(t *testing.T) {
 // reply: the background must rebuild with the rest of the theme, not stay on
 // the dark default.
 func TestBackgroundFollowsTerminalModeChange(t *testing.T) {
-	root := NewWithLogin(context.Background(), loginui.New(context.Background(), nil),
-		func(context.Context) (*agent.Engine, error) {
-			return agent.New(fake.New(), agent.Config{}), nil
-		})
+	root := NewStartup(context.Background(), nil, loginui.New(context.Background(), nil), newFakeChat)
 	_, _ = root.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
 
 	_, _ = root.Update(tea.BackgroundColorMsg{Color: lipgloss.Color("#000000")})

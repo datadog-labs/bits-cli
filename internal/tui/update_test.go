@@ -26,7 +26,8 @@ func TestMarkdownLinkClickOpensDatadogPages(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			var opened []string
-			m := New(agent.New(&spyBackend{t: t, webOrigin: test.origin}, agent.Config{}), Config{
+			m := New(Config{
+				Engine:  agent.New(&spyBackend{t: t, webOrigin: test.origin}, agent.Config{}),
 				OpenURL: func(_ context.Context, u string) error { opened = append(opened, u); return nil },
 			})
 			defer m.Detach()

@@ -112,7 +112,7 @@ func drainConversationRemote(t *testing.T, m *Model) {
 }
 
 func TestCompletedTurnAppliesFinalTranscriptSnapshot(t *testing.T) {
-	m := New(agent.New(&streamingConversationBackend{}, agent.Config{}))
+	m := New(Config{Engine: agent.New(&streamingConversationBackend{}, agent.Config{})})
 	setConversationInput(m, "prompt")
 	_, _ = m.submit()
 	drainConversationRemote(t, m)
@@ -144,7 +144,7 @@ func (b *duplexConversationBackend) SubmitToolResults(context.Context, []assista
 func TestCanceledTurnRetainsConversationHandle(t *testing.T) {
 	backend := newCancellableConversationBackend()
 	backend.messages = []assistant.Message{assistant.AssistantMessage("answer", assistant.TextContent("partial answer"))}
-	m := New(agent.New(&duplexConversationBackend{backend}, agent.Config{}))
+	m := New(Config{Engine: agent.New(&duplexConversationBackend{backend}, agent.Config{})})
 	setConversationInput(m, "prompt")
 	_, _ = m.submit()
 	waitSignal(t, backend.sendStarted)
@@ -191,7 +191,7 @@ func TestNewAndClearResetConversationStateLocally(t *testing.T) {
 
 func TestNewDuringActiveTurnCancelsOnceAndDrainsBeforeReset(t *testing.T) {
 	backend := newCancellableConversationBackend()
-	m := New(agent.New(backend, agent.Config{ConversationID: "old"}))
+	m := New(Config{Engine: agent.New(backend, agent.Config{ConversationID: "old"})})
 	setConversationInput(m, "active prompt")
 	_, _ = m.submit()
 	waitSignal(t, backend.sendStarted)
@@ -226,7 +226,7 @@ func TestNewDuringActiveTurnCancelsOnceAndDrainsBeforeReset(t *testing.T) {
 func TestNewDuringHistoryLoadingCancelsAndDrains(t *testing.T) {
 	backend := newCancellableConversationBackend()
 	engine := agent.New(backend, agent.Config{ConversationID: resumeConversationID})
-	m := New(engine)
+	m := New(Config{Engine: engine})
 	ctx, cancel := context.WithCancel(context.Background())
 	m.chatPhase = chat.PhaseLoading
 	m.begin(opRestore, cancel)
@@ -247,7 +247,7 @@ func TestNewDuringHistoryLoadingCancelsAndDrains(t *testing.T) {
 
 func TestNewAfterCancellationDoesNotCancelTwice(t *testing.T) {
 	backend := newCancellableConversationBackend()
-	m := New(agent.New(backend, agent.Config{ConversationID: "old"}))
+	m := New(Config{Engine: agent.New(backend, agent.Config{ConversationID: "old"})})
 	setConversationInput(m, "active prompt")
 	_, _ = m.submit()
 	waitSignal(t, backend.sendStarted)
@@ -291,7 +291,7 @@ func TestEscStopsTheTurnInTheConversation(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			backend := &stoppableConversationBackend{cancellableConversationBackend: newCancellableConversationBackend()}
 			backend.messages = tc.messages
-			m := New(agent.New(backend, agent.Config{}))
+			m := New(Config{Engine: agent.New(backend, agent.Config{})})
 			setConversationInput(m, "prompt")
 			_, _ = m.submit()
 			waitSignal(t, backend.sendStarted)
@@ -310,7 +310,7 @@ func TestEscStopsTheTurnInTheConversation(t *testing.T) {
 
 // A failed turn has ended once its error shows, so /new resets at once.
 func TestNewAfterFailedTurnClearsError(t *testing.T) {
-	m := New(agent.New(&failedConversationBackend{err: errors.New("turn failed")}, agent.Config{ConversationID: "old"}))
+	m := New(Config{Engine: agent.New(&failedConversationBackend{err: errors.New("turn failed")}, agent.Config{ConversationID: "old"})})
 	setConversationInput(m, "failing prompt")
 	_, _ = m.submit()
 
@@ -326,7 +326,7 @@ func TestNewAfterFailedTurnClearsError(t *testing.T) {
 }
 
 func TestNewRejectsStaleEventsFromPriorConversation(t *testing.T) {
-	m := New(agent.New(&immediateConversationBackend{}, agent.Config{ConversationID: "old"}))
+	m := New(Config{Engine: agent.New(&immediateConversationBackend{}, agent.Config{ConversationID: "old"})})
 	setConversationInput(m, "/new")
 	_, _ = m.submit()
 
@@ -348,7 +348,7 @@ func TestNewRejectsStaleEventsFromPriorConversation(t *testing.T) {
 func TestNewIgnoresInFlightConversationInstallState(t *testing.T) {
 	backend := newResumeBackend()
 	engine := agent.New(backend, agent.Config{})
-	m := New(engine)
+	m := New(Config{Engine: engine})
 	m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
 	backend.histories <- resumeHistoryReply{response: history(assistant.AssistantMessage("old", assistant.TextContent("old transcript")))}
 	conversation, err := engine.LoadConversation(context.Background(), resumeConversationID)
@@ -391,7 +391,7 @@ func TestNewIgnoresInFlightConversationInstallState(t *testing.T) {
 }
 
 func TestOutOfRunStateUpdatesDuringTurn(t *testing.T) {
-	m := New(agent.New(&immediateConversationBackend{}, agent.Config{}))
+	m := New(Config{Engine: agent.New(&immediateConversationBackend{}, agent.Config{})})
 	_, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	m.op = operation{kind: opTurn, run: 1, cancel: cancel}

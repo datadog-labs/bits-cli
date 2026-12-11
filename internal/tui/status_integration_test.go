@@ -98,8 +98,7 @@ func newStatusModelAt(t *testing.T, root string, backend agent.Backend) *Model {
 	}
 	t.Cleanup(func() { _ = ws.Close() })
 	m := New(
-		agent.New(backend, agent.Config{Model: "model-x"}),
-		Config{Tools: tools, Workspace: ws},
+		Config{Engine: agent.New(backend, agent.Config{Model: "model-x"}), Tools: tools, Workspace: ws},
 	)
 	_ = m.editor.Focus()
 	return m
@@ -171,7 +170,7 @@ func TestStatusWithoutLocalAccess(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	m := New(agent.New(&localStatusBackend{t: t}, agent.Config{}), Config{Tools: tools})
+	m := New(Config{Engine: agent.New(&localStatusBackend{t: t}, agent.Config{}), Tools: tools})
 	m.Update(tea.WindowSizeMsg{Width: 96, Height: 40})
 	_, command := m.dispatchCommand("status", "")
 	runStatusLoad(t, m, command)

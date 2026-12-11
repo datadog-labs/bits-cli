@@ -122,7 +122,7 @@ func exitButton(sty styles.ExitCard, label string, highlighted bool) string {
 
 // layoutExitCard centers the card and records where its controls landed.
 func (m *Model) layoutExitCard() (string, image.Rectangle) {
-	sty := m.styles.ExitCard
+	sty := m.terminal.styles.ExitCard
 	selected := m.exitCard.buttons.Selected
 	buttons, rects := components.JoinButtons([]string{
 		exitQuit:        exitButton(sty, exitQuitLabel, selected == exitQuit),
@@ -145,11 +145,11 @@ func (m *Model) layoutExitCard() (string, image.Rectangle) {
 		},
 	}
 	panel := components.NewPanel(sty.Panel)
-	layout := panel.Layout(m.width, m.height, content)
+	layout := panel.Layout(m.terminal.width, m.terminal.height, content)
 	// The compact form shows a key hint instead: its buttons take keys only.
 	placed := []components.PlacedButton[exitChoice]{{Key: exitQuit}, {Key: exitKeepWorking}}
 	m.exitCard.dismiss = image.Rectangle{}
-	if panel.Fits(m.width, m.height, content) {
+	if panel.Fits(m.terminal.width, m.terminal.height, content) {
 		// The buttons are the body's last row.
 		origin := image.Pt(layout.Body.Min.X, layout.Body.Max.Y-1)
 		for n := range placed {
@@ -159,7 +159,7 @@ func (m *Model) layoutExitCard() (string, image.Rectangle) {
 	}
 	m.exitCard.buttons.Place(placed, true)
 	width, height := lipgloss.Size(layout.View)
-	x, y := (m.width-width)/2, (m.height-height)/2
+	x, y := (m.terminal.width-width)/2, (m.terminal.height-height)/2
 	return layout.View, image.Rect(x, y, x+width, y+height)
 }
 

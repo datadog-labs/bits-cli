@@ -6,12 +6,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/datadog-labs/bits-cli/internal/agent"
 	"github.com/datadog-labs/bits-cli/internal/assistant"
 )
 
-func lookupIncident(ctx context.Context, engine *agent.Engine, r Ref) (Card, error) {
-	in, err := engine.LookupIncident(ctx, r.Key)
+func lookupIncident(ctx context.Context, catalog Catalog, r Ref) (Card, error) {
+	in, err := catalog.LookupIncident(ctx, r.Key)
 	if err != nil {
 		return Card{}, err
 	}
@@ -55,7 +54,7 @@ func incidentCard(in assistant.Incident, now time.Time) Card {
 		}
 	}
 	if !in.Created.IsZero() {
-		c.Context = append(c.Context, Span{Text: "declared " + elapsed(now.Sub(in.Created)) + " ago", Tone: Muted})
+		c.Context = append(c.Context, Span{Text: "declared " + Elapsed(now.Sub(in.Created)) + " ago", Tone: Muted})
 	}
 	c.Prompts = []string{"Summarize this incident.", "What changed before this incident started?"}
 	return c

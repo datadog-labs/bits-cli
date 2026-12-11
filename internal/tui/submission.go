@@ -204,7 +204,7 @@ func (m *Model) sendInitialPrompt() tea.Cmd {
 // queueInitialPrompt hands the startup prompt to the engine queue once a
 // restore has ended.
 func (m *Model) queueInitialPrompt() tea.Cmd {
-	if m.initialPrompt == "" || m.engine == nil {
+	if m.initialPrompt == "" {
 		return nil
 	}
 	in := agent.TurnInput{Message: m.initialPrompt}

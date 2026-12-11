@@ -15,6 +15,7 @@ import (
 	"github.com/datadog-labs/bits-cli/internal/auth"
 	"github.com/datadog-labs/bits-cli/internal/site"
 	exectool "github.com/datadog-labs/bits-cli/internal/tools/exec"
+	"github.com/datadog-labs/bits-cli/internal/tui"
 	"github.com/datadog-labs/bits-cli/internal/version"
 	"github.com/datadog-labs/bits-cli/internal/workspace"
 )
@@ -212,7 +213,7 @@ func TestStartupStoredOAuthEntersChatWithConversation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := model.ConversationID(); got != "conversation-1" {
+	if got := model.(*tui.Model).ConversationID(); got != "conversation-1" {
 		t.Fatalf("conversation ID = %q", got)
 	}
 	if got := model.View().Content; strings.Contains(got, "Choose your Datadog site") {

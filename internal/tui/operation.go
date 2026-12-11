@@ -101,9 +101,9 @@ func (t *task) running() bool { return t.cancel != nil }
 // stopBackgroundTasks invalidates independently owned requests before shutdown
 // or credential deletion. File search additionally needs an asynchronous join.
 func (m *Model) stopBackgroundTasks() tea.Cmd {
-	m.startupTask.stop()
 	m.conversationTask.stop()
 	m.resume.task.stop()
+	m.attention.task.stop()
 	m.skillMenu.task.stop()
 	m.skillsLibrary.task.stop()
 	m.statusTask.stop()

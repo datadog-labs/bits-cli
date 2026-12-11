@@ -589,6 +589,33 @@ func TestRejectedAccessTokenRefreshesOnNextRequestWithoutReplay(t *testing.T) {
 	}
 }
 
+func TestRefreshedExpiryUsesWallClock(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		body string
+	}{
+		{"server expiry", `{"access_token":"new-access","refresh_token":"new-refresh","token_type":"Bearer","expires_in":3600}`},
+		{"default expiry", `{"access_token":"new-access","refresh_token":"new-refresh","token_type":"Bearer"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = fmt.Fprint(w, tc.body)
+			}))
+			defer server.Close()
+			initial := expiredSession()
+			store := newMemoryStore(initial)
+			source := testSource(t, initial, store, server.URL, server.Client())
+			if _, err := source.AccessToken(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			if expiry := source.session.Expiry.String(); strings.Contains(expiry, "m=") {
+				t.Fatalf("in-memory expiry keeps a monotonic clock reading: %s", expiry)
+			}
+		})
+	}
+}
+
 func TestRefreshWithoutExpiryDoesNotRotateOnEveryRequest(t *testing.T) {
 	var requests atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
