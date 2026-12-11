@@ -28,7 +28,9 @@ func TestMain(m *testing.M) {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
-	os.Exit(m.Run())
+	code := m.Run()
+	closeSharedUpdateServer()
+	os.Exit(code)
 }
 
 type workflow struct {
@@ -439,7 +441,8 @@ func TestReleaseCheck(t *testing.T) {
 			t.Fatalf("git %v: %v\n%s", args, err, out)
 		}
 	}
-	check := func(dir, tag string) error {
+	check := func(t *testing.T, dir, tag string) error {
+		t.Helper()
 		return command(t, dir, "bash", "scripts/release.sh", "--check", tag).Run()
 	}
 	data, err := os.ReadFile("scripts/release.sh")
@@ -456,7 +459,7 @@ func TestReleaseCheck(t *testing.T) {
 	git(dir, "add", "scripts")
 	git(dir, "commit", "-q", "-m", "init")
 
-	if err := check(dir, "v3.1.4"); err != nil {
+	if err := check(t, dir, "v3.1.4"); err != nil {
 		t.Errorf("first release must accept any tag: %v", err)
 	}
 	git(dir, "tag", "v0.9.0")
@@ -466,16 +469,19 @@ func TestReleaseCheck(t *testing.T) {
 		"v0.10.1": true, "v0.11.0": true, "v1.0.0": true,
 		"v0.10.0": false, "v0.9.1": false, "v0.10.2": false, "v0.12.0": false, "v2.0.0": false,
 	} {
-		if err := check(dir, tag); (err == nil) != ok {
-			t.Errorf("release.sh --check %s: err = %v, want ok = %v", tag, err, ok)
-		}
+		t.Run(tag, func(t *testing.T) {
+			t.Parallel()
+			if err := check(t, dir, tag); (err == nil) != ok {
+				t.Errorf("release.sh --check %s: err = %v, want ok = %v", tag, err, ok)
+			}
+		})
 	}
 
 	// A shallow clone has no tags; the check must fail instead of treating
 	// the tag as a first release.
 	shallow := filepath.Join(t.TempDir(), "shallow")
 	git("", "clone", "-q", "--depth", "1", "--no-tags", "file://"+dir, shallow)
-	if err := check(shallow, "v3.1.4"); err == nil {
+	if err := check(t, shallow, "v3.1.4"); err == nil {
 		t.Error("release.sh --check must fail in a shallow clone")
 	}
 }
@@ -656,8 +662,7 @@ func TestDistArchives(t *testing.T) {
 		t.Skip("fixture uses Unix shell paths and executable stubs")
 	}
 	t.Run("archives", func(t *testing.T) { t.Parallel(); testDistArchives(t, false, "") })
-	t.Run("sbom", func(t *testing.T) { t.Parallel(); testDistArchives(t, true, "") })
-	t.Run("relative DIST_DIR", func(t *testing.T) { t.Parallel(); testDistArchives(t, false, "out") })
+	t.Run("sbom in relative DIST_DIR", func(t *testing.T) { t.Parallel(); testDistArchives(t, true, "out") })
 }
 
 // releaseFixture copies the release scripts into a git repository, with
