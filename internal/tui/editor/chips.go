@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/datadog-labs/bits-cli/internal/tui/components"
+	"github.com/datadog-labs/bits-cli/internal/tui/styles"
 )
 
 // maxExpandedChipRows bounds expanded chips so that, with the text's own cap,
@@ -18,16 +19,26 @@ const maxExpandedChipRows = 4
 // user clicks on.
 type chipRow struct {
 	expanded bool
-	// counted shows the chips only as a count, in a composer too short for
-	// their rows; see SetMaxHeight.
-	counted bool
-	cursor  int
+	fit      chipFit // how much of the chips the composer has room for
+	cursor   int
 	// pointer is the editor-local cell under the mouse.
 	pointer image.Point
 	placed  []components.PlacedChip
 	top     int
 	left    int
 }
+
+// chipFit is how much room SetMaxHeight found for the chips. The expanded
+// rows show only where they fit, and "+N more" is offered only then: in a
+// single row it would expand nothing. A row that does not fit either shows a
+// count, which leaves nothing to target.
+type chipFit uint8
+
+const (
+	chipsExpand  chipFit = iota // the expanded rows fit
+	chipsOneRow                 // only the collapsed row fits
+	chipsCounted                // only a count fits
+)
 
 // ChipsFocused reports whether the keyboard is on an attachment chip.
 func (e *Editor) ChipsFocused() bool { return e.focus == focusAttachments }
@@ -88,7 +99,7 @@ func (e *Editor) hoveredChip() (int, bool) {
 func (e *Editor) chipKey(key string) bool {
 	if e.focus != focusAttachments {
 		if key == "backspace" && e.focusAvailable(focusAttachments) && e.ta.Focused() && !e.menu.open && e.cursorOffset() == 0 {
-			e.focusChip(len(e.attachments) - 1)
+			e.focusChip(e.reachableChips() - 1)
 			return true
 		}
 		return false
@@ -98,7 +109,7 @@ func (e *Editor) chipKey(key string) bool {
 		e.focusChip(max(0, e.chips.cursor-1))
 		return true
 	case "right":
-		if e.chips.cursor < len(e.attachments)-1 {
+		if e.chips.cursor < e.reachableChips()-1 {
 			e.focusChip(e.chips.cursor + 1)
 		} else {
 			e.focus = focusText
@@ -149,17 +160,57 @@ func (e *Editor) removeAttachment(i int) {
 	})
 }
 
-// countChips shows the chips as a count, or as rows again. A count hides
-// them, so the keyboard cannot stay on one, and nothing is left to click.
-func (e *Editor) countChips(counted bool) {
-	if e.chips.counted == counted {
+// fitChips records the room SetMaxHeight found. The keyboard leaves a chip
+// that no longer shows.
+func (e *Editor) fitChips(fit chipFit) {
+	if e.chips.fit == fit {
 		return
 	}
-	e.chips.counted = counted
-	if counted && e.focus == focusAttachments {
+	e.chips.fit = fit
+	e.invalidateBody()
+	if e.focus == focusAttachments && e.chips.cursor >= e.reachableChips() {
 		e.focus = focusText
 	}
-	e.invalidateBody()
+}
+
+// reachableChips is how many chips, from the first, the keyboard can reach:
+// all of them where expanding shows a hidden one, else those shown.
+func (e *Editor) reachableChips() int {
+	switch e.chips.fit {
+	case chipsExpand:
+		return len(e.attachments)
+	case chipsOneRow:
+		e.renderView()
+		return len(slices.DeleteFunc(slices.Clone(e.chips.placed), func(p components.PlacedChip) bool {
+			return p.Index < 0 || p.Index >= len(e.attachments)
+		}))
+	case chipsCounted:
+	}
+	return 0
+}
+
+// chipLayout is what the chips are laid out from: their style, the chips,
+// and the width they wrap at.
+func (e *Editor) chipLayout() (styles.Chip, []components.Chip, int) {
+	chips := make([]components.Chip, len(e.attachments))
+	for i, a := range e.attachments {
+		chips[i] = attachmentChip(a, true)
+	}
+	width := 80
+	if e.width > 0 {
+		width = e.width - e.inputStyle.Block.GetHorizontalFrameSize() - e.inputStyle.PromptWidth()
+	}
+	return e.inputStyle.Chip, chips, width
+}
+
+// expandedChipRows is how many rows the expanded chips take.
+func (e *Editor) expandedChipRows() int {
+	sty, chips, width := e.chipLayout()
+	placed := components.LayoutExpandedChips(sty, chips, width, maxExpandedChipRows, -1)
+	if len(placed) == 0 {
+		return 0
+	}
+	return placed[len(placed)-1].Row + 1
 }
 
 // renderChips lays out and draws the chip rows, recording where each chip
@@ -177,17 +228,9 @@ func (e *Editor) renderChips(animated bool) string {
 	}
 	e.chips.left = block.GetBorderLeftSize() + e.ContentOffset()
 
-	chips := make([]components.Chip, len(e.attachments))
-	for i, a := range e.attachments {
-		chips[i] = attachmentChip(a, true)
-	}
-	width := 80
-	if e.width > 0 {
-		width = e.width - block.GetHorizontalFrameSize() - e.inputStyle.PromptWidth()
-	}
-	sty := e.inputStyle.Chip
+	sty, chips, width := e.chipLayout()
 	indent := sty.Gap.Render(strings.Repeat(" ", e.inputStyle.PromptWidth()))
-	if e.chips.counted {
+	if e.chips.fit == chipsCounted {
 		count := strconv.Itoa(len(e.attachments)) + " attachments"
 		if len(e.attachments) == 1 {
 			count = "1 attachment"
@@ -195,10 +238,20 @@ func (e *Editor) renderChips(animated bool) string {
 		return indent + strings.Join(components.ChipRows(sty, components.LayoutChips(sty, []components.Chip{{Text: components.Choice{Label: count}}}, width, 1, -1)), "\n")
 	}
 	layout := func(active int) []components.PlacedChip {
-		if e.chips.expanded {
+		if e.chips.fit == chipsExpand && e.chips.expanded {
 			return components.LayoutExpandedChips(sty, chips, width, maxExpandedChipRows, active)
 		}
-		return components.LayoutChips(sty, chips, width, 1, active)
+		placed := components.LayoutChips(sty, chips, width, 1, active)
+		if e.chips.fit == chipsOneRow {
+			// "+N more" only counts what does not fit: there is no room to
+			// expand into.
+			for i := range placed {
+				if placed[i].Index == len(chips) {
+					placed[i].Index = -1
+				}
+			}
+		}
+		return placed
 	}
 	e.chips.placed = layout(-1)
 	active := -1

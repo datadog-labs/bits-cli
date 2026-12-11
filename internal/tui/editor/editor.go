@@ -335,15 +335,22 @@ func (e *Editor) resizeTextarea() {
 // drafts, so it does not take rows the parent laid out for something else. It
 // shows between one and maxHeight input rows; compact keeps it at one, so a
 // draft cannot grow into rows a docked prompt needs. Chip rows that would
-// leave no input row show as a single count instead, which fits the shortest
-// screen.
+// leave no input row fall back to the collapsed row, then to a single count,
+// which fits the shortest screen.
 func (e *Editor) SetMaxHeight(height int, compact bool) {
-	e.countChips(false)
-	chrome := e.Height() - e.ta.Height()
-	if len(e.attachments) > 0 && height-chrome < 1 {
-		e.countChips(true)
-		chrome = e.Height() - e.ta.Height()
+	// The rows left beside the border and one input row, measured without
+	// drawing, so an unchanged fit keeps the drawn composer. Chip rows need a
+	// blank row below them; a count does not.
+	fit, room := chipsExpand, height-e.inputStyle.Block.GetVerticalFrameSize()-1
+	switch {
+	case len(e.attachments) == 0 || room >= e.expandedChipRows()+1:
+	case room >= 2:
+		fit = chipsOneRow
+	default:
+		fit = chipsCounted
 	}
+	e.fitChips(fit)
+	chrome := e.Height() - e.ta.Height()
 	rows := min(max(1, height-chrome), maxHeight)
 	if compact {
 		rows = 1
@@ -592,7 +599,7 @@ func (e *Editor) renderView() {
 			// A blank row keeps the chips from crowding the prompt, unless
 			// they are counted for want of rows.
 			gap := "\n\n"
-			if e.chips.counted {
+			if e.chips.fit == chipsCounted {
 				gap = "\n"
 			}
 			content = rows + gap + content
