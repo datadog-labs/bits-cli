@@ -257,6 +257,10 @@ func TestChangeDirectoryReloadsProjectContext(t *testing.T) {
 	// The next turn sends the instructions the notice listed, even once the
 	// file is gone.
 	dir := changeDirectory(t, &local, engine, b, skillDirs, toolSetOn)
+	// The caller closes the workspace it left, as the chat does.
+	if err := original.Close(); err != nil {
+		t.Fatal(err)
+	}
 	toolSet = dir.Tools
 	if want := []string{filepath.Join(b, "CLAUDE.md")}; !slices.Equal(dir.Instructions, want) || dir.Skills != 3 {
 		t.Fatalf("loaded instructions %q and %d skills, want %q and 3", dir.Instructions, dir.Skills, want)
@@ -267,6 +271,9 @@ func TestChangeDirectoryReloadsProjectContext(t *testing.T) {
 	expect("in b", turn(), map[string]bool{"rules of b": true, `name="beta"`: true, `name="gamma"`: true, `name="shared"`: true, "rules of a": false, `name="alpha"`: false})
 
 	toolSet = changeDirectory(t, &local, engine, a, skillDirs, toolSetOn).Tools
+	if err := dir.Workspace.Close(); err != nil {
+		t.Fatal(err)
+	}
 	expect("back in a", turn(), map[string]bool{"rules of a": true, `name="alpha"`: true, "rules of b": false, `name="beta"`: false})
 }
 

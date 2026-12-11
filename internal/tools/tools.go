@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -36,13 +37,25 @@ func NewEditorTools(ws *workspace.Workspace) []agent.Tool {
 	root := ws.Path()
 	r := ws.OSRoot()
 	fsys := ws.FS()
-	return []agent.Tool{
+	editorTools := []agent.Tool{
 		newReadFileTool(fsys, root),
 		newListFilesTool(fsys, root),
 		newGrepFilesTool(fsys, root),
 		newWriteFileTool(r, root, processMutations),
 		newEditFileTool(r, root, processMutations),
 	}
+	for i := range editorTools {
+		handler := editorTools[i].Handler
+		editorTools[i].Handler = func(ctx context.Context, call agent.ToolCall) (agent.ToolResult, error) {
+			release, err := ws.Hold()
+			if err != nil {
+				return agent.ToolResult{}, err
+			}
+			defer release()
+			return handler(ctx, call)
+		}
+	}
+	return editorTools
 }
 
 // NewClientTools returns every local tool available on the current platform.

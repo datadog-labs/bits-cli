@@ -101,13 +101,14 @@ func (m *Model) applyDirectory(msg directoryPreparedMsg) tea.Cmd {
 	if m.mode == ModeStatus {
 		status = m.openStatus()
 	}
-	// The workspace left is closed once its file search has stopped, so
-	// Windows can rename or delete the directory before Bits exits.
+	// The workspace left is closed once its file search and any canceled
+	// file call still running have stopped, so Windows can rename or delete
+	// the directory before Bits exits.
 	release := func() tea.Msg {
 		if closeSearch != nil {
 			closeSearch()
 		}
-		_ = left.Close()
+		_ = left.CloseWhenIdle()
 		return fileSearchClosedMsg{}
 	}
 	return tea.Batch(release, m.loadClientSkillMenu(), status, m.postNotice(changed))
