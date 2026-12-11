@@ -247,6 +247,18 @@ func TestCdWithoutTargetOrDuringATurnChangesNothing(t *testing.T) {
 	if got := latestNotice(m); m.op.busy() || got.Text != "Wait for the current /cd to finish." {
 		t.Fatalf("queued send during /cd: busy = %v, notice = %+v", m.op.busy(), got)
 	}
+	// Resuming waits too, from /resume or the startup offer: the resumed
+	// conversation's tool calls could not replay.
+	for name, resume := range map[string]func(){
+		"/resume": func() { submitInput(t, m, "/resume") },
+		"offer":   func() { m.resumeSelectedConversation("other-conversation") },
+	} {
+		mode := m.mode
+		resume()
+		if got := latestNotice(m); got.Text != "Wait for the current /cd to finish before resuming." || m.picker != nil || m.mode != mode {
+			t.Fatalf("%s during /cd: notice = %+v, picker open = %v, mode = %v", name, got, m.picker != nil, m.mode)
+		}
+	}
 	m.editor.SetQueue(nil, false)
 	m.followUps.picked = "suggested"
 	_, _ = m.updateFollowUps(nil)

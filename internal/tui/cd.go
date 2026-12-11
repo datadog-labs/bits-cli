@@ -104,6 +104,13 @@ func (m *Model) applyDirectory(msg directoryPreparedMsg) tea.Cmd {
 	return tea.Batch(closeSearch, m.loadClientSkillMenu(), status, m.postNotice(changed))
 }
 
+// resumeDuringCdNotice refuses a resume while a /cd target loads: the
+// resumed conversation would replay its pending tool calls, which startTurn
+// refuses then, and nothing would replay them once the /cd ends.
+func resumeDuringCdNotice() chat.Notice {
+	return notice(chat.NoticeWarn, nil, "Wait for the current /cd to finish before resuming.")
+}
+
 // cdFailed reports why /cd could not move to argument.
 func (m *Model) cdFailed(argument string, err error) tea.Cmd {
 	if errors.Is(err, agent.ErrOperationActive) {
