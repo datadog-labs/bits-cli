@@ -107,60 +107,69 @@ func TestDetachEndsTheEngineSubscription(t *testing.T) {
 }
 
 func TestStartupHandoffKeepsOneAltScreenSession(t *testing.T) {
-	t.Parallel()
-	output := &synchronizedBuffer{}
-	loginModel := loginui.New(context.Background(), func(context.Context, string, <-chan string, func(loginui.BrowserStatus)) error {
-		return nil
-	})
-	root := NewStartup(context.Background(), nil, loginModel, newFakeChat)
-	program := tea.NewProgram(root,
-		tea.WithInput(bytes.NewReader(nil)),
-		tea.WithOutput(output),
-		tea.WithWindowSize(80, 24),
-		tea.WithEnvironment([]string{"TERM=xterm-256color"}),
-	)
-	done := make(chan error, 1)
-	go func() {
-		_, err := program.Run()
-		done <- err
-	}()
-	t.Cleanup(program.Kill)
+	synctest.Test(t, func(t *testing.T) {
+		output := &synchronizedBuffer{}
+		loginModel := loginui.New(context.Background(), func(context.Context, string, <-chan string, func(loginui.BrowserStatus)) error {
+			return nil
+		})
+		root := NewStartup(context.Background(), nil, loginModel, func(context.Context) (*Model, error) {
+			m := New(Config{Engine: agent.New(fake.New(), agent.Config{})})
+			t.Cleanup(m.engine.Close)
+			return m, nil
+		})
+		program := tea.NewProgram(root,
+			tea.WithInput(bytes.NewReader(nil)),
+			tea.WithOutput(output),
+			tea.WithWindowSize(80, 24),
+			tea.WithEnvironment([]string{"TERM=xterm-256color"}),
+			tea.WithoutSignalHandler(),
+		)
+		done := make(chan error, 1)
+		go func() {
+			_, err := program.Run()
+			done <- err
+		}()
+		t.Cleanup(program.Kill)
 
-	waitForOutput(t, output, "Choose your Datadog site")
-	program.Send(tea.KeyPressMsg{Code: tea.KeyEnter})
-	waitForOutput(t, output, "Authentication complete")
-	waitForOutput(t, output, "Ask Bits…")
-	program.Quit()
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatal(err)
+		waitForOutput(t, output, "Choose your Datadog site")
+		program.Send(tea.KeyPressMsg{Code: tea.KeyEnter})
+		waitForOutput(t, output, "Authentication complete")
+		waitForOutput(t, output, "Ask Bits…")
+		program.Quit()
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatal(err)
+			}
+		case <-time.After(time.Second):
+			program.Kill()
+			t.Fatal("program did not stop")
 		}
-	case <-time.After(time.Second):
-		program.Kill()
-		t.Fatal("program did not stop")
-	}
+		// Advance the virtual clock past pending Bubble Tea Tick/Blink timers so
+		// their detached command goroutines finish before the synctest bubble exits.
+		time.Sleep(time.Second)
 
-	terminalOutput := output.String()
-	if got := strings.Count(terminalOutput, ansi.SetModeAltScreenSaveCursor); got != 1 {
-		t.Errorf("alternate-screen enters = %d, want 1", got)
-	}
-	if got := strings.Count(terminalOutput, ansi.ResetModeAltScreenSaveCursor); got != 1 {
-		t.Errorf("alternate-screen exits = %d, want one final teardown", got)
-	}
-	plain := ansi.Strip(terminalOutput)
-	loginAt := strings.Index(plain, "Choose your Datadog site")
-	completeAt := strings.Index(plain, "Authentication complete")
-	chatAt := strings.Index(plain, "Ask Bits…")
-	enterAt := strings.Index(terminalOutput, ansi.SetModeAltScreenSaveCursor)
-	rawLoginAt := strings.Index(terminalOutput, "Choose your Datadog site")
-	rawChatAt := strings.Index(terminalOutput, "Ask Bits…")
-	exitAt := strings.Index(terminalOutput, ansi.ResetModeAltScreenSaveCursor)
-	if loginAt < 0 || completeAt <= loginAt || chatAt <= completeAt ||
-		enterAt < 0 || rawLoginAt <= enterAt || rawChatAt <= rawLoginAt || exitAt <= rawChatAt {
-		t.Fatalf("render order login=%d complete=%d chat=%d enter=%d raw-login=%d raw-chat=%d exit=%d",
-			loginAt, completeAt, chatAt, enterAt, rawLoginAt, rawChatAt, exitAt)
-	}
+		terminalOutput := output.String()
+		if got := strings.Count(terminalOutput, ansi.SetModeAltScreenSaveCursor); got != 1 {
+			t.Errorf("alternate-screen enters = %d, want 1", got)
+		}
+		if got := strings.Count(terminalOutput, ansi.ResetModeAltScreenSaveCursor); got != 1 {
+			t.Errorf("alternate-screen exits = %d, want one final teardown", got)
+		}
+		plain := ansi.Strip(terminalOutput)
+		loginAt := strings.Index(plain, "Choose your Datadog site")
+		completeAt := strings.Index(plain, "Authentication complete")
+		chatAt := strings.Index(plain, "Ask Bits…")
+		enterAt := strings.Index(terminalOutput, ansi.SetModeAltScreenSaveCursor)
+		rawLoginAt := strings.Index(terminalOutput, "Choose your Datadog site")
+		rawChatAt := strings.Index(terminalOutput, "Ask Bits…")
+		exitAt := strings.Index(terminalOutput, ansi.ResetModeAltScreenSaveCursor)
+		if loginAt < 0 || completeAt <= loginAt || chatAt <= completeAt ||
+			enterAt < 0 || rawLoginAt <= enterAt || rawChatAt <= rawLoginAt || exitAt <= rawChatAt {
+			t.Fatalf("render order login=%d complete=%d chat=%d enter=%d raw-login=%d raw-chat=%d exit=%d",
+				loginAt, completeAt, chatAt, enterAt, rawLoginAt, rawChatAt, exitAt)
+		}
+	})
 }
 
 // synchronizedBuffer permits deterministic observation while Bubble Tea's
@@ -321,50 +330,59 @@ func TestStartupLoginInitializesConversationRestore(t *testing.T) {
 }
 
 func TestStartupPastedCallbackContinuesIntoChat(t *testing.T) {
-	t.Parallel()
-	output := &synchronizedBuffer{}
-	const callback = "pasted callback address"
-	loginModel := loginui.New(context.Background(), func(ctx context.Context, _ string, callbacks <-chan string, report func(loginui.BrowserStatus)) error {
-		report(loginui.BrowserStatus{
-			AuthorizationURL: "https://app.datadoghq.com/authorize",
-			OpenError:        errors.New("SSH session has no graphical display"),
-		})
-		select {
-		case got := <-callbacks:
-			if got != callback {
-				return fmt.Errorf("unexpected callback %q", got)
+	synctest.Test(t, func(t *testing.T) {
+		output := &synchronizedBuffer{}
+		const callback = "pasted callback address"
+		loginModel := loginui.New(context.Background(), func(ctx context.Context, _ string, callbacks <-chan string, report func(loginui.BrowserStatus)) error {
+			report(loginui.BrowserStatus{
+				AuthorizationURL: "https://app.datadoghq.com/authorize",
+				OpenError:        errors.New("SSH session has no graphical display"),
+			})
+			select {
+			case got := <-callbacks:
+				if got != callback {
+					return fmt.Errorf("unexpected callback %q", got)
+				}
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
 			}
-			return nil
-		case <-ctx.Done():
-			return ctx.Err()
+		})
+		root := NewStartup(context.Background(), nil, loginModel, func(context.Context) (*Model, error) {
+			m := New(Config{Engine: agent.New(fake.New(), agent.Config{})})
+			t.Cleanup(m.engine.Close)
+			return m, nil
+		})
+		program := tea.NewProgram(root,
+			tea.WithInput(bytes.NewReader(nil)),
+			tea.WithOutput(output),
+			tea.WithWindowSize(80, 24),
+			tea.WithEnvironment([]string{"TERM=xterm-256color"}),
+			tea.WithoutSignalHandler(),
+		)
+		done := make(chan error, 1)
+		go func() {
+			_, err := program.Run()
+			done <- err
+		}()
+		t.Cleanup(program.Kill)
+		waitForOutput(t, output, "Choose your Datadog site")
+		program.Send(tea.KeyPressMsg{Code: tea.KeyEnter})
+		waitForOutput(t, output, "Paste the full address")
+		program.Send(tea.PasteMsg{Content: callback})
+		program.Send(tea.KeyPressMsg{Code: tea.KeyEnter})
+		waitForOutput(t, output, "Ask Bits…")
+		program.Quit()
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatal(err)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("program did not stop")
 		}
+		// Advance the virtual clock past pending Bubble Tea Tick/Blink timers so
+		// their detached command goroutines finish before the synctest bubble exits.
+		time.Sleep(time.Second)
 	})
-	root := NewStartup(context.Background(), nil, loginModel, newFakeChat)
-	program := tea.NewProgram(root,
-		tea.WithInput(bytes.NewReader(nil)),
-		tea.WithOutput(output),
-		tea.WithWindowSize(80, 24),
-		tea.WithEnvironment([]string{"TERM=xterm-256color"}),
-	)
-	done := make(chan error, 1)
-	go func() {
-		_, err := program.Run()
-		done <- err
-	}()
-	t.Cleanup(program.Kill)
-	waitForOutput(t, output, "Choose your Datadog site")
-	program.Send(tea.KeyPressMsg{Code: tea.KeyEnter})
-	waitForOutput(t, output, "Paste the full address")
-	program.Send(tea.PasteMsg{Content: callback})
-	program.Send(tea.KeyPressMsg{Code: tea.KeyEnter})
-	waitForOutput(t, output, "Ask Bits…")
-	program.Quit()
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatal(err)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("program did not stop")
-	}
 }
