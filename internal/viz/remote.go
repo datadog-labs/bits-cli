@@ -66,9 +66,12 @@ func (c *remoteClient) Render(ctx context.Context, r Request) Result {
 	now := time.Now()
 	var chart *assistant.Chart
 	var restored *assistant.AppPayload
-	if r.LegacyWidget != nil {
+	switch {
+	case r.LegacyWidget != nil:
 		chart = r.LegacyWidget.Chart(now)
-	} else {
+	case r.Chart != nil:
+		chart = r.Chart
+	default:
 		app, loaded, status := load(ctx, c.api, r)
 		if status.Phase != Succeeded {
 			return Result{Status: status}

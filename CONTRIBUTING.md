@@ -134,7 +134,10 @@ MCP app feature.
 
 `BITS_VIZ=auto` is the default. It uses ddviz for interactive previews when the
 macOS helper is available, and Datadog snapshots otherwise. Snapshots preview
-charts only. Snapshot previews require a
+query-backed charts only: for multi-view `execute_code` results, Bits previews
+up to four charts and, when the app is saved, links any remaining views to the
+conversation; charts built from supplied data (`data_origin: "supplied"`) have
+no snapshot preview or sandbox link. Snapshot previews require a
 Datadog site and login that support the snapshot API. Set `BITS_VIZ=snapshot`
 to use snapshots on any system, or `BITS_VIZ=off` to use browser links only.
 Without terminal image support, ddviz can still open a view in its own panel.

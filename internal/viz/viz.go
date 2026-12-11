@@ -19,6 +19,9 @@ const DatavizURI = "ui://apps/dataviz"
 type Request struct {
 	App          assistant.AppPayload
 	LegacyWidget *assistant.LegacyWidget
+	// Chart targets one fetchable chart inside a multi-view app for server-side
+	// snapshots (NewRemote), without repeating RestoreApp. Local ddviz ignores it.
+	Chart *assistant.Chart
 	// ConversationID and MessageID locate a saved app for RestoreApp.
 	ConversationID, MessageID string
 	Dark                      bool // for snapshots, matching the terminal; ddviz follows macOS

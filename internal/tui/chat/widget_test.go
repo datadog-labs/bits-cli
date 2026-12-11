@@ -120,3 +120,60 @@ func TestWidgetStatusLinesAlignWithTitle(t *testing.T) {
 		})
 	}
 }
+
+func TestWidgetCardsHitTestingAndHover(t *testing.T) {
+	cards := []WidgetView{
+		{Title: "CPU", Image: graphics.Image{Columns: 20, Rows: 4}, Action: WidgetRetry, Link: WidgetWeb, Note: "Timed out"},
+		{Title: "Memory", Image: graphics.Image{Columns: 20, Rows: 4}, Action: WidgetWeb},
+		{Title: "Monitor list", Action: WidgetConversation},
+	}
+	rendered := strings.Split(ansi.Strip(renderWidgetViews(cards, renderContext{width: 60, sty: DefaultStyles(true)})), "\n")
+	// Card 0: 1 header + 4 box + 1 note + 1 link = 7 rows (0..6)
+	// Separator: row 7
+	// Card 1: 1 header + 4 box = 5 rows (8..12)
+	// Separator: row 13
+	// Card 2: 1 header = 1 row (14)
+	if len(rendered) != 15 {
+		t.Fatalf("rendered %d lines, want 15:\n%s", len(rendered), strings.Join(rendered, "\n"))
+	}
+	for _, tc := range []struct {
+		row    int
+		action WidgetAction
+		index  int
+		start  int
+		height int
+	}{
+		{0, WidgetRetry, 0, 0, 7},
+		{5, WidgetRetry, 0, 0, 7},
+		{6, WidgetWeb, 0, 0, 7},
+		{7, WidgetNone, 0, 0, 0},
+		{8, WidgetWeb, 1, 8, 5},
+		{12, WidgetWeb, 1, 8, 5},
+		{13, WidgetNone, 0, 0, 0},
+		{14, WidgetConversation, 2, 14, 1},
+	} {
+		action, index, start, height := widgetCardAt(cards, tc.row, 60)
+		if action != tc.action || index != tc.index || start != tc.start || height != tc.height {
+			t.Errorf("row %d: got (%v, %d, %d, %d), want (%v, %d, %d, %d)", tc.row, action, index, start, height, tc.action, tc.index, tc.start, tc.height)
+		}
+	}
+
+	// Hovering card 1 in a List shades only card 1's rows, not card 0 or card 2.
+	id := agent.BlockID{Key: "multi"}
+	list := NewList()
+	list.SetStyles(DefaultStyles(true))
+	list.SetWidth(60)
+	list.SetHeight(20)
+	list.SetItems([]agent.Block{{ID: id, Kind: assistant.KindApp, Complete: true, App: &assistant.AppPayload{}}})
+	list.SetWidgetViews(map[agent.BlockID][]WidgetView{id: cards})
+
+	list.SetPointer(10, 10) // inside card 1 (rows 8..12)
+	fill, ok := list.hoverFillRows()
+	if !ok || fill.header != 8 || fill.start != 8 || fill.end != 13 {
+		t.Fatalf("hover on card 1 = %+v, ok=%v; want header=8 start=8 end=13", fill, ok)
+	}
+	list.SetPointer(10, 7) // blank separator row
+	if _, ok := list.hoverFillRows(); ok {
+		t.Fatal("separator row should not hover")
+	}
+}

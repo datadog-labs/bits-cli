@@ -2,6 +2,7 @@ package chat
 
 import (
 	"cmp"
+	"slices"
 	"strings"
 
 	"charm.land/lipgloss/v2"
@@ -34,8 +35,9 @@ var widgetSuffix = map[WidgetAction]string{
 
 const conversationLinkLabel = "Open conversation ↗"
 
-// WidgetView is what the transcript draws for an app block. The tui decides
-// it from the app, capabilities and operation state; the list only renders it.
+// WidgetView is one card the transcript draws for an app block. The tui decides
+// the cards from the app, capabilities and operation state; the list only
+// renders them. An empty slice in SetWidgetViews hides the block.
 type WidgetView struct {
 	Title string
 	// Image reserves a full-width band Rows tall when Rows > 0, and paints the
@@ -45,17 +47,61 @@ type WidgetView struct {
 	Note    string // one muted line, such as a failure reason
 	Action  WidgetAction
 	Link    WidgetAction // a separately labeled link below the card
-	Hidden  bool
 }
 
-// animated reports whether the view depends on the frame counter.
-func (v WidgetView) animated() bool { return v.Loading != "" }
+func widgetCardsAnimated(cards []WidgetView) bool {
+	return slices.ContainsFunc(cards, func(v WidgetView) bool { return v.Loading != "" })
+}
+
+// widgetCardAt maps a block-local row to the card it falls on, returning its
+// action, card index, and card row span [start, start+height). Blank separator
+// rows between stacked cards return WidgetNone.
+func widgetCardAt(cards []WidgetView, row, width int) (action WidgetAction, index, start, height int) {
+	pos := 0
+	for i, card := range cards {
+		h := card.height(width)
+		if row < pos+h {
+			return card.actionAt(row-pos, h), i, pos, h
+		}
+		pos += h
+		if i < len(cards)-1 {
+			if row == pos {
+				return WidgetNone, 0, 0, 0
+			}
+			pos++
+		}
+	}
+	return WidgetNone, 0, 0, 0
+}
 
 func (v WidgetView) actionAt(row, height int) WidgetAction {
 	if v.Link != WidgetNone && row == height-1 {
 		return v.Link
 	}
 	return v.Action
+}
+
+func (v WidgetView) height(width int) int {
+	h := 1 + max(0, v.Image.Rows)
+	badged := v.Image.Rows > 0 && v.Loading != "" && max(1, width) >= 3
+	if v.Loading != "" && !badged {
+		h++
+	}
+	if v.Note != "" {
+		h++
+	}
+	if v.Link != WidgetNone {
+		h++
+	}
+	return h
+}
+
+func renderWidgetViews(cards []WidgetView, c renderContext) string {
+	parts := make([]string, len(cards))
+	for i, card := range cards {
+		parts[i] = renderWidgetView(card, c)
+	}
+	return strings.Join(parts, "\n\n")
 }
 
 func renderWidgetView(v WidgetView, c renderContext) string {

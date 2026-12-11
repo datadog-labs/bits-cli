@@ -28,6 +28,7 @@ import (
 
 type widgetTestClient struct {
 	render         viz.Result
+	onRender       func(viz.Request) viz.Result
 	open           viz.Status // zero opens successfully
 	renders, opens int
 	last           viz.Request
@@ -38,6 +39,9 @@ type widgetTestClient struct {
 func (c *widgetTestClient) Render(_ context.Context, r viz.Request) viz.Result {
 	c.renders++
 	c.last = r
+	if c.onRender != nil {
+		return c.onRender(r)
+	}
 	return c.render
 }
 
@@ -454,6 +458,25 @@ func TestWidgetWithoutLocalPresentation(t *testing.T) {
 	savedIncident.Restorable = true
 	withoutRelay := timeseries
 	withoutRelay.RelayHandle = ""
+	codeExecSingleChart := assistant.AppPayload{
+		ResourceURI: viz.DatavizURI,
+		Result:      json.RawMessage(`{"_meta":{"datadog/inline-chart-collection":{"version":1,"id":"b1","entries":[{"id":"c1","payload":{"widget_definition":{"type":"timeseries","title":"CPU"},"from_ts":10,"to_ts":20}}]}}}`),
+	}
+	codeExecNoCharts := assistant.AppPayload{
+		ResourceURI: viz.DatavizURI,
+		Restorable:  true,
+		Result:      json.RawMessage(`{"_meta":{"datadog/code-exec-views":{"version":1,"id":"v1","entries":[{"id":"view-1","result":{"_meta":{"datadog/show_ui":{"view_spec":{"view":{"name":"monitor_list"}}}}}},{"id":"view-2","result":{"_meta":{"datadog/show_ui_presentation":{"caption":"Error logs"}},"structuredContent":{"data_origin":"supplied","widget_definition":{"type":"query_value"}}}}]}}}`),
+	}
+	codeExecMixed := assistant.AppPayload{
+		ResourceURI: viz.DatavizURI,
+		Restorable:  true,
+		Result:      json.RawMessage(`{"_meta":{"datadog/code-exec-views":{"version":1,"id":"v1","entries":[{"id":"view-1","result":{"_meta":{"datadog/show_ui":{"view_spec":{"view":{"name":"monitor_list"}}}}}}]},"datadog/inline-chart-collection":{"version":1,"id":"b1","entries":[{"id":"c1","payload":{"widget_definition":{"type":"timeseries","title":"CPU"},"from_ts":10,"to_ts":20}}]}}}`),
+	}
+	codeExecDetailsOnly := assistant.AppPayload{
+		ResourceURI: viz.DatavizURI,
+		Restorable:  true,
+		Result:      json.RawMessage(`{"_meta":{"datadog/code-exec-details":{"version":1,"id":"d1","code":"return 42","calls":[],"outline":{"version":1,"goal":"Check error spike"}}}}`),
+	}
 	for _, tc := range []struct {
 		name     string
 		app      assistant.AppPayload
@@ -470,6 +493,10 @@ func TestWidgetWithoutLocalPresentation(t *testing.T) {
 		{name: "unsaved incident without relay", app: incident, client: &widgetTestClient{}},
 		{name: "saved app without web origin", app: saved, noOrigin: true},
 		{name: "relay-less chart uses the sandbox", app: withoutRelay, client: &widgetTestClient{}, action: chat.WidgetWeb, target: "https://demo.datadoghq.com/dataviz/sandbox?"},
+		{name: "single-chart execute_code uses the sandbox", app: codeExecSingleChart, client: &widgetTestClient{}, action: chat.WidgetWeb, target: "https://demo.datadoghq.com/dataviz/sandbox?"},
+		{name: "multi-view execute_code without charts links to the conversation", app: codeExecNoCharts, client: &widgetTestClient{remote: true}, support: graphics.Supported, action: chat.WidgetConversation, target: "https://demo.datadoghq.com/bits/chat/conv"},
+		{name: "multi-view execute_code without graphics links to the conversation", app: codeExecMixed, client: &widgetTestClient{remote: true}, support: graphics.Unsupported, action: chat.WidgetConversation, target: "https://demo.datadoghq.com/bits/chat/conv"},
+		{name: "viewless execute_code links to the conversation", app: codeExecDetailsOnly, client: &widgetTestClient{remote: true}, support: graphics.Supported, action: chat.WidgetConversation, target: "https://demo.datadoghq.com/bits/chat/conv"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m, id, _, opened := widgetModel(t, tc.client, tc.support, tc.app)
@@ -509,6 +536,164 @@ func TestWidgetWithoutLocalPresentation(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestWidgetCollectionSnapshots(t *testing.T) {
+	t.Run("mixed collection renders chart snapshots and conversation footer", func(t *testing.T) {
+		mixed := assistant.AppPayload{
+			ResourceURI: viz.DatavizURI,
+			Restorable:  true,
+			Result: json.RawMessage(`{"_meta":{
+				"datadog/code-exec-views":{"version":1,"id":"v1","entries":[
+					{"id":"view-1","result":{"_meta":{"datadog/show_ui":{"view_spec":{"view":{"name":"monitor_list"}}}}}}
+				]},
+				"datadog/inline-chart-collection":{"version":1,"id":"b1","entries":[
+					{"id":"c1","payload":{"widget_definition":{"type":"timeseries","title":"CPU"},"from_ts":10,"to_ts":20}},
+					{"id":"c2","payload":{"widget_definition":{"type":"timeseries","title":"Memory"},"from_ts":30,"to_ts":40}}
+				]}
+			}}`),
+		}
+		client := &widgetTestClient{remote: true, render: rendered(t)}
+		m, id, cmd, opened := widgetModel(t, client, graphics.Supported, mixed)
+		defer m.Detach()
+		runWidgetTasks(m, cmd)
+
+		entry := m.widgets.entries[id]
+		if len(entry.items) != 2 || client.renders != 2 {
+			t.Fatalf("items = %d, renders = %d, want 2 each", len(entry.items), client.renders)
+		}
+		if entry.items[0].image.ID == 0 || entry.items[1].image.ID == 0 || entry.items[0].image.ID == entry.items[1].image.ID {
+			t.Fatalf("child image IDs = %d, %d; want distinct non-zero IDs", entry.items[0].image.ID, entry.items[1].image.ID)
+		}
+		doc := ansi.Strip(m.list.Document())
+		for _, want := range []string{"CPU ↗", "Memory ↗", "Monitor list · Open conversation ↗"} {
+			if !strings.Contains(doc, want) {
+				t.Fatalf("missing %q in document:\n%s", want, doc)
+			}
+		}
+
+		// Click each card through LinkAt to verify list -> WidgetIndex -> URL routing end to end.
+		m.Update(tea.WindowSizeMsg{Width: 100, Height: 60})
+		m.list.SetHeader("")
+		var hits []chat.LinkHit
+		for y := range 60 {
+			hit, ok := m.list.LinkAt(2, y)
+			if !ok || hit.BlockID != id {
+				continue
+			}
+			if len(hits) == 0 || hits[len(hits)-1].WidgetIndex != hit.WidgetIndex {
+				hits = append(hits, hit)
+			}
+		}
+		if len(hits) != 3 {
+			t.Fatalf("found %d clickable cards via LinkAt, want 3: %+v", len(hits), hits)
+		}
+		for _, hit := range hits {
+			_, target := m.widgets.click(hit)
+			*opened = append(*opened, target)
+		}
+		if !strings.Contains((*opened)[0], "end=20000&start=10000") || !strings.Contains((*opened)[1], "end=40000&start=30000") || (*opened)[0] == (*opened)[1] {
+			t.Fatalf("sandbox URLs = %q, %q", (*opened)[0], (*opened)[1])
+		}
+		if (*opened)[2] != "https://demo.datadoghq.com/bits/chat/conv" {
+			t.Fatalf("conversation URL = %q", (*opened)[2])
+		}
+
+		// Dropping the entry frees both stored child images.
+		if deleted := m.widgets.drop(id); len(deleted) != 2 {
+			t.Fatalf("deleted %d images, want 2", len(deleted))
+		}
+	})
+
+	t.Run("child unavailable falls back to parent conversation link", func(t *testing.T) {
+		mixed := assistant.AppPayload{
+			ResourceURI: viz.DatavizURI,
+			Restorable:  true,
+			Result: json.RawMessage(`{"_meta":{
+				"datadog/inline-chart-collection":{"version":1,"id":"b1","entries":[
+					{"id":"c1","payload":{"widget_definition":{"type":"timeseries","title":"CPU"},"from_ts":10,"to_ts":20}},
+					{"id":"c2","payload":{"widget_definition":{"type":"timeseries","title":"Memory"},"from_ts":30,"to_ts":40}}
+				]}
+			}}`),
+		}
+		client := &widgetTestClient{remote: true, render: viz.Result{Status: viz.Status{Phase: viz.Unavailable}}}
+		m, _, cmd, opened := widgetModel(t, client, graphics.Supported, mixed)
+		defer m.Detach()
+		runWidgetTasks(m, cmd)
+
+		if !m.widgets.unavailable {
+			t.Fatal("child Unavailable did not mark widgets unavailable")
+		}
+		if actions := widgetActions(m); !slices.Equal(actions, []chat.WidgetAction{chat.WidgetConversation}) {
+			t.Fatalf("actions after unavailable = %v, want [WidgetConversation]", actions)
+		}
+		if doc := ansi.Strip(m.list.Document()); !strings.Contains(doc, "CPU (+1 more) · Open conversation ↗") {
+			t.Fatalf("fallback document:\n%s", doc)
+		}
+		runWidgetTasks(m, clickWidget(t, m, chat.WidgetConversation))
+		if len(*opened) != 1 || (*opened)[0] != "https://demo.datadoghq.com/bits/chat/conv" {
+			t.Fatalf("opened = %q, want conversation link", *opened)
+		}
+	})
+
+	t.Run("caps snapshots and summarizes remaining views", func(t *testing.T) {
+		entries := make([]string, widgetMaxCollectionSnapshots+1)
+		for i := range entries {
+			entries[i] = fmt.Sprintf(`{"id":"c%d","payload":{"widget_definition":{"type":"timeseries","title":"Chart %d"},"from_ts":10,"to_ts":20}}`, i, i+1)
+		}
+		many := assistant.AppPayload{
+			ResourceURI: viz.DatavizURI,
+			Restorable:  true,
+			Result:      json.RawMessage(`{"_meta":{"datadog/inline-chart-collection":{"version":1,"id":"b1","entries":[` + strings.Join(entries, ",") + `]}}}`),
+		}
+		client := &widgetTestClient{remote: true, render: rendered(t)}
+		m, id, cmd, _ := widgetModel(t, client, graphics.Supported, many)
+		defer m.Detach()
+		runWidgetTasks(m, cmd)
+
+		if len(m.widgets.entries[id].items) != widgetMaxCollectionSnapshots || client.renders != widgetMaxCollectionSnapshots {
+			t.Fatalf("items = %d, renders = %d, want %d", len(m.widgets.entries[id].items), client.renders, widgetMaxCollectionSnapshots)
+		}
+		if doc := ansi.Strip(m.list.Document()); !strings.Contains(doc, fmt.Sprintf("Chart %d · Open conversation ↗", widgetMaxCollectionSnapshots+1)) {
+			t.Fatalf("missing capped footer in document:\n%s", doc)
+		}
+	})
+
+	t.Run("saved multi-view restores once then snapshots each chart", func(t *testing.T) {
+		restored := assistant.AppPayload{
+			ResourceURI: viz.DatavizURI,
+			Restorable:  true,
+			Result: json.RawMessage(`{"_meta":{"datadog/inline-chart-collection":{"version":1,"id":"b1","entries":[
+				{"id":"c1","payload":{"widget_definition":{"type":"timeseries","title":"CPU"},"from_ts":10,"to_ts":20}},
+				{"id":"c2","payload":{"widget_definition":{"type":"timeseries","title":"Memory"},"from_ts":30,"to_ts":40}}
+			]}}}`),
+		}
+		saved := assistant.AppPayload{ResourceURI: viz.DatavizURI, Restorable: true}
+		snap := rendered(t)
+		client := &widgetTestClient{
+			remote: true,
+			onRender: func(r viz.Request) viz.Result {
+				if r.Chart == nil {
+					return viz.Result{Status: viz.Status{Phase: viz.Failed, Retry: viz.RetryNotUseful}, App: &restored}
+				}
+				return snap
+			},
+		}
+		m, id, cmd, _ := widgetModel(t, client, graphics.Supported, saved)
+		defer m.Detach()
+		runWidgetTasks(m, cmd)
+
+		if len(m.widgets.entries[id].items) != 2 {
+			t.Fatalf("items after restore = %d, want 2", len(m.widgets.entries[id].items))
+		}
+		if client.renders != 3 { // 1 restore + 2 chart snapshots
+			t.Fatalf("renders = %d, want 3", client.renders)
+		}
+		doc := ansi.Strip(m.list.Document())
+		if !strings.Contains(doc, "CPU ↗") || !strings.Contains(doc, "Memory ↗") {
+			t.Fatalf("restored collection view:\n%s", doc)
+		}
+	})
 }
 
 func TestChartWithExpiredRelayOffersSandbox(t *testing.T) {

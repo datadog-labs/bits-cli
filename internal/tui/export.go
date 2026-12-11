@@ -104,6 +104,13 @@ func exportTurn(block agent.Block, userLabel string) string {
 
 // appPlaceholder stands in for an app, which an export cannot embed.
 func appPlaceholder(summary assistant.ViewSummary) string {
+	if len(summary.Items) > 0 {
+		lines := make([]string, len(summary.Items))
+		for i, item := range summary.Items {
+			lines[i] = "- " + appPlaceholder(item)
+		}
+		return strings.Join(lines, "\n")
+	}
 	label := "View"
 	if summary.Chart != nil {
 		label = "Chart"

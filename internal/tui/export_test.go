@@ -156,6 +156,20 @@ func TestConversationMarkdown(t *testing.T) {
 			ok:   true,
 		},
 		{
+			name: "execute_code apps",
+			blocks: []agent.Block{
+				exportApp(`{"_meta":{"datadog/inline-chart-collection":{"version":1,"id":"b1","entries":[{"id":"c1","payload":{"widget_definition":{"type":"timeseries","title":"avg:system.cpu.user{*}"},"from_ts":10,"to_ts":20}}]}}}`),
+				exportApp(`{"_meta":{"datadog/code-exec-views":{"version":1,"id":"v1","entries":[{"id":"view-1","source_tool":"search_datadog_monitors","result":{"_meta":{"datadog/show_ui":{"view_spec":{"view":{"name":"monitor_list"}}}}}}]},"datadog/inline-chart-collection":{"version":1,"id":"b1","entries":[{"id":"c1","payload":{"widget_definition":{"type":"timeseries","title":"CPU"},"from_ts":10,"to_ts":20}}]}}}`),
+				exportApp(`{"_meta":{"datadog/code-exec-details":{"version":1,"id":"d1","code":"return 1","calls":[],"outline":{"version":1,"goal":"Investigate error spike"}}}}`),
+				exportApp(`{"_meta":{"datadog/code-exec-details":{"version":1,"id":"d2","code":"return 2","calls":[]}}}`),
+			},
+			want: "**Bits:** _[Chart: avg:system.cpu.user{*}]_" +
+				"\n\n**Bits:**\n\n- _[View: Monitor list]_\n- _[Chart: CPU]_" +
+				"\n\n**Bits:** _[View: Investigate error spike]_" +
+				"\n\n**Bits:** _[View: Code execution]_",
+			ok: true,
+		},
+		{
 			name: "related entities and footer",
 			blocks: []agent.Block{
 				{
