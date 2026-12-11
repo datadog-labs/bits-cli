@@ -114,10 +114,10 @@ those commands. When unset, shell commands inherit the normal environment.
 Tests that contact Datadog are opt-in:
 
 - `BITS_OAUTH_E2E=1` reuses your stored OAuth login.
-- `BITS_VIZ_E2E=1` renders a CPU chart through the Datadog snapshot API. With
-  a built ddviz helper on macOS 13+, it also renders a legacy chart through
-  direct MCP. Set `BITS_VIZ_E2E_APP=conversation/message` to also restore
-  and render that saved app through ddviz. These tests use your stored Bits login.
+- `BITS_VIZ_E2E=1` renders a CPU chart through the Datadog snapshot API. Set
+  `BITS_VIZ_E2E_APP=conversation/message` with a built ddviz helper on macOS
+  13+ to also restore and render that saved app through ddviz. These tests use
+  your stored Bits login.
 - `BITS_ASSISTANT_E2E=1` requires `DD_API_KEY`, `DD_APP_KEY`, and an explicit
   `BITS_E2E_SITE` naming the Datadog API site.
 
@@ -125,12 +125,9 @@ For noninteractive runs, see the [ADEEP delivery documentation](internal/headles
 
 ## Widget previews
 
-Bits shows the Datadog views the assistant attaches to its answers, such as
-charts, incident cards, and monitor lists. Legacy chart definitions still
-render in new turns and saved conversations. The assistant sends MCP apps only
-to the `web_ui` profile for now. To try them, run with the development
-override `BITS_PROFILE=web_ui`; your organization also needs the assistant's
-MCP app feature.
+Bits shows the Datadog MCP apps the assistant attaches to its answers, such as
+charts, incident cards, and monitor lists. Your organization needs the
+assistant's MCP app feature enabled.
 
 `BITS_VIZ=auto` is the default. It uses ddviz for interactive previews when the
 macOS helper is available, and Datadog snapshots otherwise. Snapshots preview
@@ -143,8 +140,8 @@ and saved apps can open their conversation in Datadog. Bits omits a view when
 it has no supported renderer or destination.
 
 When a chart has no time range, snapshots and chart links default to the last
-hour. ddviz loads legacy charts through Datadog MCP and restores saved apps
-through the Assistant API. Opening the conversation link goes directly to the
+hour. ddviz restores saved apps through the Assistant API and relays their
+tool calls through it. Opening the conversation link goes directly to the
 browser.
 
 `BITS_GRAPHICS=auto` (the default) detects inline images, including the startup logo.

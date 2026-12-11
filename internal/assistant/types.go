@@ -411,10 +411,6 @@ const (
 )
 
 const (
-	// ContentWidgetDef is a chart definition sent by older producers and stored
-	// in conversation history. ContentWidget is the earlier title-only tile.
-	ContentWidgetDef = "widget_def"
-	ContentWidget    = "widget"
 	// ContentDashboard is a whole generated dashboard (title + widgets).
 	ContentDashboard = "dashboard"
 	// ContentMemoryContext lists the Context Engine memories the backend added
@@ -614,7 +610,6 @@ type Content struct {
 	Thinking   *ThinkingPayload      // thinking
 	Tool       *ToolPayload          // tool_call, client_tool_call, tool_call_started, tool_call_input_delta, tool_response, client_tool_response
 	Dashboard  *DashboardPayload     // dashboard
-	Widget     *LegacyWidget         // widget_def, widget
 	App        *AppPayload           // mcp_app, mcp_app_saved
 	Progress   *ProgressPayload      // background_task_update
 	Memory     *MemoryContextPayload // memory_context
@@ -713,7 +708,6 @@ func (c *Content) UnmarshalJSON(data []byte) error {
 		ToolName          string            `json:"tool_name"`
 		IsClientSide      *bool             `json:"is_client_side"`
 		PartialJSON       string            `json:"partial_json"`
-		WidgetDef         json.RawMessage   `json:"widget_def"`
 		Widgets           json.RawMessage   `json:"widgets"`
 		Description       string            `json:"description"`
 		LayoutType        string            `json:"layout_type"`
@@ -782,8 +776,6 @@ func (c *Content) UnmarshalJSON(data []byte) error {
 			ReflowType:        a.ReflowType,
 			TemplateVariables: a.TemplateVariables,
 		}
-	case ContentWidgetDef, ContentWidget:
-		c.Widget = decodeLegacyWidget(a.WidgetDef, a.Title)
 	case ContentApp:
 		c.App = &AppPayload{
 			ToolCallID:  a.ToolCallID,
@@ -844,7 +836,6 @@ const (
 	KindToolCall                      // tool_call / client_tool_call / tool_call_started / tool_call_input_delta
 	KindToolResult                    // tool_response / client_tool_response
 	KindDashboard                     // dashboard: whole dashboard, summarize
-	KindWidget                        // widget_def / widget: legacy chart or tile
 	KindApp                           // mcp_app / mcp_app_saved: a Datadog MCP App
 	KindProgress                      // background_task_update: async task progress/final
 	KindMemory                        // memory_context: memories added to the agent's context
@@ -868,8 +859,6 @@ func (c *Content) Kind() ContentKind {
 		return KindToolResult
 	case ContentDashboard:
 		return KindDashboard
-	case ContentWidgetDef, ContentWidget:
-		return KindWidget
 	case ContentApp, ContentAppSaved:
 		return KindApp
 	case ContentBackgroundTaskUpdate:
@@ -902,8 +891,6 @@ func (k ContentKind) String() string {
 		return "tool_result"
 	case KindDashboard:
 		return "dashboard"
-	case KindWidget:
-		return "widget"
 	case KindApp:
 		return "app"
 	case KindProgress:

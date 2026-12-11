@@ -1454,7 +1454,7 @@ func (l *List) ReplaceTranscript(blocks []agent.Block, tasks []agent.Task, notic
 // viewport, found in one walk of the visible items.
 func (l *List) Widgets() (blocks []agent.Block, visible map[agent.BlockID]bool) {
 	for _, b := range l.items {
-		if b.Kind == assistant.KindApp || b.Kind == assistant.KindWidget {
+		if b.Kind == assistant.KindApp {
 			blocks = append(blocks, b)
 		}
 	}
@@ -1467,8 +1467,7 @@ func (l *List) Widgets() (blocks []agent.Block, visible map[agent.BlockID]bool) 
 	for idx := l.offsetIdx; idx < len(l.view) && row < l.height; idx++ {
 		height := len(l.entry(idx).lines)
 		if item := l.view[idx]; row+height > 0 && item.kind == itemBlock && item.start >= 0 {
-			kind := l.items[item.start].Kind
-			if kind == assistant.KindApp || kind == assistant.KindWidget {
+			if l.items[item.start].Kind == assistant.KindApp {
 				visible[item.id] = true
 			}
 		}

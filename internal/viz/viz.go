@@ -15,10 +15,9 @@ import (
 // DatavizURI is the only app resource ddviz hosts.
 const DatavizURI = "ui://apps/dataviz"
 
-// Request borrows one app or legacy widget read-only.
+// Request borrows one app read-only.
 type Request struct {
-	App          assistant.AppPayload
-	LegacyWidget *assistant.LegacyWidget
+	App assistant.AppPayload
 	// ConversationID and MessageID locate a saved app for RestoreApp.
 	ConversationID, MessageID string
 	Dark                      bool // for snapshots, matching the terminal; ddviz follows macOS

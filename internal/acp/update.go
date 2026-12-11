@@ -103,7 +103,7 @@ func (m *mirror) updates(state agent.State) []acp.SessionUpdate {
 		switch {
 		case block.Tool != nil:
 			card = func(seen bool) acp.SessionUpdate { return toolUpdate(m.root, acp.ToolCallId(name), block, seen) }
-		case block.Widget != nil, block.App != nil, block.Dashboard != nil, block.Memory != nil:
+		case block.App != nil, block.Dashboard != nil, block.Memory != nil:
 			card = func(seen bool) acp.SessionUpdate { return shownUpdate(acp.ToolCallId(name), block, seen) }
 		case block.Kind == assistant.KindText && block.Markdown != nil && !block.Error:
 			// A failed turn reports its error as the prompt's outcome.
@@ -176,14 +176,12 @@ func text(sent *sentBlock, id acp.MessageId, block agent.Block, content string, 
 	return nil
 }
 
-// shownUpdate presents what the TUI shows but an editor cannot render, a
-// widget, an app's view, a dashboard or recalled memories, as a finished
-// card that names it.
+// shownUpdate presents what the TUI shows but an editor cannot render, an
+// app's view, a dashboard or recalled memories, as a finished card that names
+// it.
 func shownUpdate(id acp.ToolCallId, block agent.Block, seen bool) acp.SessionUpdate {
 	kind, title := acp.ToolKindOther, ""
 	switch {
-	case block.Widget != nil:
-		title = cmpTitle("Widget", block.Widget.Title)
 	case block.App != nil:
 		title = cmpTitle("View", block.App.Summary().Title)
 	case block.Dashboard != nil:

@@ -46,14 +46,13 @@ notices, disclosure, tool grouping, questions, follow-up suggestions
 
 For visualizations, run `BITS_FAKE_BACKEND=1 BITS_VIZ=snapshot` and load
 `widgets.star`. Only assistant messages are faked: rendering still requires a
-stored Bits login with snapshot access. ddviz can render legacy charts with
-a Bits login that has read-only MCP access. The fake opens no app relay session.
+stored Bits login with snapshot access. The fake opens no app relay session.
 
 To see a real app in ddviz, pass a real conversation to `--conversation`: the
 fake opens it empty, and `saved()` shows the app saved at one of its messages.
 Opening the app restores it from Datadog with a live relay session, so its
 tool calls and data are real. The ids come from a conversation where the
-assistant answered with an app (`BITS_PROFILE=web_ui`).
+assistant answered with an app.
 
 ```sh
 BITS_FAKE_BACKEND=1 bits --conversation CONVERSATION_ID
@@ -72,14 +71,13 @@ load("widgets.star", "failures"); failures()
 ```
 
 Replace the timing example with a historical interval within your account's
-metric retention, in Unix seconds. The fixture sends the same interval for an
-app and a legacy chart so their previews and links can be compared. The gallery exercises scrolling, resizing, and reopening;
-the burst exercises queued previews and conversation changes. `revision()`
-replaces a widget after two seconds (`delay="10s"` gives more time to open it).
-Failures include invalid definitions and a legacy tile without a definition;
-they do not simulate retryable MCP failures. Missing CPU metrics can produce
-empty charts. Other terminals can exercise the interactive action without an
-inline preview.
+metric retention, in Unix seconds. The gallery exercises scrolling, resizing,
+and reopening; the burst exercises queued previews and conversation changes.
+`revision()` replaces a widget after two seconds (`delay="10s"` gives more time
+to open it). Failures include invalid definitions and an unsupported app
+resource; they do not simulate retryable MCP failures. Missing CPU metrics can
+produce empty charts. Other terminals can exercise the interactive action
+without an inline preview.
 
 | Built-in | Emits |
 | --- | --- |

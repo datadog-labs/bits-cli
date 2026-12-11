@@ -82,12 +82,6 @@ func exportTurn(block agent.Block, userLabel string) string {
 			if body := strings.TrimSpace(ansi.Strip(answer)); body != "" {
 				return withSpeaker("Bits", body)
 			}
-		case assistant.KindWidget:
-			var title string
-			if block.Widget != nil {
-				title = block.Widget.Title
-			}
-			return withSpeaker("Bits", viewPlaceholder("Chart", title))
 		case assistant.KindApp:
 			if block.App != nil {
 				// NOTE: a saved app exports untitled: what the TUI restores stays in

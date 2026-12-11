@@ -114,7 +114,9 @@ func TestLoadAndInstallConversation(t *testing.T) {
 	var saved []assistant.Message
 	if err := json.Unmarshal([]byte(`[
       {"role":"assistant","message_id":"chart","content":{"type":"widget_def","widget_def":{"type":"timeseries","title":"Saved chart"}}},
-      {"role":"assistant","message_id":"app","content":{"type":"mcp_app_saved","tool_name":"show_ui","resource_uri":"ui://apps/dataviz"}}
+      {"role":"assistant","message_id":"tile","content":{"type":"widget","title":"Saved tile"}},
+      {"role":"assistant","message_id":"app","content":{"type":"mcp_app_saved","tool_name":"show_ui","resource_uri":"ui://apps/dataviz"}},
+      {"role":"assistant","message_id":"m2","content":{"type":"markdown_fragment","content":"After retired widgets"}}
     ]`), &saved); err != nil {
 		t.Fatal(err)
 	}
@@ -140,8 +142,8 @@ func TestLoadAndInstallConversation(t *testing.T) {
 		t.Fatal("load mutated engine before installation")
 	}
 	if blocks[0].Markdown.Content != "Hello world" ||
-		blocks[1].Kind != assistant.KindWidget || blocks[1].Widget == nil || blocks[1].Widget.Title != "Saved chart" ||
-		blocks[2].Kind != assistant.KindApp || blocks[2].App == nil || !blocks[2].App.Restorable {
+		blocks[1].Kind != assistant.KindApp || blocks[1].App == nil || !blocks[1].App.Restorable ||
+		blocks[2].Kind != assistant.KindText || blocks[2].Markdown == nil || blocks[2].Markdown.Content != "After retired widgets" {
 		t.Fatalf("loaded blocks = %+v", blocks)
 	}
 	if e.OperationActive() {
