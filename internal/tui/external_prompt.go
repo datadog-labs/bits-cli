@@ -109,7 +109,9 @@ func (m *Model) externalPromptView() string {
 	var row string
 	switch {
 	case fits("!  ", label, more):
-		if fits("!  ", label, more, review) {
+		// The advice is about the composer's Enter: a prompt holding the
+		// keyboard, such as a docked card, takes Enter for itself.
+		if m.focus() == focusEditor && fits("!  ", label, more, review) {
 			more += review
 		}
 		row = m.terminal.styles.Chat.NoticeWarn.Render("!") + "  " + m.terminal.styles.Chat.NoticeText.Render(label) + m.terminal.styles.Text.Tertiary.Render(more)
