@@ -18,27 +18,33 @@ import (
 	"github.com/datadog-labs/bits-cli/internal/agent"
 	"github.com/datadog-labs/bits-cli/internal/agent/fake"
 	"github.com/datadog-labs/bits-cli/internal/tui/chat"
+	"github.com/datadog-labs/bits-cli/internal/tui/graphics"
 	loginui "github.com/datadog-labs/bits-cli/internal/tui/login"
 )
 
 // Login commands may also contain terminal status reports and a progress tick.
-func startupEngineResult(t *testing.T, cmd tea.Cmd) engineReadyMsg {
+func startupChatResult(t *testing.T, cmd tea.Cmd) chatBuiltMsg {
 	t.Helper()
 	for _, msg := range flattenMsgs(t, cmd) {
-		if ready, ok := msg.(engineReadyMsg); ok {
-			return ready
+		if built, ok := msg.(chatBuiltMsg); ok {
+			return built
 		}
 	}
-	t.Fatal("login command produced no engine result")
-	return engineReadyMsg{}
+	t.Fatal("login command produced no chat result")
+	return chatBuiltMsg{}
 }
 
-func TestStartupLoginTransitionsToChatInSameRootModel(t *testing.T) {
+// newFakeChat builds a chat on the fake backend, as startup does after login.
+func newFakeChat(context.Context) (*Model, error) {
+	return New(Config{Engine: agent.New(fake.New(), agent.Config{})}), nil
+}
+
+func TestStartupLoginHandsOffToChat(t *testing.T) {
 	loginModel := loginui.New(context.Background(), nil)
-	factoryCalls := 0
-	root := NewWithLogin(context.Background(), loginModel, func(context.Context) (*agent.Engine, error) {
-		factoryCalls++
-		return agent.New(fake.New(), agent.Config{}), nil
+	builds := 0
+	root := NewStartup(context.Background(), nil, loginModel, func(ctx context.Context) (*Model, error) {
+		builds++
+		return newFakeChat(ctx)
 	})
 
 	_, _ = root.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
@@ -48,30 +54,36 @@ func TestStartupLoginTransitionsToChatInSameRootModel(t *testing.T) {
 		t.Fatalf("login view alt=%t mouse=%v", loginView.AltScreen, loginView.MouseMode)
 	}
 
+	root.terminal.graphics.Support = graphics.Supported // as the probe during login found
 	model, cmd := root.Update(loginui.CompletedMsg{})
-	if model != root || cmd == nil || factoryCalls != 0 {
-		t.Fatalf("completion model=%p root=%p cmd=%v calls=%d", model, root, cmd != nil, factoryCalls)
+	if model != root || cmd == nil || builds != 0 {
+		t.Fatalf("completion model=%p root=%p cmd=%v calls=%d", model, root, cmd != nil, builds)
 	}
-	model, initCmd := root.Update(startupEngineResult(t, cmd))
-	if model != root || initCmd == nil {
-		t.Fatal("engine result did not retain root and initialize chat")
+	model, initCmd := root.Update(startupChatResult(t, cmd))
+	chat, ok := model.(*Model)
+	if !ok || initCmd == nil {
+		t.Fatalf("chat result returned %T and init=%v, want the chat initialized", model, initCmd != nil)
 	}
-	if factoryCalls != 1 || root.mode != ModeChat || root.engine == nil {
-		t.Fatalf("calls=%d mode=%v engine=%v", factoryCalls, root.mode, root.engine != nil)
+	if builds != 1 || chat.mode != ModeChat {
+		t.Fatalf("calls=%d mode=%v", builds, chat.mode)
 	}
-	if root.width != 80 || root.height != 24 || root.list.Width() != 80 {
-		t.Fatalf("cached layout width=%d height=%d list=%d", root.width, root.height, root.list.Width())
+	if chat.terminal.width != 80 || chat.terminal.height != 24 || chat.list.Width() != 80 {
+		t.Fatalf("cached layout width=%d height=%d list=%d", chat.terminal.width, chat.terminal.height, chat.list.Width())
 	}
-	if root.styles.IsDark {
+	if chat.terminal.styles.IsDark {
 		t.Fatal("light terminal theme was lost during handoff")
 	}
-	chatView := root.View()
-	if !chatView.AltScreen || chatView.MouseMode != root.chatMouseMode {
+	// The splash upload may still be in flight on Startup's queue.
+	if chat.terminal.graphics.Support != graphics.Supported || chat.terminal.images != root.terminal.images {
+		t.Fatal("handoff lost graphics detection or the image queue")
+	}
+	chatView := chat.View()
+	if !chatView.AltScreen || chatView.MouseMode != chat.chatMouseMode {
 		t.Fatalf("chat view alt=%t mouse=%v", chatView.AltScreen, chatView.MouseMode)
 	}
 
-	_, _ = root.Update(tea.KeyPressMsg{Code: 'x', Text: "x"})
-	if got := root.editor.Value(); got != "x" {
+	_, _ = chat.Update(tea.KeyPressMsg{Code: 'x', Text: "x"})
+	if got := chat.editor.Value(); got != "x" {
 		t.Fatalf("editor value = %q, want focused input after handoff", got)
 	}
 }
@@ -82,7 +94,7 @@ func TestDetachEndsTheEngineSubscription(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		engine := agent.New(fake.New(), agent.Config{})
 		defer engine.Close() // the bubble requires its goroutines to exit
-		m := New(engine)
+		m := New(Config{Engine: engine})
 		if _, err := engine.StartTurn(context.Background(), agent.TurnInput{Message: "hello"}); err != nil {
 			t.Fatal(err)
 		}
@@ -100,9 +112,7 @@ func TestStartupHandoffKeepsOneAltScreenSession(t *testing.T) {
 	loginModel := loginui.New(context.Background(), func(context.Context, string, <-chan string, func(loginui.BrowserStatus)) error {
 		return nil
 	})
-	root := NewWithLogin(context.Background(), loginModel, func(context.Context) (*agent.Engine, error) {
-		return agent.New(fake.New(), agent.Config{}), nil
-	})
+	root := NewStartup(context.Background(), nil, loginModel, newFakeChat)
 	program := tea.NewProgram(root,
 		tea.WithInput(bytes.NewReader(nil)),
 		tea.WithOutput(output),
@@ -187,13 +197,11 @@ func waitForOutput(t *testing.T, output *synchronizedBuffer, text string) {
 func TestStartupHandoffTinyTerminalShowsBoundedResizePrompt(t *testing.T) {
 	for _, size := range []struct{ width, height int }{{10, 2}, {24, 4}} {
 		t.Run(fmt.Sprintf("%dx%d", size.width, size.height), func(t *testing.T) {
-			root := NewWithLogin(context.Background(), loginui.New(context.Background(), nil), func(context.Context) (*agent.Engine, error) {
-				return agent.New(fake.New(), agent.Config{}), nil
-			})
+			root := NewStartup(context.Background(), nil, loginui.New(context.Background(), nil), newFakeChat)
 			_, _ = root.Update(tea.WindowSizeMsg{Width: size.width, Height: size.height})
-			_, factory := root.Update(loginui.CompletedMsg{})
-			_, _ = root.Update(startupEngineResult(t, factory))
-			view := root.View().Content
+			_, build := root.Update(loginui.CompletedMsg{})
+			chat, _ := root.Update(startupChatResult(t, build))
+			view := chat.View().Content
 			if !strings.Contains(ansi.Strip(view), "Resize") {
 				t.Fatalf("view = %q, want resize prompt", ansi.Strip(view))
 			}
@@ -211,47 +219,47 @@ func TestStartupHandoffTinyTerminalShowsBoundedResizePrompt(t *testing.T) {
 }
 
 func TestStartupLoginCompletionIsSingleFlight(t *testing.T) {
-	factoryCalls := 0
-	root := NewWithLogin(context.Background(), loginui.New(context.Background(), nil), func(context.Context) (*agent.Engine, error) {
-		factoryCalls++
-		return agent.New(fake.New(), agent.Config{}), nil
+	builds := 0
+	root := NewStartup(context.Background(), nil, loginui.New(context.Background(), nil), func(ctx context.Context) (*Model, error) {
+		builds++
+		return newFakeChat(ctx)
 	})
 	_, first := root.Update(loginui.CompletedMsg{})
 	_, duplicate := root.Update(loginui.CompletedMsg{})
 	if first == nil || duplicate != nil {
 		t.Fatalf("first=%v duplicate=%v", first != nil, duplicate != nil)
 	}
-	_, _ = root.Update(startupEngineResult(t, first))
-	if factoryCalls != 1 || root.mode != ModeChat {
-		t.Fatalf("factory calls=%d mode=%v", factoryCalls, root.mode)
+	model, _ := root.Update(startupChatResult(t, first))
+	if chat, ok := model.(*Model); builds != 1 || !ok || chat.mode != ModeChat {
+		t.Fatalf("builds=%d model=%T", builds, model)
 	}
 }
 
-func TestStartupLoginFactoryErrorQuitsWithStoredError(t *testing.T) {
+func TestStartupBuildErrorQuitsWithStoredError(t *testing.T) {
 	want := errors.New("load persisted login")
-	root := NewWithLogin(context.Background(), loginui.New(context.Background(), nil), func(context.Context) (*agent.Engine, error) {
+	root := NewStartup(context.Background(), nil, loginui.New(context.Background(), nil), func(context.Context) (*Model, error) {
 		return nil, want
 	})
 	_, cmd := root.Update(loginui.CompletedMsg{})
-	_, quit := root.Update(startupEngineResult(t, cmd))
-	if !errors.Is(root.StartupError(), want) {
-		t.Fatalf("startup error = %v", root.StartupError())
+	_, quit := root.Update(startupChatResult(t, cmd))
+	if !errors.Is(root.Err(), want) {
+		t.Fatalf("startup error = %v", root.Err())
 	}
 	if _, ok := quit().(tea.QuitMsg); !ok {
-		t.Fatalf("factory failure command = %T, want tea.QuitMsg", quit())
+		t.Fatalf("build failure command = %T, want tea.QuitMsg", quit())
 	}
 }
 
-func TestControlCAfterCompletedLoginInvalidatesPendingFactory(t *testing.T) {
-	factoryStarted := make(chan struct{})
-	factoryCanceled := make(chan struct{})
+func TestControlCAfterCompletedLoginInvalidatesPendingBuild(t *testing.T) {
+	buildStarted := make(chan struct{})
+	buildCanceled := make(chan struct{})
 	loginModel := loginui.New(context.Background(), func(context.Context, string, <-chan string, func(loginui.BrowserStatus)) error {
 		return nil
 	})
-	root := NewWithLogin(context.Background(), loginModel, func(ctx context.Context) (*agent.Engine, error) {
-		close(factoryStarted)
+	root := NewStartup(context.Background(), nil, loginModel, func(ctx context.Context) (*Model, error) {
+		close(buildStarted)
 		<-ctx.Done()
-		close(factoryCanceled)
+		close(buildCanceled)
 		return nil, ctx.Err()
 	})
 	_, loginCmd := root.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
@@ -261,36 +269,36 @@ func TestControlCAfterCompletedLoginInvalidatesPendingFactory(t *testing.T) {
 	if !loginModel.Completed() {
 		t.Fatal("test login did not reach persisted completion")
 	}
-	_, factoryCmd := root.Update(loginui.CompletedMsg{})
-	factoryResult := make(chan tea.Msg, 1)
-	go func() { factoryResult <- startupEngineResult(t, factoryCmd) }()
-	<-factoryStarted
+	_, buildCmd := root.Update(loginui.CompletedMsg{})
+	buildResult := make(chan tea.Msg, 1)
+	go func() { buildResult <- startupChatResult(t, buildCmd) }()
+	<-buildStarted
 
 	_, quit := root.Update(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl})
 	if _, ok := quit().(tea.QuitMsg); !ok {
 		t.Fatalf("cancel command = %T, want tea.QuitMsg", quit())
 	}
 	select {
-	case <-factoryCanceled:
+	case <-buildCanceled:
 	case <-time.After(time.Second):
-		t.Fatal("pending engine factory context was not canceled")
+		t.Fatal("pending chat build context was not canceled")
 	}
-	_, _ = root.Update(<-factoryResult)
-	if root.mode != ModeLogin || root.engine != nil || root.StartupError() != nil || !root.startupStopping {
-		t.Fatalf("mode=%v engine=%v startup error=%v stopping=%t",
-			root.mode, root.engine != nil, root.StartupError(), root.startupStopping)
+	model, _ := root.Update(<-buildResult)
+	if model != root || root.chat != nil || root.Err() != nil || !root.stopping {
+		t.Fatalf("model=%T chat=%v startup error=%v stopping=%t",
+			model, root.chat != nil, root.Err(), root.stopping)
 	}
 }
 
 func TestStartupLoginCancellationRemainsProgramExit(t *testing.T) {
-	factoryCalls := 0
-	root := NewWithLogin(context.Background(), loginui.New(context.Background(), nil), func(context.Context) (*agent.Engine, error) {
-		factoryCalls++
+	builds := 0
+	root := NewStartup(context.Background(), nil, loginui.New(context.Background(), nil), func(context.Context) (*Model, error) {
+		builds++
 		return nil, nil
 	})
 	_, quit := root.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
-	if !errors.Is(root.StartupError(), loginui.ErrCanceled) || factoryCalls != 0 {
-		t.Fatalf("startup error=%v factory calls=%d", root.StartupError(), factoryCalls)
+	if !errors.Is(root.Err(), loginui.ErrCanceled) || builds != 0 {
+		t.Fatalf("startup error=%v builds=%d", root.Err(), builds)
 	}
 	if _, ok := quit().(tea.QuitMsg); !ok {
 		t.Fatalf("cancel command = %T, want tea.QuitMsg", quit())
@@ -298,16 +306,17 @@ func TestStartupLoginCancellationRemainsProgramExit(t *testing.T) {
 }
 
 func TestStartupLoginInitializesConversationRestore(t *testing.T) {
-	root := NewWithLogin(context.Background(), loginui.New(context.Background(), nil), func(context.Context) (*agent.Engine, error) {
-		return agent.New(fake.New(), agent.Config{ConversationID: "conversation-1"}), nil
+	root := NewStartup(context.Background(), nil, loginui.New(context.Background(), nil), func(context.Context) (*Model, error) {
+		return New(Config{Engine: agent.New(fake.New(), agent.Config{ConversationID: "conversation-1"})}), nil
 	})
 	_, cmd := root.Update(loginui.CompletedMsg{})
-	_, initCmd := root.Update(startupEngineResult(t, cmd))
-	if initCmd == nil || root.mode != ModeChat || root.chatPhase != chat.PhaseLoading {
-		t.Fatalf("init=%v mode=%v phase=%v", initCmd != nil, root.mode, root.chatPhase)
+	model, initCmd := root.Update(startupChatResult(t, cmd))
+	m, ok := model.(*Model)
+	if !ok || initCmd == nil || m.mode != ModeChat || m.chatPhase != chat.PhaseLoading {
+		t.Fatalf("model=%T init=%v", model, initCmd != nil)
 	}
-	if root.ConversationID() != "conversation-1" {
-		t.Fatalf("conversation id = %q", root.ConversationID())
+	if m.ConversationID() != "conversation-1" {
+		t.Fatalf("conversation id = %q", m.ConversationID())
 	}
 }
 
@@ -330,9 +339,7 @@ func TestStartupPastedCallbackContinuesIntoChat(t *testing.T) {
 			return ctx.Err()
 		}
 	})
-	root := NewWithLogin(context.Background(), loginModel, func(context.Context) (*agent.Engine, error) {
-		return agent.New(fake.New(), agent.Config{}), nil
-	})
+	root := NewStartup(context.Background(), nil, loginModel, newFakeChat)
 	program := tea.NewProgram(root,
 		tea.WithInput(bytes.NewReader(nil)),
 		tea.WithOutput(output),

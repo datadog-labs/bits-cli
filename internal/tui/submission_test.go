@@ -55,7 +55,7 @@ func newModelInTurn(t *testing.T, err error) (*Model, *gateBackend) {
 	backend.open = sync.OnceFunc(func() { close(backend.release) })
 	engine := agent.New(backend, agent.Config{})
 	t.Cleanup(func() { backend.open(); engine.Close() })
-	m := New(engine)
+	m := New(Config{Engine: engine})
 	m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
 	setConversationInput(m, "first")
 	m.submit()
@@ -458,7 +458,7 @@ func TestInitialPrompt(t *testing.T) {
 				}
 				config.ConversationID = id
 			}
-			m := New(agent.New(f, config), Config{InitialPrompt: tc.prompt, Logout: tc.logout})
+			m := New(Config{Engine: agent.New(f, config), InitialPrompt: tc.prompt, Logout: tc.logout})
 			_, _ = m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
 			_ = m.initChat()
 			m.editor.SetValue("draft")
@@ -519,7 +519,7 @@ func (*sharedWithMeBackend) CurrentUser(context.Context) (assistant.CurrentUser,
 }
 
 func TestConversationSharedWithMeIsReadOnly(t *testing.T) {
-	m := New(agent.New(&sharedWithMeBackend{t: t}, agent.Config{ConversationID: forkSourceID}))
+	m := New(Config{Engine: agent.New(&sharedWithMeBackend{t: t}, agent.Config{ConversationID: forkSourceID})})
 	t.Cleanup(m.Detach)
 	m.Update(tea.WindowSizeMsg{Width: 100, Height: 32})
 	_ = m.initChat()

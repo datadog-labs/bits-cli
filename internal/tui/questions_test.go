@@ -65,7 +65,7 @@ func startQuestions(t *testing.T, mode agent.PermissionsMode, input string, coun
 	if err != nil {
 		t.Fatal(err)
 	}
-	m := New(agent.New(backend, agent.Config{PermissionsMode: mode}), Config{Tools: set, ToolUI: host})
+	m := New(Config{Engine: agent.New(backend, agent.Config{PermissionsMode: mode}), Tools: set, ToolUI: host})
 	m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
 	setConversationInput(m, "Help me choose")
 	_, _ = m.submit()
@@ -291,7 +291,7 @@ func newResumedQuestionModel(t *testing.T, f *fake.Fake, id string, startup bool
 	if startup {
 		opts.ConversationID = id
 	}
-	m := New(agent.New(f, opts), Config{Tools: set, ToolUI: host})
+	m := New(Config{Engine: agent.New(f, opts), Tools: set, ToolUI: host})
 	m.Update(tea.WindowSizeMsg{Width: 100, Height: 32})
 	if startup {
 		_ = m.initChat()

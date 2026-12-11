@@ -56,7 +56,7 @@ type answeringPrompt[V any] interface {
 // openCommandPrompt shows form until the user answers it, then runs submit
 // with the answer unless they dismissed it.
 func openCommandPrompt[V any](m *Model, form answeringPrompt[V], submit func(V) tea.Cmd) {
-	form.SetStyles(m.styles)
+	form.SetStyles(m.terminal.styles)
 	m.commandPrompt = &commandPrompt{form: form, finish: func() (tea.Cmd, bool) {
 		value, dismissed, done := form.Result()
 		if !done || dismissed {

@@ -61,8 +61,8 @@ func (m *Model) applyLogoutResult(msg logoutResultMsg) (tea.Model, tea.Cmd) {
 		// A canceled discovery may not have produced a menu. Reconcile it again
 		// only when logout fails and the authenticated session remains usable.
 		m.skillMenu.started = false
-		if m.resume.empty() {
-			m.resume.started = false // Retry an offer read canceled by logout.
+		if m.resume.empty() || m.attention.empty() {
+			m.resume.started = false // Retry offer reads canceled by logout.
 		}
 		m.postNotice(noticeForError("could not log out", msg.err))
 		m.list.ScrollToBottom()
@@ -75,7 +75,9 @@ func (m *Model) applyLogoutResult(msg logoutResultMsg) (tea.Model, tea.Cmd) {
 	m.editor.SetCommands(commandCompletionSpecs())
 	closeFileSearch := m.stopCompletionSearches()
 	m.entitySearcher = nil
-	m.engine = nil
+	m.catalog = nil
+	m.attentionSource = nil
+	m.skills = nil
 	m.resetSkillsLibrary()
 	m.state.ConversationID = ""
 	m.clearAsks()

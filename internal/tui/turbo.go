@@ -18,9 +18,6 @@ var turboOptions = [...]components.Option{
 }
 
 func (m *Model) switchTurbo(argument string) tea.Cmd {
-	if m.engine == nil {
-		return m.postNotice(notice(chat.NoticeError, nil, "This session has no assistant to configure."))
-	}
 	switch argument {
 	case "":
 		m.openTurboPrompt()

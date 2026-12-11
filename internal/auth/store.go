@@ -76,6 +76,10 @@ func sessionFromToken(cfg SiteConfig, token *oauth2.Token) Session {
 		// token as valid forever or rotating it again on every request.
 		expiry = time.Now().Add(2 * refreshWindow)
 	}
+	// Compare expiry against the wall clock. The monotonic clock pauses while
+	// macOS sleeps, so after a long sleep the token would still look fresh to the
+	// process that obtained it.
+	expiry = expiry.Round(0)
 	return Session{
 		Site:         cfg.Site,
 		WebOrigin:    cfg.WebOrigin,

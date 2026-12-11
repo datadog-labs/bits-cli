@@ -207,7 +207,7 @@ func TestConversationMarkdown(t *testing.T) {
 }
 
 func TestExportCommand(t *testing.T) {
-	m := New(agent.New(&spyBackend{t: t}, agent.Config{}))
+	m := New(Config{Engine: agent.New(&spyBackend{t: t}, agent.Config{})})
 	_, _ = m.dispatchCommand("export", "")
 	if latestNotice(m).Level != chat.NoticeWarn || !strings.Contains(latestNotice(m).Text, "no messages") {
 		t.Fatalf("empty notice = %+v", latestNotice(m))
@@ -244,7 +244,7 @@ func clipboardContains(t *testing.T, m *Model, want string) bool {
 func TestExportNewAndResumedConversationMatch(t *testing.T) {
 	backend := fake.New()
 	backend.Delay = 0
-	live := New(agent.New(backend, agent.Config{}))
+	live := New(Config{Engine: agent.New(backend, agent.Config{})})
 	for _, prompt := range []string{`say("alpha")`, `say("bravo")`} {
 		setConversationInput(live, prompt)
 		_, _ = live.submit()
@@ -255,7 +255,7 @@ func TestExportNewAndResumedConversationMatch(t *testing.T) {
 		t.Fatalf("live export = %q", want)
 	}
 
-	resumed := New(agent.New(backend, agent.Config{}))
+	resumed := New(Config{Engine: agent.New(backend, agent.Config{})})
 	_, _ = resumed.Update(runResumeCmd(t, resumed.openConversationPicker()))
 	_, _ = resumed.Update(runResumeCmd(t, resumed.startConversationSwitch(live.state.ConversationID)))
 	got, _ := conversationMarkdown(resumed.state.Blocks, "", "")

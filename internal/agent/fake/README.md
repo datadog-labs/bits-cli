@@ -16,6 +16,10 @@ Each is titled by its first message until its first turn ends, which then
 saves and streams `Fake generated title N`, N counting the session's
 conversations, as the server does with the title it generates.
 
+The welcome screen lists a fixed demo incident and two demo alerting monitors
+under **Jump to**, matching the entities `LookupIncident` and `LookupMonitor`
+know.
+
 ## Scripts
 
 ```text

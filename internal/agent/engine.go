@@ -25,7 +25,6 @@ var (
 	ErrMaxTurns               = errors.New("exceeded max turns")
 	ErrHistoryUnsupported     = errors.New("backend does not support loading conversation history")
 	ErrCurrentUserUnsupported = errors.New("backend does not support loading the current user")
-	ErrSkillsUnsupported      = errors.New("backend does not support listing skills")
 	ErrOperationActive        = errors.New("another conversation operation is active")
 	ErrNoPendingTools         = errors.New("no resumable client tools")
 	ErrReadOnlyConversation   = errors.New("conversation belongs to someone else")
@@ -44,23 +43,6 @@ type Backend interface {
 		fn func(assistant.AssistantResponse) error) (string, error)
 }
 
-type entitySearchBackend interface {
-	SearchEntities(context.Context, assistant.SearchEntitiesInput) (assistant.SearchEntitiesResponse, error)
-}
-
-type entityLookupBackend interface {
-	LookupHost(ctx context.Context, name string) (assistant.Host, error)
-	LookupService(ctx context.Context, name string) (assistant.Service, error)
-	LookupServiceHealth(ctx context.Context, name string) (assistant.ServiceHealth, error)
-	AlertingMonitors(ctx context.Context, tag string) (assistant.MonitorMatches, error)
-	CountMonitors(ctx context.Context, tag string) ([]assistant.MonitorCount, error)
-	LookupTeam(ctx context.Context, handle string) (assistant.Team, error)
-	LookupTeamByID(ctx context.Context, id string) (assistant.Team, error)
-	LookupMonitor(ctx context.Context, id string) (assistant.Monitor, error)
-	LookupIncident(ctx context.Context, id string) (assistant.Incident, error)
-	IncidentMessages(ctx context.Context, id string) ([]assistant.IncidentMessage, error)
-}
-
 // HistoryBackend adds conversation history loading
 type HistoryBackend interface {
 	ConversationHistory(ctx context.Context, in assistant.ConversationHistoryInput) (*assistant.ConversationHistoryResponse, error)
@@ -70,10 +52,6 @@ type HistoryBackend interface {
 // surfaces. Backends without an authenticated Datadog principal may omit it.
 type CurrentUserBackend interface {
 	CurrentUser(context.Context) (assistant.CurrentUser, error)
-}
-
-type SkillsBackend interface {
-	ListSkills(context.Context) ([]assistant.Skill, error)
 }
 
 // EventKind discriminates the events the engine streams for an operation.
@@ -612,116 +590,6 @@ func (e *Engine) WebOrigin() string {
 	return e.runtimeStatus.Backend.WebOrigin
 }
 
-// SearchEntities forwards autocomplete queries when the backend supports the
-// Datadog entity suggestions contract. Search does not claim the serialized
-// conversation-operation gate.
-func (e *Engine) SearchEntities(ctx context.Context, in assistant.SearchEntitiesInput) (assistant.SearchEntitiesResponse, error) {
-	backend, ok := e.backend.(entitySearchBackend)
-	if !ok {
-		return assistant.SearchEntitiesResponse{}, errors.New("entity search is unavailable")
-	}
-	return backend.SearchEntities(ctx, in)
-}
-
-var errEntityLookupUnavailable = errors.New("entity details are unavailable")
-
-// LookupService fetches a service the assistant tagged, when the backend
-// reads the Datadog catalog. Like search, it does not claim the operation
-// gate.
-func (e *Engine) LookupService(ctx context.Context, name string) (assistant.Service, error) {
-	backend, ok := e.backend.(entityLookupBackend)
-	if !ok {
-		return assistant.Service{}, errEntityLookupUnavailable
-	}
-	return backend.LookupService(ctx, name)
-}
-
-// LookupServiceHealth fetches the health and traffic of a service the
-// assistant tagged, as LookupService does.
-func (e *Engine) LookupServiceHealth(ctx context.Context, name string) (assistant.ServiceHealth, error) {
-	backend, ok := e.backend.(entityLookupBackend)
-	if !ok {
-		return assistant.ServiceHealth{}, errEntityLookupUnavailable
-	}
-	return backend.LookupServiceHealth(ctx, name)
-}
-
-// CountMonitors counts the monitors tagged tag by state, as LookupService
-// does.
-func (e *Engine) CountMonitors(ctx context.Context, tag string) ([]assistant.MonitorCount, error) {
-	backend, ok := e.backend.(entityLookupBackend)
-	if !ok {
-		return nil, errEntityLookupUnavailable
-	}
-	return backend.CountMonitors(ctx, tag)
-}
-
-func (e *Engine) AlertingMonitors(ctx context.Context, tag string) (assistant.MonitorMatches, error) {
-	backend, ok := e.backend.(entityLookupBackend)
-	if !ok {
-		return assistant.MonitorMatches{}, errEntityLookupUnavailable
-	}
-	return backend.AlertingMonitors(ctx, tag)
-}
-
-// LookupTeam fetches a team the assistant tagged, as LookupService does.
-func (e *Engine) LookupTeam(ctx context.Context, handle string) (assistant.Team, error) {
-	backend, ok := e.backend.(entityLookupBackend)
-	if !ok {
-		return assistant.Team{}, errEntityLookupUnavailable
-	}
-	return backend.LookupTeam(ctx, handle)
-}
-
-// LookupTeamByID fetches a team search named by its UUID, as LookupService
-// does.
-func (e *Engine) LookupTeamByID(ctx context.Context, id string) (assistant.Team, error) {
-	backend, ok := e.backend.(entityLookupBackend)
-	if !ok {
-		return assistant.Team{}, errEntityLookupUnavailable
-	}
-	return backend.LookupTeamByID(ctx, id)
-}
-
-// LookupHost fetches inventory details for a hostname or alias.
-func (e *Engine) LookupHost(ctx context.Context, name string) (assistant.Host, error) {
-	backend, ok := e.backend.(entityLookupBackend)
-	if !ok {
-		return assistant.Host{}, errEntityLookupUnavailable
-	}
-	return backend.LookupHost(ctx, name)
-}
-
-// LookupMonitor fetches a monitor the assistant linked, as LookupService
-// does.
-func (e *Engine) LookupMonitor(ctx context.Context, id string) (assistant.Monitor, error) {
-	backend, ok := e.backend.(entityLookupBackend)
-	if !ok {
-		return assistant.Monitor{}, errEntityLookupUnavailable
-	}
-	return backend.LookupMonitor(ctx, id)
-}
-
-// LookupIncident fetches an incident the assistant linked, as LookupService
-// does.
-func (e *Engine) LookupIncident(ctx context.Context, id string) (assistant.Incident, error) {
-	backend, ok := e.backend.(entityLookupBackend)
-	if !ok {
-		return assistant.Incident{}, errEntityLookupUnavailable
-	}
-	return backend.LookupIncident(ctx, id)
-}
-
-// IncidentMessages fetches the messages of an incident's timeline, as
-// LookupService does.
-func (e *Engine) IncidentMessages(ctx context.Context, id string) ([]assistant.IncidentMessage, error) {
-	backend, ok := e.backend.(entityLookupBackend)
-	if !ok {
-		return nil, errEntityLookupUnavailable
-	}
-	return backend.IncidentMessages(ctx, id)
-}
-
 type TurnInput struct {
 	Message string
 	// Skill is resolved and read inside this operation before contacting the backend.
@@ -1135,14 +1003,6 @@ func (e *Engine) CurrentUser(ctx context.Context) (assistant.CurrentUser, error)
 		return assistant.CurrentUser{}, ErrCurrentUserUnsupported
 	}
 	return backend.CurrentUser(ctx)
-}
-
-func (e *Engine) ServerSkills(ctx context.Context) ([]assistant.Skill, error) {
-	backend, ok := e.backend.(SkillsBackend)
-	if !ok {
-		return nil, ErrSkillsUnsupported
-	}
-	return backend.ListSkills(ctx)
 }
 
 // PreviousConversationID reports the most recent non-empty conversation that

@@ -13,11 +13,12 @@ import (
 	"github.com/datadog-labs/bits-cli/internal/tui/chat"
 )
 
-func TestSubmitLogoutIsLocalAndInvalidatesEngine(t *testing.T) {
+func TestSubmitLogoutIsLocalAndStopsWork(t *testing.T) {
 	calls := 0
 	tools := &agent.ToolSet{}
-	m := New(agent.New(&spyBackend{t: t}, agent.Config{ConversationID: "conversation-1"}), Config{
-		Tools: tools,
+	m := New(Config{
+		Engine: agent.New(&spyBackend{t: t}, agent.Config{ConversationID: "conversation-1"}),
+		Tools:  tools,
 		Logout: func(context.Context) (bool, error, error) {
 			calls++
 			return true, nil, nil
@@ -41,7 +42,7 @@ func TestSubmitLogoutIsLocalAndInvalidatesEngine(t *testing.T) {
 	if _, ok := quit().(tea.QuitMsg); !ok {
 		t.Fatalf("logout command = %T, want tea.QuitMsg", quit())
 	}
-	if m.engine != nil || m.ConversationID() != "" {
+	if startsWork(m) || m.ConversationID() != "" {
 		t.Fatal("authenticated engine or conversation survived logout")
 	}
 	if m.tools != tools || m.logout == nil {
@@ -54,7 +55,8 @@ func TestSubmitLogoutIsLocalAndInvalidatesEngine(t *testing.T) {
 
 func TestLogoutDuringActiveTurnCancelsAndDrainsBeforeDeleting(t *testing.T) {
 	logoutCalled := false
-	m := New(agent.New(&spyBackend{t: t}, agent.Config{}), Config{
+	m := New(Config{
+		Engine: agent.New(&spyBackend{t: t}, agent.Config{}),
 		Logout: func(context.Context) (bool, error, error) {
 			logoutCalled = true
 			return true, nil, nil
@@ -93,7 +95,8 @@ func TestLogoutDuringActiveTurnCancelsAndDrainsBeforeDeleting(t *testing.T) {
 
 func TestQueuedLogoutFailurePostsOneNotice(t *testing.T) {
 	want := errors.New("credential store unavailable")
-	m := New(agent.New(&spyBackend{t: t}, agent.Config{}), Config{
+	m := New(Config{
+		Engine: agent.New(&spyBackend{t: t}, agent.Config{}),
 		Logout: func(context.Context) (bool, error, error) {
 			return true, nil, want
 		},
@@ -119,7 +122,8 @@ func TestQueuedLogoutFailurePostsOneNotice(t *testing.T) {
 func TestLogoutLocalFailureKeepsAuthenticatedEngine(t *testing.T) {
 	want := errors.New("credential store unavailable")
 	engine := agent.New(&spyBackend{t: t}, agent.Config{})
-	m := New(engine, Config{
+	m := New(Config{
+		Engine: engine,
 		Logout: func(context.Context) (bool, error, error) {
 			return true, nil, want
 		},
@@ -153,8 +157,9 @@ func TestLogoutLocalFailureKeepsAuthenticatedEngine(t *testing.T) {
 	}
 }
 
-func TestAlreadyLoggedOutIsSafeAndInvalidatesEngine(t *testing.T) {
-	m := New(agent.New(&spyBackend{t: t}, agent.Config{}), Config{
+func TestAlreadyLoggedOutIsSafeAndStopsWork(t *testing.T) {
+	m := New(Config{
+		Engine: agent.New(&spyBackend{t: t}, agent.Config{}),
 		Logout: func(context.Context) (bool, error, error) {
 			return false, nil, nil
 		},
@@ -165,14 +170,15 @@ func TestAlreadyLoggedOutIsSafeAndInvalidatesEngine(t *testing.T) {
 	if !m.LoggedOut() {
 		t.Fatal("already-logged-out result was not recorded")
 	}
-	if m.engine != nil || quit == nil {
+	if startsWork(m) || quit == nil {
 		t.Fatal("already-logged-out command did not invalidate and quit")
 	}
 }
 
 func TestRemoteRevocationFailureStillInvalidatesLocalSession(t *testing.T) {
 	want := errors.New("remote revocation unavailable")
-	m := New(agent.New(&spyBackend{t: t}, agent.Config{}), Config{
+	m := New(Config{
+		Engine: agent.New(&spyBackend{t: t}, agent.Config{}),
 		Logout: func(context.Context) (bool, error, error) {
 			return true, want, nil
 		},
@@ -183,7 +189,7 @@ func TestRemoteRevocationFailureStillInvalidatesLocalSession(t *testing.T) {
 	if !m.LoggedOut() {
 		t.Fatal("revocation failure did not record local logout")
 	}
-	if m.engine != nil || quit == nil {
+	if startsWork(m) || quit == nil {
 		t.Fatal("revocation failure kept the authenticated client alive")
 	}
 }
@@ -191,7 +197,8 @@ func TestRemoteRevocationFailureStillInvalidatesLocalSession(t *testing.T) {
 func TestQuitCancelsLogout(t *testing.T) {
 	started := make(chan struct{})
 	done := make(chan struct{})
-	m := New(agent.New(&spyBackend{t: t}, agent.Config{}), Config{
+	m := New(Config{
+		Engine: agent.New(&spyBackend{t: t}, agent.Config{}),
 		Logout: func(ctx context.Context) (bool, error, error) {
 			close(started)
 			<-ctx.Done()
@@ -214,7 +221,8 @@ func TestQuitCancelsLogout(t *testing.T) {
 
 func TestRepeatedLogoutWhileRunningDoesNotStartAnotherDelete(t *testing.T) {
 	calls := 0
-	m := New(agent.New(&spyBackend{t: t}, agent.Config{}), Config{
+	m := New(Config{
+		Engine: agent.New(&spyBackend{t: t}, agent.Config{}),
 		Logout: func(context.Context) (bool, error, error) {
 			calls++
 			return true, nil, nil
@@ -230,4 +238,11 @@ func TestRepeatedLogoutWhileRunningDoesNotStartAnotherDelete(t *testing.T) {
 	if calls != 1 {
 		t.Fatalf("logout calls = %d, want 1", calls)
 	}
+}
+
+// startsWork reports whether the model still acts on its engine: before
+// logout, an engine event rearms the event pump.
+func startsWork(m *Model) bool {
+	_, cmd := m.Update(engineEventMsg{})
+	return cmd != nil
 }

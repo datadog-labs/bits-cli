@@ -113,6 +113,13 @@ jobs:
           # disables apps; emptied for each job.
           BITS_LAUNCH_SERVICES_TEST: ${{ runner.temp }}
         run: go test -count=1 -v -run 'TestBuildApp|TestInstallHandler' ./internal/deeplink/
+      # Registers a test link handler in the runner's HKCU, which developers'
+      # PCs skip, opens links through the shell and logs what they received.
+      - name: Test link handler
+        if: runner.os == 'Windows'
+        env:
+          BITS_REGISTRY_TEST: "1"
+        run: go test -count=1 -v -timeout 5m -run '^TestInstallHandlerOpensLinks$' ./internal/deeplink/
       # Artifacts drop file modes, so the prefixes travel as a tar.
       - name: Archive install prefixes
         env:

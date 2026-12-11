@@ -136,8 +136,8 @@ func formatPercent(percent float64) string {
 	return strconv.FormatFloat(math.Round(percent*100)/100, 'f', -1, 64) + "%"
 }
 
-// elapsed is d in its largest whole unit: "40s", "14m", "5h", "3d".
-func elapsed(d time.Duration) string {
+// Elapsed formats d in its largest whole unit: "40s", "14m", "5h", "3d".
+func Elapsed(d time.Duration) string {
 	switch {
 	case d < time.Minute:
 		return strconv.Itoa(max(0, int(d.Seconds()))) + "s"

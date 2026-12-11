@@ -70,15 +70,21 @@ func conversationFromArg(arg string) string {
 // Its configuration is checked first, before authenticating, as
 // NewAuthenticatedClient checks its own.
 func newEngine(ctx context.Context, opts ChatOptions, workspace *workspace.Workspace, store auth.CredentialStore) (*agent.Engine, error) {
+	engine, _, err := newEngineWithBackend(ctx, opts, workspace, store)
+	return engine, err
+}
+
+func newEngineWithBackend(ctx context.Context, opts ChatOptions, workspace *workspace.Workspace, store auth.CredentialStore) (*agent.Engine, agent.Backend, error) {
 	config, err := engineConfig(opts, workspace)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	b, err := newBackend(ctx, opts, store)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return newEngineOn(ctx, b, config, workspace)
+	engine, err := newEngineOn(ctx, b, config, workspace)
+	return engine, b, err
 }
 
 // engineConfig is the engine configuration opts and workspace select, apart

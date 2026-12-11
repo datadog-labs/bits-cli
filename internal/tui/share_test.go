@@ -48,7 +48,7 @@ func newShareModel(t *testing.T, b *tuiShareBackend, conversationID string, shar
 		}
 		b.inputs = nil
 	}
-	m := New(e)
+	m := New(Config{Engine: e})
 	m.setMode(ModeChat)
 	t.Cleanup(m.Detach)
 	m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})

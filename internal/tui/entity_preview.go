@@ -60,7 +60,7 @@ func (m *Model) syncEntityPreview() tea.Cmd {
 	}
 	p.task.stop()
 	p.ref, p.name, p.failed = ref, a.Label, nil
-	if ref == (cards.Ref{}) || m.engine == nil || m.searchesBlocked() {
+	if ref == (cards.Ref{}) || m.catalog == nil || m.searchesBlocked() {
 		return nil
 	}
 	if _, ok := p.found.get(ref, time.Now()); ok {
@@ -77,9 +77,9 @@ func (m *Model) lookUpEntityPreview(msg entityPreviewRestMsg) tea.Cmd {
 		return nil
 	}
 	ctx, gen := p.task.start(context.Background(), entityLookupTimeout)
-	engine, ref := m.engine, p.ref
+	catalog, ref := m.catalog, p.ref
 	return func() tea.Msg {
-		card, err := cards.Lookup(ctx, engine, ref)
+		card, err := cards.Lookup(ctx, catalog, ref)
 		return entityPreviewMsg{gen: gen, ref: ref, card: card, err: err}
 	}
 }
@@ -150,7 +150,7 @@ func (m *Model) drawEntityPreview(width, height int) string {
 		return ""
 	}
 	card.Prompts = nil
-	sty := m.styles.Card
+	sty := m.terminal.styles.Card
 	title := cards.Title(card, width, sty)
 	body, _ := cards.Render(card, cards.Options{Width: width, Height: height - 1}, sty)
 	if body == "" || lipgloss.Height(body) > height-1 {

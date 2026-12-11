@@ -19,7 +19,7 @@ import (
 // exportConversation copies the loaded transcript as Markdown.
 func (m *Model) exportConversation() tea.Cmd {
 	link := ""
-	if m.engine != nil && strings.TrimSpace(m.state.ConversationID) != "" {
+	if strings.TrimSpace(m.state.ConversationID) != "" {
 		if target, err := browser.ConversationURL(m.engine.WebOrigin(), m.state.ConversationID); err == nil {
 			link = target
 		}
