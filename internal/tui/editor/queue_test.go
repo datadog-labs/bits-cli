@@ -184,3 +184,27 @@ func TestComposeQueuedLeavesTheVisibleDraftUnchanged(t *testing.T) {
 		}
 	}
 }
+
+// Holds is whether a draft can load at any width: the composer wraps at its
+// widest past some terminal width, so wrapping, not only newlines, counts.
+func TestHolds(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		text string
+		want bool
+	}{
+		{"500 lines", "a" + strings.Repeat("\n", 499), true},
+		{"501 lines", "a" + strings.Repeat("\n", 500), false},
+		{"long line wraps past the cap", strings.Repeat("x", 600) + strings.Repeat("\n", 499), false},
+		{"long line within the cap", strings.Repeat("x", 600) + strings.Repeat("\n", 498), true},
+		{"wide runes on one line", strings.Repeat("界", 5000), true},
+		// Word wrap moves a word that does not fit to the next row, so each of
+		// these takes a row: 14 rows, where dividing the line's width by the
+		// row's would count 9 and accept the draft.
+		{"words wider than half a row", strings.Repeat(strings.Repeat("y", 300)+" ", 14) + strings.Repeat("\n", 487), false},
+	} {
+		if got := Holds(tc.text); got != tc.want {
+			t.Errorf("%s: Holds = %t, want %t", tc.name, got, tc.want)
+		}
+	}
+}

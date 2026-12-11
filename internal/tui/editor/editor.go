@@ -102,6 +102,15 @@ type Editor struct {
 	sweep         styles.BorderSweep
 	sweepWidth    int
 	sweepCached   bool
+	rowCount      rowCount     // see RowsBelow
+	chipRowCount  chipRowCount // see expandedChipRows
+}
+
+// rowCount is the number of wrapped rows value takes at width.
+type rowCount struct {
+	value string
+	width int
+	rows  int
 }
 
 func (e *Editor) SetCommands(commands []CommandSpec) {
@@ -275,6 +284,7 @@ func (e *Editor) SetInputStyles(inputStyle styles.Input) {
 	// Vertical padding only, matching the user block: the caret sits flush left
 	// and the background fills the width.
 	e.inputStyle = inputStyle
+	e.chipRowCount = chipRowCount{} // measured in the old chip style
 	e.resizeTextarea()
 }
 
@@ -314,6 +324,7 @@ func (e *Editor) SetWidth(w int) {
 	e.width = w
 	e.widthSet = true
 	e.resizeTextarea()
+	e.leaveHiddenChip()
 }
 
 // resizeTextarea sizes the textarea to the width left inside the block frame.
@@ -323,10 +334,27 @@ func (e *Editor) resizeTextarea() {
 	e.invalidateBody()
 }
 
-// SetCompact shows a single input row, scrolling longer drafts, so a draft
-// cannot grow into the rows a docked prompt needs.
-func (e *Editor) SetCompact(compact bool) {
-	rows := maxHeight
+// SetMaxHeight caps the composer's rendered rows at height, scrolling longer
+// drafts, so it does not take rows the parent laid out for something else. It
+// shows between one and maxHeight input rows; compact keeps it at one, so a
+// draft cannot grow into rows a docked prompt needs. Chip rows that would
+// leave no input row fall back to the collapsed row, then to a single count,
+// which fits the shortest screen.
+func (e *Editor) SetMaxHeight(height int, compact bool) {
+	// The rows left beside the border and one input row, measured without
+	// drawing, so an unchanged fit keeps the drawn composer. Chip rows need a
+	// blank row below them; a count does not.
+	fit, room := chipsExpand, height-e.inputStyle.Block.GetVerticalFrameSize()-1
+	switch {
+	case len(e.attachments) == 0 || room >= e.expandedChipRows()+1:
+	case room >= 2:
+		fit = chipsOneRow
+	default:
+		fit = chipsCounted
+	}
+	e.fitChips(fit)
+	chrome := e.Height() - e.ta.Height()
+	rows := min(max(1, height-chrome), maxHeight)
 	if compact {
 		rows = 1
 	}
@@ -335,6 +363,27 @@ func (e *Editor) SetCompact(compact bool) {
 	}
 	e.ta.MaxHeight = rows
 	e.resizeTextarea() // the textarea refits its height to the new cap
+}
+
+// RowsAbove is the number of wrapped input rows scrolled out of view above
+// the visible ones.
+func (e *Editor) RowsAbove() int { return e.ta.ScrollYOffset() }
+
+// RowsBelow is the number of wrapped input rows scrolled out of view below
+// the visible ones.
+func (e *Editor) RowsBelow() int {
+	if e.ta.Height() < e.ta.MaxHeight {
+		return 0 // all of it shows
+	}
+	// Only a probe can count the wrapped rows, and probing a long draft takes
+	// milliseconds, so the count is kept until the text or width changes. The
+	// probe is uncapped: narrowing can wrap a loaded draft past the rows the
+	// composer loads, and the live textarea keeps them all.
+	value, width := e.ta.Value(), e.ta.Width()
+	if c := &e.rowCount; c.value != value || c.width != width {
+		*c = rowCount{value: value, width: width, rows: e.probe(value, 0).Height()}
+	}
+	return max(0, e.rowCount.rows-e.ta.ScrollYOffset()-e.ta.Height())
 }
 
 // SetPlaceholder sets the hint shown while the input is empty.
@@ -550,8 +599,13 @@ func (e *Editor) renderView() {
 		}
 		content := textarea.View()
 		if rows := e.renderChips(animated); rows != "" {
-			// A blank row keeps the chips from crowding the prompt.
-			content = rows + "\n\n" + content
+			// A blank row keeps the chips from crowding the prompt, unless
+			// they are counted for want of rows.
+			gap := "\n\n"
+			if e.chips.fit == chipsCounted {
+				gap = "\n"
+			}
+			content = rows + gap + content
 		}
 		if e.width <= 0 {
 			e.body = block.Render(content)

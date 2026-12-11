@@ -30,6 +30,10 @@ type ChatOptions struct {
 	NoUpdateCheck          bool
 	NoDeepLinkRegistration bool
 	InitialPrompt          string
+	// ExternalPrompt was written outside Bits, such as by a deep link. The user
+	// did not write it, so it only fills the composer, under a warning, and is
+	// sent as text when they press Enter.
+	ExternalPrompt string
 	// reconnect follows a turn whose response stream broke, as the TUI
 	// does; a headless run fails instead.
 	reconnect bool

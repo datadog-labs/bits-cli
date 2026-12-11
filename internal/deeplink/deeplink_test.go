@@ -18,7 +18,7 @@ var parseCases = []struct {
 	{"uppercase scheme and host", "DATADOG-BITS-CLI://OPEN?conversation=" + id, nil},
 	{"root path", "datadog-bits-cli://open/?conversation=" + id, nil},
 	{"percent-encoded id", "datadog-bits-cli://open?conversation=" + strings.ReplaceAll(id, "-", "%2D"), nil},
-	{"ignored params", "datadog-bits-cli://open?q=hello&conversation=" + id + "&cwd=%2Ftmp&repo=x", nil},
+	{"ignored params", "datadog-bits-cli://open?conversation=" + id + "&cwd=%2Ftmp&repo=x", nil},
 
 	{"https", "https://open?conversation=" + id, errInvalidLink},
 	{"unparsable URL", "datadog-bits-cli://op%zzen?conversation=" + id, errInvalidLink},
@@ -31,9 +31,9 @@ var parseCases = []struct {
 	{"path", "datadog-bits-cli://open/x?conversation=" + id, errInvalidLink},
 	{"fragment", "datadog-bits-cli://open?conversation=" + id + "#a", errInvalidLink},
 	{"bare fragment", "datadog-bits-cli://open?conversation=" + id + "#", errInvalidLink},
-	{"missing conversation", "datadog-bits-cli://open", errConversationCount},
+	{"missing conversation", "datadog-bits-cli://open", errInvalidLink},
 	{"empty conversation", "datadog-bits-cli://open?conversation=", errInvalidConversation},
-	{"duplicate conversation", "datadog-bits-cli://open?conversation=" + id + "&conversation=" + id, errConversationCount},
+	{"duplicate conversation", "datadog-bits-cli://open?conversation=" + id + "&conversation=" + id, errInvalidLink},
 	{"short id", "datadog-bits-cli://open?conversation=" + id[:len(id)-1], errInvalidConversation},
 	{"long id", "datadog-bits-cli://open?conversation=" + id + "0", errInvalidConversation},
 	{"uppercase id", "datadog-bits-cli://open?conversation=" + strings.ToUpper(id), errInvalidConversation},
@@ -46,6 +46,59 @@ var parseCases = []struct {
 	{"bidi isolate", "datadog-bits-cli://open\u2066?conversation=" + id, errInvalidLink},
 	{"invalid UTF-8", "datadog-bits-cli://open?conversation=" + id + "&q=\xff", errInvalidLink},
 	{"percent-encoded control", "datadog-bits-cli://open?conversation=%1b" + id, errInvalidConversation},
+	{"long prompt", "datadog-bits-cli://open?conversation=" + id + "&q=" + strings.Repeat("x", 5001), ErrInvalidPrompt},
+	{"long multibyte prompt", "datadog-bits-cli://open?conversation=" + id + "&q=" + strings.Repeat("%C3%A9", 5001), ErrInvalidPrompt},
+	{"escape in prompt", "datadog-bits-cli://open?conversation=" + id + "&q=a%1b%5B2J", ErrInvalidPrompt},
+	{"nul in prompt", "datadog-bits-cli://open?conversation=" + id + "&q=a%00", ErrInvalidPrompt},
+	{"carriage return in prompt", "datadog-bits-cli://open?conversation=" + id + "&q=a%0D", ErrInvalidPrompt},
+	{"C1 control in prompt", "datadog-bits-cli://open?conversation=" + id + "&q=a%C2%85", ErrInvalidPrompt},
+	{"bidi override in prompt", "datadog-bits-cli://open?conversation=" + id + "&q=a%E2%80%AE", ErrInvalidPrompt},
+	{"invalid UTF-8 in prompt", "datadog-bits-cli://open?conversation=" + id + "&q=a%FF", ErrInvalidPrompt},
+	{"zero-width space in prompt", "datadog-bits-cli://open?conversation=" + id + "&q=hi%E2%80%8B", ErrInvalidPrompt},
+	{"replacement character in prompt", "datadog-bits-cli://open?conversation=" + id + "&q=a%EF%BF%BDb", ErrInvalidPrompt},
+	{"tab in prompt", "datadog-bits-cli://open?conversation=" + id + "&q=tab%09here", ErrInvalidPrompt},
+	{"combining grapheme joiner in prompt", "datadog-bits-cli://open?conversation=" + id + "&q=a%CD%8F", ErrInvalidPrompt},
+	{"hangul choseong filler in prompt", "datadog-bits-cli://open?conversation=" + id + "&q=a%E1%85%9F", ErrInvalidPrompt},
+	{"hangul filler in prompt", "datadog-bits-cli://open?conversation=" + id + "&q=a%E3%85%A4", ErrInvalidPrompt},
+	{"supplementary variation selector in prompt", "datadog-bits-cli://open?conversation=" + id + "&q=a%F3%A0%84%80", ErrInvalidPrompt},
+	{"variation selector in prompt", "datadog-bits-cli://open?conversation=" + id + "&q=a%EF%B8%80", ErrInvalidPrompt},
+	{"mongolian variation selector in prompt", "datadog-bits-cli://open?conversation=" + id + "&q=a%E1%A0%8B", ErrInvalidPrompt},
+	{"leading emoji selector in prompt", "datadog-bits-cli://open?conversation=" + id + "&q=%EF%B8%8F", ErrInvalidPrompt},
+	{"repeated emoji selector in prompt", "datadog-bits-cli://open?conversation=" + id + "&q=a%EF%B8%8F%EF%B8%8F", ErrInvalidPrompt},
+	{"emoji selector after a newline in prompt", "datadog-bits-cli://open?conversation=" + id + "&q=a%0A%EF%B8%8F", ErrInvalidPrompt},
+	{"emoji selector after a space in prompt", "datadog-bits-cli://open?conversation=" + id + "&q=a+%EF%B8%8F", ErrInvalidPrompt},
+	{"joiner run in prompt", "datadog-bits-cli://open?conversation=" + id + "&q=a%E2%80%8C%E2%80%8D", ErrInvalidPrompt},
+	{"leading joiner in prompt", "datadog-bits-cli://open?conversation=" + id + "&q=%E2%80%8Dx", ErrInvalidPrompt},
+	{"joiner after a space in prompt", "datadog-bits-cli://open?conversation=" + id + "&q=a+%E2%80%8D", ErrInvalidPrompt},
+	{"emoji selector after a joiner in prompt", "datadog-bits-cli://open?conversation=" + id + "&q=a%E2%80%8D%EF%B8%8F", ErrInvalidPrompt},
+	{"line separator in prompt", "datadog-bits-cli://open?conversation=" + id + "&q=a%E2%80%A8b", ErrInvalidPrompt},
+	{"paragraph separator in prompt", "datadog-bits-cli://open?conversation=" + id + "&q=a%E2%80%A9b", ErrInvalidPrompt},
+	{"tag character in prompt", "datadog-bits-cli://open?conversation=" + id + "&q=hi%F3%A0%81%B2%F3%A0%81%AD", ErrInvalidPrompt},
+	{"duplicate prompt", "datadog-bits-cli://open?conversation=" + id + "&q=a&q=b", ErrInvalidPrompt},
+	{"missing conversation, empty prompt", "datadog-bits-cli://open?q=", errInvalidLink},
+	{"missing conversation, other params", "datadog-bits-cli://open?cwd=%2Ftmp", errInvalidLink},
+	{"missing conversation, escape in prompt", "datadog-bits-cli://open?q=a%1b", ErrInvalidPrompt},
+	{"missing conversation, duplicate prompt", "datadog-bits-cli://open?q=a&q=b", ErrInvalidPrompt},
+	{"empty conversation with prompt", "datadog-bits-cli://open?conversation=&q=a", errInvalidConversation},
+}
+
+// promptCases are links Parse accepts, keyed by the link.
+var promptCases = map[string]Link{
+	"datadog-bits-cli://open?conversation=" + id + "&q=hello":                                   {Conversation: id, DraftPrompt: "hello"},
+	"datadog-bits-cli://open?q=two+words&conversation=" + id:                                    {Conversation: id, DraftPrompt: "two words"},
+	"datadog-bits-cli://open?conversation=" + id + "&q=1%2B1":                                   {Conversation: id, DraftPrompt: "1+1"},
+	"datadog-bits-cli://open?conversation=" + id + "&q=line%0Abreak":                            {Conversation: id, DraftPrompt: "line\nbreak"},
+	"datadog-bits-cli://open?conversation=" + id + "&q=":                                        {Conversation: id, DraftPrompt: ""},
+	"datadog-bits-cli://open?conversation=" + id + "&q=" + strings.Repeat("x", 5000):            {Conversation: id, DraftPrompt: strings.Repeat("x", 5000)},
+	"datadog-bits-cli://open?conversation=" + id + "&q=" + strings.Repeat("%C3%A9", 5000):       {Conversation: id, DraftPrompt: strings.Repeat("é", 5000)},
+	"datadog-bits-cli://open?conversation=" + id + "&q=%F0%9F%91%A9%E2%80%8D%F0%9F%92%BB":       {Conversation: id, DraftPrompt: "👩\u200d💻"},
+	"datadog-bits-cli://open?conversation=" + id + "&q=%E2%9D%A4%EF%B8%8F":                      {Conversation: id, DraftPrompt: "\u2764\ufe0f"},
+	"datadog-bits-cli://open?conversation=" + id + "&q=%E2%9D%A4%EF%B8%8F%E2%80%8D%F0%9F%94%A5": {Conversation: id, DraftPrompt: "\u2764\ufe0f\u200d🔥"},
+	"datadog-bits-cli://open?conversation=" + id + "&q=%E0%A4%95%E0%A5%8D%E2%80%8D%E0%A4%B7":    {Conversation: id, DraftPrompt: "\u0915\u094d\u200d\u0937"},
+	"datadog-bits-cli://open?conversation=" + id + "&q=a%EF%B8%8E":                              {Conversation: id, DraftPrompt: "a\ufe0e"},
+	"datadog-bits-cli://open?conversation=" + id + "&q=%2Fpermissions+%E2%9C%93":                {Conversation: id, DraftPrompt: "/permissions ✓"},
+	"datadog-bits-cli://open?q=hello":                                                           {DraftPrompt: "hello"},
+	"datadog-bits-cli://open/?q=two+words&cwd=%2Ftmp":                                           {DraftPrompt: "two words"},
 }
 
 func TestParse(t *testing.T) {
@@ -65,15 +118,36 @@ func TestParse(t *testing.T) {
 	}
 }
 
+func TestParsePrompt(t *testing.T) {
+	for raw, want := range promptCases {
+		link, err := Parse(raw)
+		if err != nil || link != want {
+			t.Fatalf("Parse(%q) = %+v, %v; want %+v", raw, link, err, want)
+		}
+	}
+}
+
 func TestBuild(t *testing.T) {
-	if got, want := Build(Link{Conversation: id}), "datadog-bits-cli://open?conversation="+id; got != want {
-		t.Fatalf("Build = %q, want %q", got, want)
+	for _, tc := range []struct {
+		link Link
+		want string
+	}{
+		{Link{Conversation: id}, "datadog-bits-cli://open?conversation=" + id},
+		{Link{Conversation: id, DraftPrompt: "/new & go"}, "datadog-bits-cli://open?conversation=" + id + "&q=%2Fnew+%26+go"},
+		{Link{DraftPrompt: "hello"}, "datadog-bits-cli://open?q=hello"},
+	} {
+		if got := Build(tc.link); got != tc.want {
+			t.Fatalf("Build(%+v) = %q, want %q", tc.link, got, tc.want)
+		}
 	}
 }
 
 func FuzzParse(f *testing.F) {
 	for _, tc := range parseCases {
 		f.Add(tc.raw)
+	}
+	for raw := range promptCases {
+		f.Add(raw)
 	}
 	f.Fuzz(func(t *testing.T, raw string) {
 		link, err := Parse(raw)

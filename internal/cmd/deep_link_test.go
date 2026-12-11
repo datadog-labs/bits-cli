@@ -21,20 +21,31 @@ func TestDeepLinkStartsInManualPermissions(t *testing.T) {
 	t.Setenv("DD_API_KEY", "")
 	t.Setenv("DD_APP_KEY", "")
 	const id = "0b1c2d3e-4f50-6172-8394-a5b6c7d8e9f0"
-	store := &observedStore{err: errors.New("must not load")}
-	engine, err := newEngine(context.Background(), deepLinkOptions(deeplink.Link{Conversation: id}), nil, store)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(engine.Close)
-	if store.loads != 0 {
-		t.Fatalf("store loads = %d, want the fake backend", store.loads)
-	}
-	if got := engine.PermissionsMode(); got != agent.ModeManual {
-		t.Fatalf("permissions mode = %q, want %q", got, agent.ModeManual)
-	}
-	if got := engine.State().ConversationID; got != id {
-		t.Fatalf("conversation ID = %q, want %q", got, id)
+	// A link with only a draft starts a new conversation.
+	for _, link := range []deeplink.Link{
+		{Conversation: id, DraftPrompt: "/permissions skip-permissions"},
+		{DraftPrompt: "/permissions skip-permissions"},
+	} {
+		store := &observedStore{err: errors.New("must not load")}
+		opts := deepLinkOptions(link)
+		// The link's prompt is only a draft, never the prompt sent at startup.
+		if opts.InitialPrompt != "" || opts.ExternalPrompt != link.DraftPrompt {
+			t.Fatalf("initial prompt = %q, external prompt = %q; want only the link's draft", opts.InitialPrompt, opts.ExternalPrompt)
+		}
+		engine, err := newEngine(context.Background(), opts, nil, store)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(engine.Close)
+		if store.loads != 0 {
+			t.Fatalf("store loads = %d, want the fake backend", store.loads)
+		}
+		if got := engine.PermissionsMode(); got != agent.ModeManual {
+			t.Fatalf("permissions mode = %q, want %q", got, agent.ModeManual)
+		}
+		if got := engine.State().ConversationID; got != link.Conversation {
+			t.Fatalf("conversation ID = %q, want %q", got, link.Conversation)
+		}
 	}
 }
 
@@ -72,6 +83,21 @@ func TestDeepLinkChangesToHomeOnlyAfterValidLink(t *testing.T) {
 		if errors.As(err, &exit) && exit.Code == ExitUsage {
 			t.Fatalf("%q: error = %v, want a runtime failure, not a usage error", args, err)
 		}
+	}
+}
+
+// A link's draft must load in the composer at some width, or it would wait
+// forever; one that cannot is rejected before chat starts.
+func TestDeepLinkRejectsADraftTheComposerCannotHold(t *testing.T) {
+	start := t.TempDir()
+	t.Chdir(start)
+	q := strings.Repeat("x", 600) + strings.Repeat("%0A", 499)
+	_, _, err := executeForTest(t, []string{"deep-link", "datadog-bits-cli://open?q=" + q})
+	if err == nil || err.Error() != "invalid prompt" {
+		t.Fatalf("error = %v, want invalid prompt", err)
+	}
+	if dir, err := os.Getwd(); err != nil || dir != start {
+		t.Fatalf("directory = %q (%v), want %q: the link must not open", dir, err, start)
 	}
 }
 

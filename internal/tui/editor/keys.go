@@ -33,7 +33,7 @@ func (e *Editor) ControlKey(key string) bool {
 			}
 		}
 		if e.focus == focusAttachments {
-			e.focusChip(min(e.chips.cursor, len(e.attachments)-1))
+			e.focusChip(min(e.chips.cursor, e.reachableChips()-1))
 		}
 		e.invalidateBody()
 		return true
@@ -64,7 +64,7 @@ func (e *Editor) focusAvailable(focus inputFocus) bool {
 	case focusText:
 		return true
 	case focusAttachments:
-		return len(e.attachments) > 0
+		return e.reachableChips() > 0
 	case focusQueue:
 		return len(e.queueUI.hits) > 0
 	default:

@@ -12,7 +12,7 @@ import (
 type HistoryEntry struct {
 	Text        string
 	Attachments []Attachment
-	caret       *textarea.Position // nil puts the caret at the end
+	Caret       *textarea.Position // nil puts the caret at the end
 	mentions    []trackedMention
 }
 
@@ -99,7 +99,7 @@ func (e *Editor) recall(entry HistoryEntry) tea.Cmd {
 	e.completedMentions = nil
 	if value == entry.Text {
 		e.completedMentions = slices.Clone(entry.mentions)
-		if caret := entry.caret; caret != nil {
+		if caret := entry.Caret; caret != nil {
 			// SetValue leaves the cursor at the end. CursorUp moves by wrapped
 			// row, so a logical row can take several steps.
 			for range e.ta.MaxContentHeight {

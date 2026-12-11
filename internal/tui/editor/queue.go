@@ -2,9 +2,9 @@ package editor
 
 import (
 	"image"
+	"math"
 	"slices"
 	"strings"
-	"unicode"
 	"unicode/utf8"
 
 	"charm.land/bubbles/v2/textarea"
@@ -60,13 +60,13 @@ func (e *Editor) SetQueue(items []QueuedPrompt, paused bool) {
 // prompt id, whose text is the draft as sent.
 func (e *Editor) RememberQueuedMentions(id uint64, text string) {
 	raw := e.ta.Value()
-	// The text sent is the draft trimmed; a text that differs otherwise, as a
-	// resolved skill does, has no offsets to keep.
-	left := strings.TrimLeftFunc(raw, unicode.IsSpace)
-	if strings.TrimRightFunc(left, unicode.IsSpace) != text {
+	// The text sent is the draft, trimmed or, from a link, as reviewed; a text
+	// that differs otherwise, as a resolved skill does, has no offsets to keep.
+	start := strings.Index(raw, text)
+	if start < 0 || strings.TrimSpace(raw[:start]) != "" || strings.TrimSpace(raw[start+len(text):]) != "" {
 		return
 	}
-	trimmed := utf8.RuneCountInString(raw) - utf8.RuneCountInString(left)
+	trimmed := utf8.RuneCountInString(raw[:start])
 	runes := []rune(text)
 	var mentions []trackedMention
 	for _, mention := range e.completedMentions {
@@ -128,29 +128,46 @@ func (e *Editor) ComposeQueued(queued []QueuedPrompt) (HistoryEntry, bool) {
 	}
 	if draft := e.ta.Value(); draft != "" {
 		start := appendText(draft, e.completedMentions)
-		entry.caret = &textarea.Position{Row: start + e.ta.Line(), Col: e.ta.Column()}
+		entry.Caret = &textarea.Position{Row: start + e.ta.Line(), Col: e.ta.Column()}
 	}
 	entry.Text = text.String()
-	return entry, e.fits(entry.Text)
+	return entry, e.Fits(entry.Text)
 }
 
-// fits reports whether the composer would hold text unchanged at its current
+// Fits reports whether the composer would hold text unchanged at its current
 // width, without touching the live textarea.
-func (e *Editor) fits(text string) bool {
+func (e *Editor) Fits(text string) bool {
 	// Each logical line takes at least one row, and the textarea is slow to
 	// trim input far over its row limit.
 	if strings.Count(text, "\n") >= e.ta.MaxContentHeight {
 		return false
 	}
+	return e.probe(text, e.ta.MaxContentHeight).Value() == text
+}
+
+// Holds reports whether the composer would hold text unchanged at its
+// widest. The textarea stops widening past some terminal width, so a text it
+// does not hold there cannot load at any width.
+func Holds(text string) bool {
+	e := New()
+	e.SetWidth(math.MaxInt16)
+	return e.Fits(text)
+}
+
+// probe is a textarea holding text as the composer would at its current
+// width, tall enough to show all of it, capped at rows wrapped rows as the
+// composer caps what it loads; 0 holds all of it.
+func (e *Editor) probe(text string, rows int) textarea.Model {
 	probe := textarea.New()
 	probe.ShowLineNumbers = false
 	probe.Prompt = ""
 	probe.CharLimit = e.ta.CharLimit
-	probe.MaxHeight = e.ta.MaxHeight
-	probe.MaxContentHeight = e.ta.MaxContentHeight
+	probe.MaxHeight = rows
+	probe.MaxContentHeight = rows
+	probe.DynamicHeight = true
 	probe.SetWidth(e.ta.Width())
 	probe.SetValue(text)
-	return probe.Value() == text
+	return probe
 }
 
 // SetQueueRemover receives the prompts the user removes from the queue.

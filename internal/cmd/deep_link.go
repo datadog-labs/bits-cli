@@ -8,6 +8,7 @@ import (
 	"github.com/datadog-labs/bits-cli/internal/agent"
 	"github.com/datadog-labs/bits-cli/internal/auth"
 	"github.com/datadog-labs/bits-cli/internal/deeplink"
+	"github.com/datadog-labs/bits-cli/internal/tui/editor"
 	"github.com/spf13/cobra"
 )
 
@@ -24,6 +25,11 @@ func newDeepLinkCommand(invoked *bool, stdout, stderr io.Writer) *cobra.Command 
 			link, err := deeplink.Parse(args[0])
 			if err != nil {
 				return err
+			}
+			// A draft the composer cannot hold at any width would wait
+			// forever for one.
+			if !editor.Holds(link.DraftPrompt) {
+				return deeplink.ErrInvalidPrompt
 			}
 			*invoked = true
 			// A link carries no directory, so the session opens in home rather
@@ -45,5 +51,6 @@ func deepLinkOptions(link deeplink.Link) ChatOptions {
 		AuthMode:        auth.ModeAuto,
 		PermissionsMode: agent.ModeManual,
 		ConversationID:  link.Conversation,
+		ExternalPrompt:  link.DraftPrompt,
 	})
 }

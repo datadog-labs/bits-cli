@@ -88,6 +88,27 @@ func TestStartupLoginHandsOffToChat(t *testing.T) {
 	}
 }
 
+// An external draft waits through login and fills the composer at the
+// handoff, still unsent.
+func TestStartupLoginKeepsExternalPrompt(t *testing.T) {
+	root := NewStartup(context.Background(), nil, loginui.New(context.Background(), nil), func(context.Context) (*Model, error) {
+		return New(Config{Engine: agent.New(fake.New(), agent.Config{}), ExternalPrompt: "from a link"}), nil
+	})
+	_, _ = root.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+	_, cmd := root.Update(loginui.CompletedMsg{})
+	model, _ := root.Update(startupChatResult(t, cmd))
+	m, ok := model.(*Model)
+	if !ok || m.mode != ModeChat {
+		t.Fatalf("model = %T, want chat after the handoff", model)
+	}
+	if got := m.editor.Value(); got != "from a link" || !strings.Contains(ansi.Strip(m.View().Content), "Prompt from an external link") {
+		t.Fatalf("editor = %q, want the draft under the warning:\n%s", got, ansi.Strip(m.View().Content))
+	}
+	if m.op.busy() || m.initialPrompt != "" || len(m.state.UserPrompts()) != 0 {
+		t.Fatalf("operation = %v, initial prompt = %q; want nothing sent", m.op.kind, m.initialPrompt)
+	}
+}
+
 // A detached model's subscription ends while the engine lives on, even with
 // the turn's events still queued.
 func TestDetachEndsTheEngineSubscription(t *testing.T) {
