@@ -1,9 +1,12 @@
 package auth
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -42,58 +45,98 @@ func TestStoreLockSerializesProcesses(t *testing.T) {
 	if os.Getenv("BITS_LOCK_HELPER") == "1" {
 		store := Store{lockPath: os.Getenv("BITS_LOCK_PATH")}
 		err := store.WithSessionLock(context.Background(), func() error {
-			if err := os.WriteFile(os.Getenv("BITS_LOCK_READY"), []byte("ready"), 0o600); err != nil {
+			if _, err := fmt.Fprintln(os.Stdout, "BITS_LOCK_READY"); err != nil {
 				return err
 			}
-			time.Sleep(400 * time.Millisecond)
-			return nil
+			if _, err := io.Copy(io.Discard, os.Stdin); err != nil {
+				return err
+			}
+			return os.WriteFile(os.Getenv("BITS_LOCK_DONE"), []byte("done"), 0o600)
 		})
 		if err != nil {
 			t.Fatal(err)
 		}
 		return
 	}
+	t.Parallel()
 
 	dir := t.TempDir()
 	lockPath := filepath.Join(dir, "session.lock")
-	readyPath := filepath.Join(dir, "ready")
+	donePath := filepath.Join(dir, "done")
 	cmd := exec.Command(os.Args[0], "-test.run=^TestStoreLockSerializesProcesses$")
 	cmd.Env = append(os.Environ(),
 		"BITS_LOCK_HELPER=1",
 		"BITS_LOCK_PATH="+lockPath,
-		"BITS_LOCK_READY="+readyPath,
+		"BITS_LOCK_DONE="+donePath,
 	)
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
+	closedStdin := false
+	closeStdin := func() {
+		if !closedStdin {
+			closedStdin = true
+			if err := stdin.Close(); err != nil {
+				t.Errorf("close helper stdin: %v", err)
+			}
+		}
+	}
 	defer func() {
+		closeStdin()
 		if err := cmd.Wait(); err != nil {
 			t.Errorf("lock helper: %v", err)
 		}
 	}()
 
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		if _, err := os.Stat(readyPath); err == nil {
-			break
+	readyCh := make(chan bool, 1)
+	go func() {
+		scanner := bufio.NewScanner(stdout)
+		for scanner.Scan() {
+			if scanner.Text() == "BITS_LOCK_READY" {
+				readyCh <- true
+				return
+			}
 		}
-		if time.Now().After(deadline) {
-			t.Fatal("lock helper did not acquire lock")
+		readyCh <- false
+	}()
+	select {
+	case ok := <-readyCh:
+		if !ok {
+			t.Fatal("lock helper exited before signaling ready")
 		}
-		time.Sleep(10 * time.Millisecond)
+	case <-time.After(5 * time.Second):
+		t.Fatal("lock helper did not acquire lock")
 	}
 
-	started := time.Now()
 	store := Store{lockPath: lockPath}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	if err := store.WithSessionLock(ctx, func() error { return nil }); err != nil {
-		t.Fatal(err)
+	blockedCtx, cancelBlocked := context.WithTimeout(context.Background(), 2*lockRetry)
+	defer cancelBlocked()
+	if err := store.WithSessionLock(blockedCtx, func() error {
+		t.Error("parent acquired lock while child still held WithSessionLock")
+		return nil
+	}); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("contended WithSessionLock = %v, want %v", err, context.DeadlineExceeded)
 	}
-	if elapsed := time.Since(started); elapsed < 250*time.Millisecond {
-		t.Fatalf("second process acquired lock too early after %s", elapsed)
-	} else {
-		t.Logf("second process waited %s", elapsed)
+
+	closeStdin()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := store.WithSessionLock(ctx, func() error {
+		if _, err := os.Stat(donePath); err != nil {
+			t.Errorf("parent acquired lock before child finished critical section: %v", err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("WithSessionLock after child release: %v", err)
 	}
 }
 
