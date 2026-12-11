@@ -55,6 +55,7 @@ const (
 	// maxContentHeight caps total input rows so typing newlines isn't blocked at
 	// the visible cap (maxHeight) — only at this larger hard limit. Without it,
 	// the textarea blocks new lines once it reaches maxHeight logical lines.
+	// deeplink.maxPromptLines must match it, so every link draft can load.
 	maxContentHeight = 500
 	// maxMenuCandidates bounds the combined local and remote result rows.
 	maxMenuCandidates = 10
