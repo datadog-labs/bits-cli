@@ -164,6 +164,9 @@ type RepositoryLayout struct{ Root, CommonDir string }
 // InspectRepositoryLayout resolves the worktree root and shared Git directory under
 // a short deadline. It does not inspect branch, status, or instruction files.
 func InspectRepositoryLayout(parent context.Context, directory string) RepositoryLayout {
+	if parent.Err() != nil || !hasGitMarker(directory) {
+		return RepositoryLayout{}
+	}
 	ctx, cancel := context.WithTimeout(parent, snapshotTimeout)
 	defer cancel()
 	output, err := git(ctx, directory, "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir")
@@ -180,4 +183,37 @@ func InspectRepositoryLayout(parent context.Context, directory string) Repositor
 	}
 	common, _ := filepath.EvalSymlinks(paths[1])
 	return RepositoryLayout{Root: root, CommonDir: common}
+}
+
+// hasGitMarker avoids spawning git when no repository can exist for directory.
+// Explicit GIT_DIR, GIT_WORK_TREE, or GIT_CEILING_DIRECTORIES overrides are
+// delegated directly to git; linked worktrees use a .git file, and standalone
+// Git directories (such as repo.git with core.worktree) contain HEAD.
+// NOTE: ancestor stat checks intentionally run synchronously before
+// snapshotTimeout; a stalled network filesystem can block this precheck, which
+// is an accepted limitation to avoid spawning a goroutine per probe.
+func hasGitMarker(directory string) bool {
+	if os.Getenv("GIT_DIR") != "" || os.Getenv("GIT_WORK_TREE") != "" ||
+		os.Getenv("GIT_CEILING_DIRECTORIES") != "" {
+		return true
+	}
+	dir, err := filepath.Abs(directory)
+	if err != nil {
+		return true
+	}
+	if resolved, err := filepath.EvalSymlinks(dir); err == nil {
+		dir = resolved
+	}
+	for {
+		for _, name := range []string{".git", "HEAD"} {
+			if _, err := os.Lstat(filepath.Join(dir, name)); err == nil {
+				return true
+			}
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return false
+		}
+		dir = parent
+	}
 }

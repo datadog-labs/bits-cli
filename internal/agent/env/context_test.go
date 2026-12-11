@@ -28,20 +28,35 @@ func TestMain(m *testing.M) {
 			}
 		}
 	}
+	home, err := os.MkdirTemp("", "bits-env-home-*")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
 	for key, value := range map[string]string{
 		"GIT_CONFIG_GLOBAL":   os.DevNull,
 		"GIT_CONFIG_NOSYSTEM": "1",
 		"GIT_TEMPLATE_DIR":    "",
+		"HOME":                home,
+		"USERPROFILE":         home,
 	} {
 		if err := os.Setenv(key, value); err != nil {
+			if rmErr := os.RemoveAll(home); rmErr != nil {
+				fmt.Fprintln(os.Stderr, rmErr)
+			}
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
 	}
-	os.Exit(m.Run())
+	code := m.Run()
+	if err := os.RemoveAll(home); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+	}
+	os.Exit(code)
 }
 
 func TestInstructionsHierarchy(t *testing.T) {
+	t.Parallel()
 	repo := t.TempDir()
 	runInstructionsGit(t, repo, "init", "-b", "main")
 	nested := filepath.Join(repo, "nested", "active")
@@ -143,6 +158,7 @@ func TestInstructionsNonGitAndUnsafeFiles(t *testing.T) {
 }
 
 func TestInstructionsLimits(t *testing.T) {
+	t.Parallel()
 	repo := t.TempDir()
 	runInstructionsGit(t, repo, "init", "-b", "main")
 	dir := repo
@@ -163,6 +179,7 @@ func TestInstructionsLimits(t *testing.T) {
 }
 
 func TestGitEnvironmentIsolation(t *testing.T) {
+	t.Parallel()
 	outside := t.TempDir()
 	gitDir := filepath.Join(outside, ".git")
 	runInstructionsGit(t, outside, "init", "-b", "main")
@@ -319,8 +336,10 @@ func supportsCaseSensitiveNames(t *testing.T, dir string) bool {
 }
 
 func TestAncestorInstructions(t *testing.T) {
+	t.Parallel()
 	for _, git := range []bool{false, true} {
 		t.Run(fmt.Sprintf("git=%t", git), func(t *testing.T) {
+			t.Parallel()
 			outer := t.TempDir()
 			repo := filepath.Join(outer, "repo")
 			active := filepath.Join(repo, "nested")
@@ -348,6 +367,7 @@ func TestAncestorInstructions(t *testing.T) {
 }
 
 func TestNestedWorktreeInstructionShadowing(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, mainFile, worktreeFile string
 		keepMain                     bool
@@ -358,6 +378,7 @@ func TestNestedWorktreeInstructionShadowing(t *testing.T) {
 		{"override", "AGENTS.override.md", "AGENTS.override.md", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			outer := t.TempDir()
 			main := filepath.Join(outer, "main")
 			if err := os.Mkdir(main, 0o755); err != nil {
@@ -385,6 +406,7 @@ func TestNestedWorktreeInstructionShadowing(t *testing.T) {
 }
 
 func TestBareWorktreeKeepsContainerInstructions(t *testing.T) {
+	t.Parallel()
 	outer := t.TempDir()
 	bare := filepath.Join(outer, ".bare")
 	runInstructionsGit(t, outer, "init", "--bare", bare)
@@ -417,6 +439,7 @@ func TestInstructionsDoNotDiscoverBitsConfig(t *testing.T) {
 }
 
 func TestRenderLocalEnvironment(t *testing.T) {
+	t.Parallel()
 	dir, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
