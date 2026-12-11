@@ -25,6 +25,8 @@ type Workspace struct {
 	// so opening a workspace never waits for PowerShell to start.
 	shellVersion func() (string, error)
 	root         *os.Root
+	// handlers counts the tool calls using root; see Hold.
+	handlers sync.WaitGroup
 }
 
 // Open resolves path, opens it as a confined workspace, and selects its shell.
@@ -89,6 +91,20 @@ func (w *Workspace) OSRoot() *os.Root {
 // Close releases the workspace root.
 func (w *Workspace) Close() error {
 	return w.root.Close()
+}
+
+// Hold marks a tool call using the workspace until the returned func runs,
+// so CloseWhenIdle waits for it. A canceled call may outlive its turn.
+func (w *Workspace) Hold() (release func()) {
+	w.handlers.Add(1)
+	return w.handlers.Done
+}
+
+// CloseWhenIdle closes the workspace once every call holding it has
+// returned. Callers stop starting new calls on it first.
+func (w *Workspace) CloseWhenIdle() error {
+	w.handlers.Wait()
+	return w.Close()
 }
 
 // LocalPath converts name, a path relative to the workspace at root written

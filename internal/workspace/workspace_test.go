@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestOpenUsesAbsoluteConfinedRoot(t *testing.T) {
@@ -106,5 +107,32 @@ func TestLocalPath(t *testing.T) {
 				t.Fatalf("LocalPath(%q) = %q, %v; want %q", test.path, got, err, want.path)
 			}
 		})
+	}
+}
+
+// CloseWhenIdle waits for a held call, such as a canceled write still
+// cleaning up, before it closes the root.
+func TestCloseWhenIdleWaitsForHeldCalls(t *testing.T) {
+	ws, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	release := ws.Hold()
+	closed := make(chan error, 1)
+	go func() { closed <- ws.CloseWhenIdle() }()
+	select {
+	case err := <-closed:
+		t.Fatalf("closed while a call held the workspace: %v", err)
+	case <-time.After(50 * time.Millisecond):
+	}
+	if _, err := ws.OSRoot().Stat("."); err != nil {
+		t.Fatalf("root unusable while held: %v", err)
+	}
+	release()
+	if err := <-closed; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ws.OSRoot().Stat("."); err == nil {
+		t.Fatal("root still open after the call returned")
 	}
 }
