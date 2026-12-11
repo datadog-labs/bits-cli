@@ -61,22 +61,24 @@ func (m *Model) syncExternalPrompt() tea.Cmd {
 	return nil
 }
 
-// externalPromptLabels are the full and short labels of the row above the
-// composer: where a marked draft came from, or why a pending one waits. Both
-// are "" when no row shows, as while a fork holds a pending draft back.
-func (m *Model) externalPromptLabels() (label, short string) {
+// externalPromptLabels are the full, short and narrowest labels of the row
+// above the composer: where a marked draft came from, or why a pending one
+// waits. The narrowest fits the minimum width, so the states stay apart there
+// too. All are "" when no row shows, as while a fork holds a pending draft
+// back.
+func (m *Model) externalPromptLabels() (label, short, floor string) {
 	p := m.externalPrompt
 	switch {
 	case p.marked:
-		return "Prompt from an external link", "Link draft"
+		return "Prompt from an external link", "Link draft", "Link draft"
 	case p.pending == "" || m.mode != ModeChat:
-		return "", ""
+		return "", "", ""
 	case p.refusedWidth == m.terminal.width:
-		return "The link's prompt is too long to show and was not loaded", "Link too long"
+		return "The link's prompt is too long to show and was not loaded", "Link too long", "Link: long"
 	case !m.editor.Empty():
-		return "The link's prompt loads once the composer is empty", "Link draft waiting"
+		return "The link's prompt loads once the composer is empty", "Link draft waiting", "Link: wait"
 	}
-	return "", ""
+	return "", "", ""
 }
 
 // externalPromptView is the row above the composer for an external draft, or
@@ -86,10 +88,11 @@ func (m *Model) externalPromptLabels() (label, short string) {
 // The row is built from whole parts in priority order: the label, the counts,
 // then the advice. A part that does not fit is dropped rather than cut, and a
 // narrow row trades the full label and counts for short ones, then the counts
-// for an arrow in the indent, before it falls back to "Link draft", which
-// always fits. Even "Link draft ↓" is wider than the minimum width leaves.
+// for an arrow in the indent, before it falls back to the narrowest label,
+// which always fits. Even "Link draft ↓" is wider than the minimum width
+// leaves.
 func (m *Model) externalPromptView() string {
-	label, short := m.externalPromptLabels()
+	label, short, floor := m.externalPromptLabels()
 	if label == "" {
 		return ""
 	}
@@ -121,10 +124,7 @@ func (m *Model) externalPromptView() string {
 			compact += fmt.Sprintf(" %s%d", hidden.arrow, hidden.rows)
 		}
 	}
-	const (
-		floor  = "Link draft"
-		review = " · review before pressing Enter"
-	)
+	const review = " · review before pressing Enter"
 	width, indent := m.lowerPaneText()
 	room := max(1, width-indent)
 	fits := func(parts ...string) bool { return ansi.StringWidth(strings.Join(parts, "")) <= room }
