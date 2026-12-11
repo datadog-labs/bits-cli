@@ -13,7 +13,6 @@ import (
 	"github.com/datadog-labs/bits-cli/internal/agent"
 	"github.com/datadog-labs/bits-cli/internal/agent/fake"
 	"github.com/datadog-labs/bits-cli/internal/assistant"
-	"github.com/datadog-labs/bits-cli/internal/deeplink"
 	"github.com/datadog-labs/bits-cli/internal/tui/chat"
 	"github.com/datadog-labs/bits-cli/internal/tui/editor"
 )
@@ -394,14 +393,15 @@ func TestExternalPromptKeepsAnEarlyPaste(t *testing.T) {
 	}
 }
 
-// Every draft a link can carry fits the composer at some width.
-func TestExternalPromptLongestLinkLoads(t *testing.T) {
-	link, err := deeplink.Parse("datadog-bits-cli://open?q=a" + strings.Repeat("%0A", 499))
-	if err != nil {
-		t.Fatal(err)
+// A draft the link command accepts, because the composer holds it at its
+// widest, loads whole in a terminal wide enough.
+func TestExternalPromptHeldDraftLoads(t *testing.T) {
+	draft := strings.Repeat("x", 600) + strings.Repeat("\n", 498)
+	if !editor.Holds(draft) {
+		t.Fatal("the composer does not hold the draft at its widest")
 	}
-	m := newExternalPromptModel(t, link.DraftPrompt, 100, 30)
-	if got := m.editor.Value(); got != link.DraftPrompt || !m.externalPrompt.marked {
-		t.Fatalf("editor = %d lines, marked = %t; want the draft's %d", strings.Count(got, "\n")+1, m.externalPrompt.marked, strings.Count(link.DraftPrompt, "\n")+1)
+	m := newExternalPromptModel(t, draft, 1000, 30)
+	if got := m.editor.Value(); got != draft || !m.externalPrompt.marked {
+		t.Fatalf("editor = %d runes, marked = %t; want the whole draft, marked", len([]rune(got)), m.externalPrompt.marked)
 	}
 }

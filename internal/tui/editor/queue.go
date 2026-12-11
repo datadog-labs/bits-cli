@@ -2,6 +2,7 @@ package editor
 
 import (
 	"image"
+	"math"
 	"slices"
 	"strings"
 	"unicode"
@@ -143,6 +144,15 @@ func (e *Editor) Fits(text string) bool {
 		return false
 	}
 	return e.probe(text, e.ta.MaxContentHeight).Value() == text
+}
+
+// Holds reports whether the composer would hold text unchanged at its
+// widest. The textarea stops widening past some terminal width, so a text it
+// does not hold there cannot load at any width.
+func Holds(text string) bool {
+	e := New()
+	e.SetWidth(math.MaxInt16)
+	return e.Fits(text)
 }
 
 // probe is a textarea holding text as the composer would at its current

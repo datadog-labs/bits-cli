@@ -86,6 +86,21 @@ func TestDeepLinkChangesToHomeOnlyAfterValidLink(t *testing.T) {
 	}
 }
 
+// A link's draft must load in the composer at some width, or it would wait
+// forever; one that cannot is rejected before chat starts.
+func TestDeepLinkRejectsADraftTheComposerCannotHold(t *testing.T) {
+	start := t.TempDir()
+	t.Chdir(start)
+	q := strings.Repeat("x", 600) + strings.Repeat("%0A", 499)
+	_, _, err := executeForTest(t, []string{"deep-link", "datadog-bits-cli://open?q=" + q})
+	if err == nil || err.Error() != "invalid prompt" {
+		t.Fatalf("error = %v, want invalid prompt", err)
+	}
+	if dir, err := os.Getwd(); err != nil || dir != start {
+		t.Fatalf("directory = %q (%v), want %q: the link must not open", dir, err, start)
+	}
+}
+
 // Explorer starts the link handler, and cobra refuses to run a command
 // Explorer started unless its mousetrap text is empty; other commands keep it.
 func TestDeepLinkDisablesMousetrap(t *testing.T) {
