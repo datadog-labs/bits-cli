@@ -229,6 +229,72 @@ func TestCountedChipsKeepTheDrawnComposer(t *testing.T) {
 	}
 }
 
+// Narrowing can push the focused chip out of the one row shown; the keyboard
+// must leave it, so backspace cannot remove an attachment the user cannot see.
+func TestNarrowingLeavesAHiddenChip(t *testing.T) {
+	e := New()
+	e.Focus()
+	e.SetWidth(80)
+	attachServices(e, "checkout-api", "payments-api", "inventory", "shipping", "billing", "search")
+	// The border, one chip row, its gap, and one input row.
+	const height = 5
+	e.SetMaxHeight(height, false)
+	e.Update(tea.KeyPressMsg{Code: tea.KeyHome, Mod: tea.ModCtrl})
+	e.Update(tea.KeyPressMsg{Code: tea.KeyBackspace})
+	if !e.ChipsFocused() || e.chips.cursor == 0 {
+		t.Fatalf("focused = %t on chip %d, want a chip past the first", e.ChipsFocused(), e.chips.cursor)
+	}
+	for _, layout := range []struct {
+		name string
+		run  func()
+	}{
+		{"a resize", func() { e.SetWidth(30) }},
+		{"a layout", func() { e.SetMaxHeight(height, false) }},
+	} {
+		layout.run()
+		if e.ChipsFocused() {
+			t.Fatalf("after %s the keyboard stayed on hidden chip %d", layout.name, e.chips.cursor)
+		}
+	}
+	e.Update(tea.KeyPressMsg{Code: tea.KeyBackspace})
+	if got := len(e.Attachments()); got != 6 {
+		t.Fatalf("backspace removed a hidden attachment: %d left", got)
+	}
+}
+
+// Measuring the expanded rows formats every chip, so an unchanged layout uses
+// the last measurement, and a changed chip or width measures again.
+func TestChipRowsAreMeasuredOnce(t *testing.T) {
+	e := New()
+	e.Focus()
+	e.SetWidth(40)
+	attachServices(e, "checkout-api")
+	// Room for the expanded rows, unless the measurement says otherwise.
+	const height = 20
+	seed := func() {
+		_, chips, width := e.chipLayout()
+		e.chipRowCount = chipRowCount{chips: chips, width: width, rows: 99}
+	}
+	for _, tc := range []struct {
+		name   string
+		change func()
+		fit    chipFit
+	}{
+		{name: "unchanged", fit: chipsOneRow},
+		{name: "a chip added", change: func() { attachServices(e, "payments-api") }, fit: chipsExpand},
+		{name: "narrower", change: func() { e.SetWidth(30) }, fit: chipsExpand},
+	} {
+		seed()
+		if tc.change != nil {
+			tc.change()
+		}
+		e.SetMaxHeight(height, false)
+		if e.chips.fit != tc.fit {
+			t.Fatalf("%s: fit = %d, want %d", tc.name, e.chips.fit, tc.fit)
+		}
+	}
+}
+
 func TestChipLabelsAreEscaped(t *testing.T) {
 	e := New()
 	e.Focus()
