@@ -43,6 +43,10 @@ func newHomebrew(url string) homebrew {
 
 func (homebrew) Name() string { return "homebrew" }
 
+func (h homebrew) launcher() string {
+	return filepath.Join(h.prefix, "bin", "bits")
+}
+
 // Upgrade runs brew attached to the terminal. LatestVersion reads the tap's
 // main branch, but brew installs from its local tap clone, which its
 // auto-update may leave up to a day old; forcing that fetch makes brew see the

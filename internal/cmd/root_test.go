@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/datadog-labs/bits-cli/internal/auth"
 	"github.com/datadog-labs/bits-cli/internal/site"
 	"github.com/datadog-labs/bits-cli/internal/update"
 	"github.com/zalando/go-keyring"
@@ -97,6 +98,7 @@ func TestCommandUsageErrors(t *testing.T) {
 		{[]string{"login", "--auth", "api-key"}, "unknown flag: --auth"},
 		{[]string{"--auth", "oauth"}, "invalid authentication mode"},
 		{[]string{"--auth", "api-key"}, "--auth api-key requires --site"},
+		{[]string{"--auth", "api-key", "--site", "app.datadoghq.eu"}, "api-prefixed hostname"},
 		{[]string{"--site", "app.datadoghq.eu"}, "--site requires --auth api-key"},
 		{[]string{"--permissions", "allow-all"}, "invalid permissions mode"},
 		{[]string{"--disable-local-access", "--skill", "./skills"}, "--skill cannot be used with --disable-local-access"},
@@ -187,5 +189,20 @@ func TestWithEnvironmentNoDeepLinkRegistration(t *testing.T) {
 		if got := withEnvironment(ChatOptions{}).NoDeepLinkRegistration; got != tc.want {
 			t.Errorf("BITS_NO_DEEP_LINK_REGISTRATION=%q (set %v): NoDeepLinkRegistration = %v, want %v", tc.value, tc.set, got, tc.want)
 		}
+	}
+}
+
+func TestResolveSiteSelectionNormalizesAPIKeySite(t *testing.T) {
+	clearStagingEnv(t)
+	got, err := resolveSiteSelection(auth.ModeAPIKey, "\tapi.datadoghq.eu\n", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != "https://api.datadoghq.eu" {
+		t.Fatalf("site = %q, want %q", got, "https://api.datadoghq.eu")
+	}
+	got, err = resolveSiteSelection(auth.ModeAuto, "", false)
+	if err != nil || got != "" {
+		t.Fatalf("auto site = %q, %v; want empty", got, err)
 	}
 }

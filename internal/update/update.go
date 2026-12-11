@@ -36,6 +36,7 @@ type backend interface {
 	Name() string
 	LatestVersion(context.Context) (string, error)
 	Upgrade(ctx context.Context, stdin io.Reader, stdout, stderr io.Writer) error
+	launcher() string
 }
 
 // Checker owns update state for the detected installation backend.
@@ -74,6 +75,31 @@ func New() *Checker {
 	c.backend = b
 	c.path = filepath.Join(dir, "update.json")
 	return c
+}
+
+// Launcher returns the stable launcher path for a verified Homebrew or
+// standalone installation when it resolves to executable, and executable
+// otherwise. On Linux, os.Executable follows symlinks to the versioned binary,
+// which disappears once a later upgrade prunes old copies.
+func Launcher(executable string) string {
+	return launcher(executable, version.Build())
+}
+
+func launcher(executable, buildVersion string) string {
+	b, err := detectBackend(executable, buildVersion)
+	if err != nil {
+		return executable
+	}
+	candidate := b.launcher()
+	resolvedExe, err := ResolveExecutable(executable)
+	if err != nil {
+		return executable
+	}
+	resolvedCandidate, err := ResolveExecutable(candidate)
+	if err != nil || resolvedCandidate != resolvedExe {
+		return executable
+	}
+	return candidate
 }
 
 // detectBackend finds the installer that owns the running executable.

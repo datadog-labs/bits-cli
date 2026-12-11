@@ -114,6 +114,10 @@ func detectStandalone(executable, buildVersion string) (backend, error) {
 
 func (standalone) Name() string { return "standalone" }
 
+func (s standalone) launcher() string {
+	return filepath.Join(s.root, "current", "bin", executableName)
+}
+
 func (s standalone) LatestVersion(ctx context.Context) (string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodHead, s.url+"/latest", nil)
 	if err != nil {

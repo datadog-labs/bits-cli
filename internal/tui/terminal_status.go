@@ -106,6 +106,9 @@ func (m *Model) terminalView(view tea.View) tea.View {
 	if m.widgets.closed {
 		return view
 	}
+	if m.resumeCommand != nil && m.state.ConversationID != "" {
+		view.ProgramResume = m.resumeCommand(m.state.ConversationID)
+	}
 	return m.terminal.view(view, m.terminalProgramStatus(), m.workspaceDisplayPath, m.state.Title)
 }
 
