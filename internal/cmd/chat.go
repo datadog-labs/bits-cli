@@ -6,8 +6,11 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
+	"unicode"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
@@ -54,7 +57,8 @@ func runChat(parent context.Context, opts ChatOptions, stdout, stderr io.Writer)
 	// Commands may outlive the turn that started them, never the chat.
 	defer func() { err = errors.Join(err, local.Close()) }()
 	links := newDeepLinks(ctx, opts.NoDeepLinkRegistration, version.Build(), deeplink.Register)
-	root, err := startupModel(ctx, opts, local, checker.Offer(ctx, !opts.NoUpdateCheck), links)
+	start := local.workspace
+	root, err := startupModel(ctx, opts, &local, checker.Offer(ctx, !opts.NoUpdateCheck), links)
 	if err != nil {
 		return err
 	}
@@ -101,19 +105,58 @@ func runChat(parent context.Context, opts ChatOptions, stdout, stderr io.Writer)
 	// The conversation id is the server-side handle the Assistant API restores via
 	// --conversation; there is no local session store yet.
 	opts.ConversationID = m.ConversationID()
-	if err := printResumeHint(stdout, opts); err != nil {
+	// After /cd the conversation resumes where it left off, not where it began.
+	resumeDir := ""
+	if local.workspace != start {
+		resumeDir = local.workspace.Path()
+	}
+	if err := printResumeHint(stdout, opts, resumeDir); err != nil {
 		return err
 	}
 	return upgradeErr
 }
 
-func printResumeHint(w io.Writer, opts ChatOptions) error {
+// printResumeHint prints the command that resumes opts.ConversationID, only for
+// a backend-shaped id. A non-empty dir, the directory the chat ended in, is
+// changed into first.
+func printResumeHint(w io.Writer, opts ChatOptions, dir string) error {
 	args := resumeArgs(opts.ConversationID, opts.DisableLocalAccess)
 	if args == nil {
 		return nil
 	}
-	_, err := fmt.Fprintf(w, "Resume this conversation with: bits %s\n", strings.Join(args, " "))
+	command := "bits " + strings.Join(args, " ")
+	if dir != "" {
+		command = inDirectory(runtime.GOOS, dir, command)
+	}
+	_, err := fmt.Fprintf(w, "Resume this conversation with: %s\n", command)
 	return err
+}
+
+// inDirectory returns a shell line that runs command in dir, and not at all
+// when dir cannot be entered: PowerShell on Windows, where Windows PowerShell
+// 5.1 has no &&, and a POSIX shell elsewhere. dir is single-quoted for that
+// shell, and control characters become ?, so a directory name cannot write
+// terminal escapes into the hint.
+func inDirectory(goos, dir, command string) string {
+	dir = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return '?'
+		}
+		return r
+	}, dir)
+	if goos == "windows" {
+		// PowerShell reads the curly single quotes as quotes too; doubling
+		// one keeps it literal.
+		var quoted strings.Builder
+		for _, r := range dir {
+			if strings.ContainsRune("'\u2018\u2019\u201a\u201b", r) {
+				quoted.WriteRune(r)
+			}
+			quoted.WriteRune(r)
+		}
+		return "Set-Location -LiteralPath '" + quoted.String() + "'; if ($?) { " + command + " }"
+	}
+	return "cd '" + strings.ReplaceAll(dir, "'", `'\''`) + "' && " + command
 }
 
 // Keep local access disabled when resuming a Datadog-only conversation.
@@ -202,7 +245,7 @@ type rootModel interface {
 	Detach()
 }
 
-func startupModel(ctx context.Context, opts ChatOptions, local localResources, upgrade *update.Offer, links *deepLinks) (rootModel, error) {
+func startupModel(ctx context.Context, opts ChatOptions, local *localResources, upgrade *update.Offer, links *deepLinks) (rootModel, error) {
 	return startupModelWithStore(ctx, opts, auth.DefaultStore(), local, upgrade, links)
 }
 
@@ -222,10 +265,14 @@ func connectChat(ctx context.Context, opts ChatOptions, ws *workspace.Workspace,
 
 // startupModelWithStore watches every engine it builds with links, unless
 // links is nil.
-func startupModelWithStore(ctx context.Context, opts ChatOptions, store auth.CredentialStore, local localResources, upgrade *update.Offer, links *deepLinks) (rootModel, error) {
+// /cd changes local to the new directory, so the caller closes the workspace
+// the chat ended in.
+func startupModelWithStore(ctx context.Context, opts ChatOptions, store auth.CredentialStore, local *localResources, upgrade *update.Offer, links *deepLinks) (rootModel, error) {
 	toolUI := tools.NewUI()
-	clientTools := append(local.tools(), tools.NewAskUserQuestionTool(toolUI), tools.NewHandoffTool())
-	toolSet, err := agent.NewToolSet(clientTools...)
+	toolSetOn := func(l localResources) (*agent.ToolSet, error) {
+		return agent.NewToolSet(append(l.tools(), tools.NewAskUserQuestionTool(toolUI), tools.NewHandoffTool())...)
+	}
+	toolSet, err := toolSetOn(*local)
 	if err != nil {
 		return nil, err
 	}
@@ -240,6 +287,9 @@ func startupModelWithStore(ctx context.Context, opts ChatOptions, store auth.Cre
 		Commands:      local.backgroundCommands(),
 		Version:       version.Build(),
 		Workspace:     local.workspace,
+		ChangeDirectory: func(engine *agent.Engine, dir string) (*workspace.Workspace, *agent.ToolSet, error) {
+			return local.changeDirectory(engine, dir, toolSetOn)
+		},
 		Upgrade:       upgrade,
 		InitialPrompt: opts.InitialPrompt,
 		Logout: func(logoutCtx context.Context) (bool, error, error) {
@@ -253,6 +303,13 @@ func startupModelWithStore(ctx context.Context, opts ChatOptions, store auth.Cre
 		if execErr == nil && dirErr == nil {
 			launch := []string{update.Launcher(executable)}
 			for _, skill := range opts.SkillPaths {
+				// The restart may start in the directory /cd moved to. A
+				// literal ~ is expanded at startup, so it stays as given.
+				rest, tilde := strings.CutPrefix(skill, "~")
+				homeRelative := tilde && (rest == "" || os.IsPathSeparator(rest[0]))
+				if !filepath.IsAbs(skill) && !homeRelative {
+					skill = filepath.Join(dir, skill)
+				}
 				launch = append(launch, "--skill", skill)
 			}
 			if opts.AuthMode == auth.ModeAPIKey {
@@ -263,7 +320,11 @@ func startupModelWithStore(ctx context.Context, opts ChatOptions, store auth.Cre
 				if args == nil {
 					return nil
 				}
-				return &tea.ProgramResume{Args: append(append([]string(nil), launch...), args...), Dir: dir}
+				resumeDir := dir
+				if local.workspace != nil {
+					resumeDir = local.workspace.Path() // after /cd, where the chat is now
+				}
+				return &tea.ProgramResume{Args: append(append([]string(nil), launch...), args...), Dir: resumeDir}
 			}
 		}
 	}

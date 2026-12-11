@@ -58,6 +58,9 @@ func (m *Model) submit() (tea.Model, tea.Cmd) {
 				return m, wait
 			}
 		}
+		if definition, known := lookupCommand(name); known && definition.id == commandCd {
+			argument = commandRemainder(raw) // a path keeps its runs of spaces
+		}
 		m.editor.Reset()
 		m.stopEntitySearch()
 		return m.dispatchCommand(name, argument)

@@ -1,10 +1,12 @@
 package workspace
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestOpenUsesAbsoluteConfinedRoot(t *testing.T) {
@@ -106,5 +108,39 @@ func TestLocalPath(t *testing.T) {
 				t.Fatalf("LocalPath(%q) = %q, %v; want %q", test.path, got, err, want.path)
 			}
 		})
+	}
+}
+
+// CloseWhenIdle waits for a held call, such as a canceled write still
+// cleaning up, before it closes the root.
+func TestCloseWhenIdleWaitsForHeldCalls(t *testing.T) {
+	ws, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	release, err := ws.Hold()
+	if err != nil {
+		t.Fatal(err)
+	}
+	closed := make(chan error, 1)
+	go func() { closed <- ws.CloseWhenIdle() }()
+	select {
+	case err := <-closed:
+		t.Fatalf("closed while a call held the workspace: %v", err)
+	case <-time.After(50 * time.Millisecond):
+	}
+	if _, err := ws.OSRoot().Stat("."); err != nil {
+		t.Fatalf("root unusable while held: %v", err)
+	}
+	// A call arriving after the close began is refused, not admitted.
+	if _, err := ws.Hold(); !errors.Is(err, ErrClosing) {
+		t.Fatalf("Hold while closing = %v, want ErrClosing", err)
+	}
+	release()
+	if err := <-closed; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ws.OSRoot().Stat("."); err == nil {
+		t.Fatal("root still open after the call returned")
 	}
 }

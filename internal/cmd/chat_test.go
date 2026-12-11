@@ -101,7 +101,7 @@ func TestStartupExplicitAPIKeyModeDoesNotFallThroughToFakeBackend(t *testing.T) 
 		context.Background(),
 		ChatOptions{AuthMode: auth.ModeAPIKey, Site: "api.datadoghq.com", PermissionsMode: agent.ModeManual},
 		stubCredentialStore{session: validOAuthSession()},
-		localResources{workspace: testWorkspace(t), commands: exectool.NewExecService("")},
+		&localResources{workspace: testWorkspace(t), commands: exectool.NewExecService("")},
 		nil,
 		forbidDeepLinks(t),
 	)
@@ -117,7 +117,7 @@ func TestStartupMissingOAuthSelectsInteractiveLogin(t *testing.T) {
 		context.Background(),
 		ChatOptions{AuthMode: auth.ModeAuto, PermissionsMode: agent.ModeManual},
 		stubCredentialStore{err: auth.ErrNoSession},
-		localResources{workspace: testWorkspace(t), commands: exectool.NewExecService("")},
+		&localResources{workspace: testWorkspace(t), commands: exectool.NewExecService("")},
 		nil,
 		forbidDeepLinks(t),
 	)
@@ -138,7 +138,7 @@ func TestStartupCredentialStoreFailureDoesNotSelectLogin(t *testing.T) {
 		context.Background(),
 		ChatOptions{AuthMode: auth.ModeAuto, PermissionsMode: agent.ModeManual},
 		stubCredentialStore{err: storeErr},
-		localResources{workspace: testWorkspace(t), commands: exectool.NewExecService("")},
+		&localResources{workspace: testWorkspace(t), commands: exectool.NewExecService("")},
 		nil,
 		forbidDeepLinks(t),
 	)
@@ -172,7 +172,7 @@ func TestStartupStagingConfigFailureDoesNotEnterLoginPicker(t *testing.T) {
 				context.Background(),
 				ChatOptions{AuthMode: auth.ModeAuto, PermissionsMode: agent.ModeManual},
 				store,
-				localResources{workspace: workspace, commands: exectool.NewExecService("")},
+				&localResources{workspace: workspace, commands: exectool.NewExecService("")},
 				nil,
 				forbidDeepLinks(t),
 			)
@@ -212,7 +212,7 @@ func TestStartupStoredOAuthEntersChatWithConversation(t *testing.T) {
 		context.Background(),
 		ChatOptions{AuthMode: auth.ModeAuto, ConversationID: id, PermissionsMode: agent.ModeManual},
 		&recordingCredentialStore{session: validOAuthSession()},
-		localResources{workspace: testWorkspace(t), commands: exectool.NewExecService("")},
+		&localResources{workspace: testWorkspace(t), commands: exectool.NewExecService("")},
 		nil,
 		forbidDeepLinks(t),
 	)
@@ -264,7 +264,7 @@ func TestStartupReportsTerminalResumeCommand(t *testing.T) {
 			if tt.opts.AuthMode == "" {
 				tt.opts.AuthMode = auth.ModeAuto
 			}
-			model, err := startupModelWithStore(ctx, tt.opts, &recordingCredentialStore{session: validOAuthSession()}, localResources{}, nil, nil)
+			model, err := startupModelWithStore(ctx, tt.opts, &recordingCredentialStore{session: validOAuthSession()}, &localResources{}, nil, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -281,6 +281,41 @@ func TestStartupReportsTerminalResumeCommand(t *testing.T) {
 			}
 		})
 	}
+	t.Run("after /cd it resumes in the new directory", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		local := &localResources{workspace: testWorkspace(t)}
+		// Bits starts in its workspace, where a relative --skill must exist.
+		if err := os.MkdirAll(filepath.Join(local.workspace.Path(), "relative", "skills"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+		t.Setenv("USERPROFILE", home)
+		if err := os.Mkdir(filepath.Join(home, "team-skills"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		t.Chdir(local.workspace.Path())
+		start, err := os.Getwd()
+		if err != nil {
+			t.Fatal(err)
+		}
+		opts := ChatOptions{AuthMode: auth.ModeAuto, ConversationID: id, SkillPaths: []string{filepath.Join("relative", "skills"), "~/team-skills"}}
+		model, err := startupModelWithStore(ctx, opts, &recordingCredentialStore{session: validOAuthSession()}, local, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer model.Detach()
+		local.workspace = testWorkspace(t) // what /cd does
+		resume := model.View().ProgramResume
+		if resume == nil || resume.Dir != local.workspace.Path() {
+			t.Fatalf("restart command = %+v, want dir %q", resume, local.workspace.Path())
+		}
+		// A relative --skill keeps naming the directory it named at startup.
+		if want := []string{executable, "--skill", filepath.Join(start, "relative", "skills"), "--skill", "~/team-skills", "--conversation", id}; !slices.Equal(resume.Args, want) {
+			t.Fatalf("restart args = %q, want %q", resume.Args, want)
+		}
+	})
 	if runtime.GOOS != "windows" {
 		t.Run("deleted working directory skips resume without failing startup", func(t *testing.T) {
 			gone := filepath.Join(t.TempDir(), "gone")
@@ -300,7 +335,7 @@ func TestStartupReportsTerminalResumeCommand(t *testing.T) {
 				AuthMode:           auth.ModeAuto,
 				ConversationID:     id,
 				DisableLocalAccess: true,
-			}, &recordingCredentialStore{session: validOAuthSession()}, localResources{}, nil, nil)
+			}, &recordingCredentialStore{session: validOAuthSession()}, &localResources{}, nil, nil)
 			if err != nil {
 				t.Fatalf("Datadog-only startup failed in removed working directory: %v", err)
 			}
@@ -320,11 +355,33 @@ func TestPrintResumeHintOnlyForValidConversationID(t *testing.T) {
 		true:  " --disable-local-access",
 	} {
 		out.Reset()
-		if err := printResumeHint(&out, ChatOptions{ConversationID: valid, DisableLocalAccess: disabled}); err != nil {
+		if err := printResumeHint(&out, ChatOptions{ConversationID: valid, DisableLocalAccess: disabled}, ""); err != nil {
 			t.Fatal(err)
 		}
 		if want := "Resume this conversation with: bits --conversation " + valid + flags + "\n"; out.String() != want {
 			t.Fatalf("disabled=%v: hint = %q, want %q", disabled, out.String(), want)
+		}
+	}
+
+	// After /cd it changes into the final directory, quoted so spaces, quotes,
+	// and control characters stay inert.
+	out.Reset()
+	if err := printResumeHint(&out, ChatOptions{ConversationID: valid}, "/tmp/it's a dir\x1b[2J"); err != nil {
+		t.Fatal(err)
+	}
+	if want := "Resume this conversation with: " + inDirectory(runtime.GOOS, "/tmp/it's a dir\x1b[2J", "bits --conversation "+valid) + "\n"; out.String() != want {
+		t.Fatalf("hint after /cd = %q, want %q", out.String(), want)
+	}
+	for goos, want := range map[string]string{
+		"linux":   `cd '/tmp/it'\''s a dir?[2J' && bits`,
+		"windows": "Set-Location -LiteralPath 'C:\\it''s a \u2019\u2019dir?[2J'; if ($?) { bits }",
+	} {
+		dir := "/tmp/it's a dir\x1b[2J"
+		if goos == "windows" {
+			dir = "C:\\it's a \u2019dir\x1b[2J"
+		}
+		if got := inDirectory(goos, dir, "bits"); got != want {
+			t.Fatalf("%s: change directory = %q, want %q", goos, got, want)
 		}
 	}
 
@@ -335,7 +392,7 @@ func TestPrintResumeHintOnlyForValidConversationID(t *testing.T) {
 		"not a uuid":      "conversation-1",
 	} {
 		out.Reset()
-		if err := printResumeHint(&out, ChatOptions{ConversationID: id}); err != nil {
+		if err := printResumeHint(&out, ChatOptions{ConversationID: id}, "/tmp/elsewhere"); err != nil {
 			t.Fatal(err)
 		}
 		if out.Len() != 0 {

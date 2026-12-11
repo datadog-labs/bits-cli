@@ -25,6 +25,12 @@ type Workspace struct {
 	// so opening a workspace never waits for PowerShell to start.
 	shellVersion func() (string, error)
 	root         *os.Root
+	// holds counts the tool calls using root, and closing refuses new ones
+	// once CloseWhenIdle starts; idle is closed when the last one returns.
+	mu      sync.Mutex
+	holds   int
+	closing bool
+	idle    chan struct{}
 }
 
 // Open resolves path, opens it as a confined workspace, and selects its shell.
@@ -89,6 +95,49 @@ func (w *Workspace) OSRoot() *os.Root {
 // Close releases the workspace root.
 func (w *Workspace) Close() error {
 	return w.root.Close()
+}
+
+// ErrClosing reports a tool call on a workspace the session has left.
+var ErrClosing = errors.New("the session has left this workspace")
+
+// Hold marks a tool call using the workspace until the returned func runs,
+// so CloseWhenIdle waits for it. A canceled call may outlive its turn. Once
+// CloseWhenIdle has started, Hold refuses with ErrClosing.
+func (w *Workspace) Hold() (release func(), err error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.closing {
+		return nil, ErrClosing
+	}
+	w.holds++
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			w.mu.Lock()
+			defer w.mu.Unlock()
+			if w.holds--; w.holds == 0 && w.idle != nil {
+				close(w.idle)
+				w.idle = nil
+			}
+		})
+	}, nil
+}
+
+// CloseWhenIdle refuses new holds, then closes the workspace once every call
+// holding it has returned.
+func (w *Workspace) CloseWhenIdle() error {
+	w.mu.Lock()
+	w.closing = true
+	var idle chan struct{}
+	if w.holds > 0 {
+		w.idle = make(chan struct{})
+		idle = w.idle
+	}
+	w.mu.Unlock()
+	if idle != nil {
+		<-idle
+	}
+	return w.Close()
 }
 
 // LocalPath converts name, a path relative to the workspace at root written

@@ -64,6 +64,11 @@ straight into active issues.
 - `/resume` selects a saved conversation.
 - `/fork` (or `/branch`) copies the conversation through a prompt you pick and
   continues in the copy. The original and your working directory are unchanged.
+- `/cd <path>` moves the conversation to another directory: absolute, relative
+  to the current one, or under `~`. The next answer and the file and command
+  tools use the new directory, approvals given earlier in the session are
+  asked for again, and the resume hint printed on exit changes into it. Project instructions and local skills still come from the directory
+  Bits started in. Without a path, `/cd` shows the current directory.
 - `/rename [title]` renames the current conversation. Without a title, Bits
   asks for one.
 - `/web` opens the current conversation in Datadog.

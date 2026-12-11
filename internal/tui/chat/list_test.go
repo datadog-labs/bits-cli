@@ -1788,3 +1788,27 @@ func TestListLinkAtReportsEntityTags(t *testing.T) {
 		})
 	}
 }
+
+// A workspace change keeps earlier replies' file links on the workspace they
+// were written in; later replies resolve in the new one.
+func TestListKeepsEarlierFileLinksAfterWorkspaceChange(t *testing.T) {
+	before, after := t.TempDir(), t.TempDir()
+	reply := func(key string) agent.Block {
+		return agent.Block{ID: agent.BlockID{Scope: agent.ScopeLocal, Key: key}, Rev: 1, Role: assistant.RoleAssistant, Kind: assistant.KindText, Markdown: &assistant.MarkdownPayload{Content: "See [main](main.go)."}}
+	}
+	list := NewList()
+	list.SetStyles(StylesFor(styles.Default(true)))
+	list.SetWidth(60)
+	list.SetHeight(20)
+	list.SetLinks(browser.Links{Workspace: before})
+	first := reply("first")
+	list.SetTranscript([]agent.Block{first}, nil, nil)
+	list.SetLinks(browser.Links{Workspace: after})
+	list.SetTranscript([]agent.Block{first, reply("second")}, nil, nil)
+
+	out := list.Render()
+	old, current := browser.Links{Workspace: before}.Resolve("main.go"), browser.Links{Workspace: after}.Resolve("main.go")
+	if strings.Count(out, ";"+old+"\a") != 1 || strings.Count(out, ";"+current+"\a") != 1 {
+		t.Fatalf("want one link to %q and one to %q, got %q", old, current, out)
+	}
+}

@@ -68,7 +68,12 @@ type List struct {
 
 	cache    map[agent.BlockID]*listLineEntry
 	renderer blockRenderer
-	linkBuf  uv.ScreenBuffer
+	// links is how root-relative links resolve; pinned keeps, for the blocks
+	// already listed when the workspace changed, the links they had, so a
+	// reply's file links still open the files the agent worked on.
+	links   browser.Links
+	pinned  map[agent.BlockID]browser.Links
+	linkBuf uv.ScreenBuffer
 
 	// gutterWidth is the accordion control's width, fixed per style set; 0
 	// (before the first SetStyles) disables the gutter.
@@ -193,11 +198,30 @@ func (l *List) SetWidth(w int) {
 
 // SetLinks sets how root-relative markdown links resolve and rerenders with
 // it.
+// Blocks listed before a workspace change keep resolving against the
+// workspace they were written in.
 func (l *List) SetLinks(links browser.Links) {
-	changed := l.renderer.markdown.SetLinks(links)
-	if l.renderer.nested.SetLinks(links) || changed {
+	if l.links.Workspace != "" && links.Workspace != l.links.Workspace {
+		if l.pinned == nil {
+			l.pinned = make(map[agent.BlockID]browser.Links)
+		}
+		for _, block := range l.items {
+			if _, ok := l.pinned[block.ID]; !ok {
+				l.pinned[block.ID] = l.links
+			}
+		}
+	}
+	l.links = links
+	if l.setRendererLinks(links) {
 		l.invalidateAll()
 	}
+}
+
+// setRendererLinks points both markdown renderers at links, reporting
+// whether that changed either.
+func (l *List) setRendererLinks(links browser.Links) bool {
+	changed := l.renderer.markdown.SetLinks(links)
+	return l.renderer.nested.SetLinks(links) || changed
 }
 
 // SetHeight sets the visible height. It does not affect wrapping, so the cache
@@ -337,6 +361,7 @@ func (l *List) Reset() {
 	l.follow = true
 	l.expandAll = false
 	clear(l.toggled)
+	clear(l.pinned)
 	l.invalidateAll()
 }
 
@@ -736,8 +761,15 @@ func (l *List) addGutter(lines []string, expanded bool) []string {
 }
 
 func (l *List) renderPresentationItem(it presentationItem, c renderContext) string {
-	// First: the header has no backing block, so it must return before any
-	// branch indexes l.items.
+	// The header and notices have no backing block, so only other items
+	// index l.items. A block pinned to an earlier workspace renders with its
+	// links.
+	if it.kind != itemHeader && it.kind != itemNotice {
+		if links, ok := l.pinned[l.items[it.start].ID]; ok {
+			l.setRendererLinks(links)
+			defer l.setRendererLinks(l.links)
+		}
+	}
 	switch it.kind {
 	case itemHeader:
 		return l.header
