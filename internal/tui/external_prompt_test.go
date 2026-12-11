@@ -270,8 +270,8 @@ func TestExternalPromptReachableOnShortScreen(t *testing.T) {
 			}
 		}
 	}
-	// Backspace at the start of the text moves onto the last chip, expanding
-	// the rows to show it.
+	// Backspace at the start of the text moves onto the last chip, which
+	// would expand the rows to show it if they fit; here they do not.
 	expand := func(m *Model) {
 		attach("alpha-service", "beta-service", "gamma-service", "delta-service", "epsilon-service", "zeta-service")(m)
 		press(m, tea.KeyBackspace)
@@ -287,7 +287,7 @@ func TestExternalPromptReachableOnShortScreen(t *testing.T) {
 		{name: "external draft", external: true},
 		{name: "external draft with attachments", external: true, setup: attach("alpha", "beta", "gamma"), attachments: "3 attachments", counted: true},
 		{name: "draft with attachments", setup: attach("alpha", "beta", "gamma"), attachments: "alpha"},
-		{name: "draft with expanded attachments", setup: expand, attachments: "6 attachments", counted: true},
+		{name: "draft with many attachments", setup: expand, attachments: "alpha-service"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			prompt := ""
