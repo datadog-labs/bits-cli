@@ -94,7 +94,8 @@ type frame struct {
 	queueView   string
 	prompt      image.Rectangle
 	composerGap image.Rectangle
-	// warning flags an external draft in the composer; see externalPrompt.
+	// warning flags an external draft in or waiting for the composer; see
+	// externalPrompt.
 	warning     image.Rectangle
 	warningView string
 	composer    image.Rectangle
@@ -189,7 +190,7 @@ func (m *Model) layout() frame {
 		// The warning's row is reserved before the composer is sized, so a
 		// draft scrolls within the rows that are left and every row of it
 		// stays reachable.
-		if m.externalPrompt.marked {
+		if label, _ := m.externalPromptLabels(); label != "" {
 			free -= warningRows
 		}
 		// A docked prompt sizes around a composer that typing cannot grow:
