@@ -3,17 +3,34 @@ package cards
 import (
 	"context"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/datadog-labs/bits-cli/internal/assistant"
 )
 
 func lookupMonitor(ctx context.Context, catalog Catalog, r Ref) (Card, error) {
+	optCtx, cancel := context.WithTimeout(ctx, optionalInvestigationTimeout)
+	defer cancel()
+	var (
+		wg    sync.WaitGroup
+		invs  []assistant.InvestigationSummary
+		total int
+	)
+	wg.Go(func() {
+		if found, count, err := catalog.MonitorInvestigations(optCtx, r.Key, 1); err == nil {
+			invs, total = found, count
+		}
+	})
 	m, err := catalog.LookupMonitor(ctx, r.Key)
+	if err != nil {
+		cancel()
+	}
+	wg.Wait()
 	if err != nil {
 		return Card{}, err
 	}
-	return monitorCard(m, time.Now()), nil
+	return monitorCard(m, invs, total, time.Now()), nil
 }
 
 // monitorTones maps the monitor states that need a color; any other state,
@@ -22,7 +39,7 @@ var monitorTones = map[string]Tone{"OK": OK, "Warn": Warn, "Alert": Alert}
 
 // monitorCard builds the card of m as of now.
 // NOTE: "for 14m" is as of the lookup; the card does not tick.
-func monitorCard(m assistant.Monitor, now time.Time) Card {
+func monitorCard(m assistant.Monitor, invs []assistant.InvestigationSummary, total int, now time.Time) Card {
 	ref := Ref{Kind: Monitor, Key: strconv.FormatInt(m.ID, 10)}
 	c := Card{Ref: ref, Name: m.Name, Page: ref.Page(), About: m.Query}
 	if m.State != "" {
@@ -47,6 +64,7 @@ func monitorCard(m assistant.Monitor, now time.Time) Card {
 			c.Context = append(c.Context, Span{Ref: r})
 		}
 	}
+	c.Investigation = linkedInvestigation(invs, total)
 	switch m.State {
 	case "Alert":
 		c.Prompts = append(c.Prompts, "Why is this monitor alerting?")

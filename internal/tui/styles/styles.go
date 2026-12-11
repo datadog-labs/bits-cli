@@ -197,8 +197,8 @@ type Approval struct {
 // transcript, so an entity reads the same in both.
 type Card struct {
 	Key, Value lipgloss.Style
-	// Plain, Muted, OK, Warn, and Alert draw text by the state it reports.
-	Plain, Muted, OK, Warn, Alert lipgloss.Style
+	// Plain, Muted, Running, OK, Warn, and Alert draw text by the state it reports.
+	Plain, Muted, Running, OK, Warn, Alert lipgloss.Style
 	// AlertPill and WarnPill draw compact filled status badges.
 	AlertPill, WarnPill lipgloss.Style
 	CPU, IOWait, Load   lipgloss.Style

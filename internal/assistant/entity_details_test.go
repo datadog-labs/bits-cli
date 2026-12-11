@@ -431,3 +431,155 @@ func TestLookupHost(t *testing.T) {
 		})
 	}
 }
+
+func TestLookupInvestigation(t *testing.T) {
+	const id = "11111111-1111-4111-8111-111111111111"
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+		want   Investigation
+		err    error
+	}{
+		{
+			name:   "conclusive with attempts and incident link",
+			status: http.StatusOK,
+			body: `{
+				"data": {
+					"id": "` + id + `",
+					"type": "investigation",
+					"attributes": {
+						"title": "Checkout 500s after deploy",
+						"status": "conclusive",
+						"latest_finished_at": "2026-12-01T23:50:00Z",
+						"conclusions": [
+							{"title": "Initial guess", "summary": "Stale attempt", "attempt_number": 0},
+							{"title": "Pool exhausted", "summary": "Retries filled pg pool", "description": "Details", "attempt_number": 1,
+								"verification": {"outcome": "supported", "caveats": ["Sampled"]}}
+						],
+						"conclusion_verification": {
+							"outcome": "supported",
+							"caveats": ["Limited trace sample"],
+							"proposed_directions": [{"title": "Check pool metrics", "suggested_message": "Inspect pg_stat_activity"}]
+						},
+						"links": [{"uuid": "l1", "link_type": "incident", "link_id": "42"}]
+					}
+				}
+			}`,
+			want: Investigation{
+				ID:         id,
+				Title:      "Checkout 500s after deploy",
+				Status:     "conclusive",
+				FinishedAt: time.Date(2026, 12, 1, 23, 50, 0, 0, time.UTC),
+				Conclusions: []InvestigationConclusion{
+					{Title: "Initial guess", Summary: "Stale attempt", AttemptNumber: 0},
+					{
+						Title:         "Pool exhausted",
+						Summary:       "Retries filled pg pool",
+						Description:   "Details",
+						AttemptNumber: 1,
+						Verification:  &InvestigationVerification{Outcome: "supported", Caveats: []string{"Sampled"}},
+					},
+				},
+				Verification: &InvestigationVerification{
+					Outcome:            "supported",
+					Caveats:            []string{"Limited trace sample"},
+					ProposedDirections: []InvestigationDirection{{Title: "Check pool metrics", SuggestedMessage: "Inspect pg_stat_activity"}},
+				},
+				Links: []InvestigationLink{{Type: "incident", ID: "42"}},
+			},
+		},
+		{
+			name:   "empty data id falls back to requested id",
+			status: http.StatusOK,
+			body:   `{"data":{"attributes":{"title":"Running","status":"in progress"}}}`,
+			want:   Investigation{ID: id, Title: "Running", Status: "in progress"},
+		},
+		{
+			name:   "not found",
+			status: http.StatusNotFound,
+			body:   `{"errors":["Investigation not found"]}`,
+			err:    ErrNotFound,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := testClient(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet || r.URL.Path != "/api/v2/bits-ai/investigations/"+id {
+					t.Errorf("request = %s %s", r.Method, r.URL)
+				}
+				w.WriteHeader(tc.status)
+				if _, err := w.Write([]byte(tc.body)); err != nil {
+					t.Error(err)
+				}
+			})
+			got, err := c.LookupInvestigation(t.Context(), id)
+			if tc.err != nil {
+				if !errors.Is(err, tc.err) {
+					t.Fatalf("err = %v, want %v", err, tc.err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("LookupInvestigation: %v", err)
+			}
+			if !got.FinishedAt.Equal(tc.want.FinishedAt) {
+				t.Errorf("FinishedAt = %v, want %v", got.FinishedAt, tc.want.FinishedAt)
+			}
+			got.FinishedAt, tc.want.FinishedAt = time.Time{}, time.Time{}
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("investigation = %+v\nwant          %+v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestIncidentInvestigations(t *testing.T) {
+	c := testClient(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/api/v2/bits-ai/investigations/incidents/42" {
+			t.Errorf("request = %s %s", r.Method, r.URL)
+		}
+		_, err := w.Write([]byte(`{"data":{"attributes":{"investigations":[
+			{"uuid":"11111111-1111-4111-8111-111111111111","title":"Checkout 500s","status":"conclusive"}
+		]}}}`))
+		if err != nil {
+			t.Error(err)
+		}
+	})
+	got, err := c.IncidentInvestigations(t.Context(), "42")
+	want := []InvestigationSummary{{ID: "11111111-1111-4111-8111-111111111111", Title: "Checkout 500s", Status: "conclusive"}}
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("got = %+v, %v; want %+v", got, err, want)
+	}
+}
+
+func TestMonitorInvestigations(t *testing.T) {
+	c := testClient(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/api/v2/bits-ai/investigations" ||
+			r.URL.Query().Get("filter[monitor_id]") != "12345" || r.URL.Query().Get("page[limit]") != "1" {
+			t.Errorf("request = %s %s", r.Method, r.URL)
+		}
+		_, err := w.Write([]byte(`{
+			"data":[{"id":"11111111-1111-4111-8111-111111111111","attributes":{"title":"API latency","status":"needs direction"}}],
+			"meta":{"page":{"total":3}}
+		}`))
+		if err != nil {
+			t.Error(err)
+		}
+	})
+	got, total, err := c.MonitorInvestigations(t.Context(), "12345", 1)
+	want := []InvestigationSummary{{ID: "11111111-1111-4111-8111-111111111111", Title: "API latency", Status: "needs direction"}}
+	if err != nil || total != 3 || !reflect.DeepEqual(got, want) {
+		t.Fatalf("got = %+v, total=%d, err=%v; want %+v, 3", got, total, err, want)
+	}
+	if empty, zero, err := c.MonitorInvestigations(t.Context(), "12345", 0); err != nil || zero != 0 || len(empty) != 0 {
+		t.Fatalf("limit=0: got = %+v, total=%d, err=%v", empty, zero, err)
+	}
+	cNoMeta := testClient(t, func(w http.ResponseWriter, _ *http.Request) {
+		if _, err := w.Write([]byte(`{"data":[{"id":"11111111-1111-4111-8111-111111111111","attributes":{"title":"API latency","status":"conclusive"}}]}`)); err != nil {
+			t.Error(err)
+		}
+	})
+	if got, total, err := cNoMeta.MonitorInvestigations(t.Context(), "12345", 1); err != nil || total != 1 || len(got) != 1 {
+		t.Fatalf("omitted meta: got = %+v, total=%d, err=%v", got, total, err)
+	}
+}

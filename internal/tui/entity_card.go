@@ -223,6 +223,10 @@ func (m *Model) pressEntityControl(ctl cards.Control) tea.Cmd {
 	case cards.Links:
 		// The notice appends the URL, so the user sees where the link went.
 		return m.openBrowser(card.Links[ctl.Index].URL, "Opened link in your browser")
+	case cards.Investigations:
+		if card.Investigation != nil {
+			return m.showEntity(card.Investigation.Ref)
+		}
 	case cards.Prompts:
 		m.closeEntityCard()
 		in := agent.TurnInput{
@@ -424,8 +428,8 @@ func (c *entityCard) draw(slot components.Slot) (string, []components.PlacedButt
 	buttonsWidth := cards.ButtonsWidth(o.Buttons, sty)
 	var placed []components.PlacedButton[cards.Control]
 	content := components.PanelContent{
-		// The header keeps a cell between the title and "ESC x".
-		Title:        cards.Title(card, bodyWidth-ansi.StringWidth(dismiss)-1, sty),
+		// The header keeps two cells between the title and "ESC x".
+		Title:        cards.Title(card, max(1, bodyWidth-ansi.StringWidth(dismiss)-2), sty),
 		Dismiss:      dismiss,
 		MinBodyWidth: buttonsWidth,
 	}

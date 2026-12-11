@@ -549,6 +549,161 @@ func (c *Client) IncidentMessages(ctx context.Context, id string) ([]IncidentMes
 	return out, nil
 }
 
+// Investigation is a Bits AI investigation returned by the v2 investigations API.
+type Investigation struct {
+	ID           string
+	Title        string
+	Status       string
+	FinishedAt   time.Time
+	Conclusions  []InvestigationConclusion
+	Verification *InvestigationVerification
+	Links        []InvestigationLink
+}
+
+// InvestigationConclusion is one conclusion attempt of an investigation.
+type InvestigationConclusion struct {
+	Title         string                     `json:"title"`
+	Summary       string                     `json:"summary"`
+	Description   string                     `json:"description"`
+	AttemptNumber int                        `json:"attempt_number"`
+	Verification  *InvestigationVerification `json:"verification,omitempty"`
+}
+
+// InvestigationVerification reports the verifier's caveats and suggested
+// follow-up directions, notably when an investigation needs direction.
+type InvestigationVerification struct {
+	Outcome            string                   `json:"outcome"`
+	Caveats            []string                 `json:"caveats"`
+	ProposedDirections []InvestigationDirection `json:"proposed_directions"`
+}
+
+// InvestigationDirection is one follow-up direction proposed by the verifier.
+type InvestigationDirection struct {
+	Title            string `json:"title"`
+	SuggestedMessage string `json:"suggested_message"`
+}
+
+// InvestigationLink ties an investigation to another Datadog resource such as
+// an incident.
+type InvestigationLink struct {
+	Type string `json:"link_type"`
+	ID   string `json:"link_id"`
+}
+
+// InvestigationSummary is one entry from a list of investigations linked to a
+// monitor or an incident.
+type InvestigationSummary struct {
+	ID     string
+	Title  string
+	Status string
+}
+
+// LookupInvestigation fetches one Bits AI investigation by UUID.
+func (c *Client) LookupInvestigation(ctx context.Context, id string) (Investigation, error) {
+	var document struct {
+		Data struct {
+			ID         string `json:"id"`
+			Attributes struct {
+				Title        string                     `json:"title"`
+				Status       string                     `json:"status"`
+				FinishedAt   string                     `json:"latest_finished_at"`
+				Conclusions  []InvestigationConclusion  `json:"conclusions"`
+				Verification *InvestigationVerification `json:"conclusion_verification"`
+				Links        []InvestigationLink        `json:"links"`
+			} `json:"attributes"`
+		} `json:"data"`
+	}
+	if err := c.getJSON(ctx, "/api/v2/bits-ai/investigations/"+url.PathEscape(id), nil, &document); err != nil {
+		return Investigation{}, fmt.Errorf("look up investigation %s: %w", id, err)
+	}
+	a := document.Data.Attributes
+	out := Investigation{
+		ID:           cmp.Or(document.Data.ID, id),
+		Title:        a.Title,
+		Status:       a.Status,
+		Conclusions:  a.Conclusions,
+		Verification: a.Verification,
+		Links:        a.Links,
+	}
+	// latest_finished_at is an RFC3339 string omitted while running; parse
+	// tolerantly so an empty string does not fail the lookup.
+	if a.FinishedAt != "" {
+		if ts, err := time.Parse(time.RFC3339, a.FinishedAt); err == nil {
+			out.FinishedAt = ts
+		}
+	}
+	return out, nil
+}
+
+// IncidentInvestigations lists Bits AI investigations linked to the incident
+// whose public id is id.
+func (c *Client) IncidentInvestigations(ctx context.Context, id string) ([]InvestigationSummary, error) {
+	var document struct {
+		Data struct {
+			Attributes struct {
+				Investigations []struct {
+					UUID   string `json:"uuid"`
+					Title  string `json:"title"`
+					Status string `json:"status"`
+				} `json:"investigations"`
+			} `json:"attributes"`
+		} `json:"data"`
+	}
+	if err := c.getJSON(ctx, "/api/v2/bits-ai/investigations/incidents/"+url.PathEscape(id), nil, &document); err != nil {
+		return nil, fmt.Errorf("list investigations for incident %s: %w", id, err)
+	}
+	invs := document.Data.Attributes.Investigations
+	if len(invs) == 0 {
+		return nil, nil
+	}
+	out := make([]InvestigationSummary, 0, len(invs))
+	for _, inv := range invs {
+		out = append(out, InvestigationSummary{ID: inv.UUID, Title: inv.Title, Status: inv.Status})
+	}
+	return out, nil
+}
+
+// MonitorInvestigations lists up to limit Bits AI investigations for the
+// monitor whose id is monitorID, along with the total count reported by the API.
+func (c *Client) MonitorInvestigations(ctx context.Context, monitorID string, limit int) ([]InvestigationSummary, int, error) {
+	if limit <= 0 {
+		return nil, 0, nil
+	}
+	query := url.Values{
+		"filter[monitor_id]": {monitorID},
+		"page[limit]":        {strconv.Itoa(limit)},
+	}
+	var document struct {
+		Data []struct {
+			ID         string `json:"id"`
+			Attributes struct {
+				Title  string `json:"title"`
+				Status string `json:"status"`
+			} `json:"attributes"`
+		} `json:"data"`
+		Meta struct {
+			Page struct {
+				Total int `json:"total"`
+			} `json:"page"`
+		} `json:"meta"`
+	}
+	if err := c.getJSON(ctx, "/api/v2/bits-ai/investigations", query, &document); err != nil {
+		return nil, 0, fmt.Errorf("list investigations for monitor %s: %w", monitorID, err)
+	}
+	var out []InvestigationSummary
+	if len(document.Data) > 0 {
+		out = make([]InvestigationSummary, 0, len(document.Data))
+		for _, item := range document.Data {
+			out = append(out, InvestigationSummary{
+				ID:     item.ID,
+				Title:  item.Attributes.Title,
+				Status: item.Attributes.Status,
+			})
+		}
+	}
+	return out, max(document.Meta.Page.Total, len(out)), nil
+}
+
 // getJSON GETs path with query and decodes the JSON response into dst.
 func (c *Client) getJSON(ctx context.Context, path string, query url.Values, dst any) (err error) {
 	if len(query) > 0 {
