@@ -36,10 +36,19 @@ func (m *Model) cd(argument string) tea.Cmd {
 	if err == nil {
 		ws, tools, changeErr := m.changeDirectory(m.engine, target)
 		if changeErr == nil {
-			closeSearch := m.stopCompletionSearches()
+			closeSearch, left := m.stopCompletionSearches(), m.workspace
 			m.workspace, m.workspaceDisplayPath, m.tools = ws, ws.DisplayPath(), tools
 			m.list.SetLinks(m.links())
-			return tea.Batch(closeSearch, m.postNotice(notice(chat.NoticeInfo, nil, "Changed directory to %s.", escape.Inline(m.workspaceDisplayPath))))
+			// The workspace left is closed once its file search has stopped,
+			// so Windows can rename or delete the directory before Bits exits.
+			release := func() tea.Msg {
+				if closeSearch != nil {
+					closeSearch()
+				}
+				_ = left.Close()
+				return fileSearchClosedMsg{}
+			}
+			return tea.Batch(release, m.postNotice(notice(chat.NoticeInfo, nil, "Changed directory to %s.", escape.Inline(m.workspaceDisplayPath))))
 		}
 		err = changeErr
 	}
@@ -66,7 +75,11 @@ func resolveDirectory(base, argument string) (string, error) {
 		path = home + path[1:]
 	}
 	if !filepath.IsAbs(path) {
-		path = base + string(filepath.Separator) + path
+		if path != "" && os.IsPathSeparator(path[0]) && filepath.VolumeName(path) == "" {
+			path = filepath.VolumeName(base) + path // \dir on Windows: the workspace's drive
+		} else {
+			path = base + string(filepath.Separator) + path
+		}
 	}
 	err := parentsExist(path)
 	path = filepath.Clean(path)

@@ -8,6 +8,9 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
+
+	tea "charm.land/bubbletea/v2"
 
 	"github.com/datadog-labs/bits-cli/internal/agent"
 	"github.com/datadog-labs/bits-cli/internal/agent/env"
@@ -168,6 +171,9 @@ func TestCdResolvesTargetsAndRejectsInvalidOnes(t *testing.T) {
 		{input: "/cd ~/file.txt", want: start, error: "not a directory"},
 		{input: "/cd ~/locked", want: start, error: "permission denied"},
 		{input: "/cd   ~/two  spaces ", want: filepath.Join(home, "two  spaces")},
+		// \dir is rooted on the workspace's drive on Windows, and absolute
+		// elsewhere.
+		{input: "/cd " + strings.TrimPrefix(filepath.Join(home, "b"), filepath.VolumeName(home)), want: filepath.Join(home, "b")},
 	} {
 		if tc.error == "permission denied" && (os.Geteuid() == 0 || runtime.GOOS == "windows") {
 			continue // root lists any directory; Windows ignores the mode bits
@@ -224,4 +230,44 @@ func TestCdResolvesParentOfASymlinkLogically(t *testing.T) {
 	if got := submitInput(t, m, "/cd link/../b"); m.workspace.Path() != filepath.Join(start, "b") {
 		t.Fatalf("/cd link/../b: workspace = %q, notice %+v; want %q", m.workspace.Path(), got, filepath.Join(start, "b"))
 	}
+}
+
+// /cd closes the workspace it leaves once that workspace's file search has
+// stopped, so the directory is not held open until Bits exits.
+func TestCdClosesTheWorkspaceItLeaves(t *testing.T) {
+	start := t.TempDir()
+	if err := os.Mkdir(filepath.Join(start, "next"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	m := newCdModel(t, &spyBackend{t: t}, start)
+	left := m.workspace
+	setConversationInput(m, "/cd next")
+	_, cmd := m.submit()
+	drainConversationRemote(t, m)
+	runCmds(cmd)
+	deadline := time.Now().Add(5 * time.Second)
+	for _, err := left.OSRoot().Stat("."); err == nil; _, err = left.OSRoot().Stat(".") {
+		if time.Now().After(deadline) {
+			t.Fatal("the workspace left is still open")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if _, err := m.workspace.OSRoot().Stat("."); err != nil {
+		t.Fatalf("the new workspace: %v", err)
+	}
+}
+
+// runCmds runs cmd and the commands it batches, each in its own goroutine,
+// without waiting: some, such as notice timers, sleep.
+func runCmds(cmd tea.Cmd) {
+	if cmd == nil {
+		return
+	}
+	go func() {
+		if batch, ok := cmd().(tea.BatchMsg); ok {
+			for _, c := range batch {
+				runCmds(c)
+			}
+		}
+	}()
 }
