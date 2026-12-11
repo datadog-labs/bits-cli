@@ -41,8 +41,13 @@ func (m *Model) submit() (tea.Model, tea.Cmd) {
 		m.openExitCard()
 		return m, nil
 	}
-	if text == "" {
+	switch {
+	case text == "":
 		text = " "
+	case external:
+		// Sent as reviewed: trimming would strip, say, a code snippet's
+		// indentation.
+		text = raw
 	}
 
 	var skillInvocation *agent.SkillInvocation

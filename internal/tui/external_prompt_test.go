@@ -8,10 +8,12 @@ import (
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/datadog-labs/bits-cli/internal/agent"
 	"github.com/datadog-labs/bits-cli/internal/agent/fake"
 	"github.com/datadog-labs/bits-cli/internal/assistant"
+	"github.com/datadog-labs/bits-cli/internal/deeplink"
 	"github.com/datadog-labs/bits-cli/internal/tui/chat"
 	"github.com/datadog-labs/bits-cli/internal/tui/editor"
 )
@@ -20,6 +22,10 @@ const (
 	externalWarning = "Prompt from an external link"
 	externalReview  = " · review before pressing Enter"
 	externalShort   = "Link draft"
+	// The rows for a draft waiting to load.
+	externalTooLong      = "The link's prompt is too long to show and was not loaded"
+	externalTooLongShort = "Link too long"
+	externalWaiting      = "The link's prompt loads once the composer is empty"
 )
 
 // numberedLines is n lines numbered from 1.
@@ -150,6 +156,7 @@ func TestExternalPromptWarning(t *testing.T) {
 			keys: func(m *Model) { press(m, tea.KeyEnd, tea.KeyBackspace, tea.KeyBackspace); typeText(m, "x") }, editor: "x",
 		},
 		{name: "cleared on send", prompt: "hello", keys: func(m *Model) { press(m, tea.KeyEnter) }, sent: []string{"hello"}},
+		{name: "indentation is sent", prompt: "    if ok {\n        run()\n    }", keys: func(m *Model) { press(m, tea.KeyEnter) }, sent: []string{"    if ok {\n        run()\n    }"}},
 		{name: "full access is text", prompt: "/permissions skip-permissions", keys: func(m *Model) { press(m, tea.KeyEnter) }, sent: []string{"/permissions skip-permissions"}},
 		{name: "logout is text", prompt: "/logout", keys: func(m *Model) { press(m, tea.KeyEnter) }, sent: []string{"/logout"}},
 		{name: "exit word is text", prompt: "exit", keys: func(m *Model) { press(m, tea.KeyEnter) }, sent: []string{"exit"}},
@@ -242,7 +249,7 @@ func TestExternalPromptWarning(t *testing.T) {
 // warningRow is the text of the external-link warning in view, or "".
 func warningRow(view string) string {
 	for line := range strings.SplitSeq(view, "\n") {
-		if strings.Contains(line, externalWarning) || strings.Contains(line, externalShort) {
+		if strings.Contains(line, externalWarning) || strings.Contains(line, externalShort) || strings.Contains(line, externalTooLongShort) || strings.Contains(line, "The link's prompt") {
 			return strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), "!"))
 		}
 	}
@@ -283,12 +290,12 @@ func TestExternalPromptCountsPastTheLoadLimit(t *testing.T) {
 	}
 }
 
-// A draft the composer cannot hold whole is never loaded cut: it waits, under
-// one notice, until the terminal is wide enough to hold it and the composer is
+// A draft the composer cannot hold whole is never loaded cut: it waits beside
+// the composer until the terminal is wide enough to hold it and the composer is
 // empty, so it never replaces what the user typed or attached meanwhile, and
-// only while the conversation the link opened is the active one.
+// only while the conversation the link opened is the active one and no fork
+// of it is under way.
 func TestExternalPromptTooLongWaits(t *testing.T) {
-	const tooLong = "The link's prompt is too long to show and was not loaded."
 	// Two columns a rune: more rows than the composer holds at 20 or 21
 	// columns.
 	prompt := strings.Repeat("界", 5000)
@@ -298,31 +305,30 @@ func TestExternalPromptTooLongWaits(t *testing.T) {
 		meanwhile   func(*Model)
 		editor      string
 		attachments int
-		marked      bool // the draft loaded
-		pending     bool // the draft still waits
-		notices     int
+		marked      bool   // the draft loaded
+		pending     bool   // the draft still waits
+		row         string // the warning row, unless the draft loaded
 	}{
-		{name: "loads once wide enough", editor: prompt, marked: true, notices: 1},
-		{name: "keeps typed text", meanwhile: func(m *Model) { typeText(m, "mine") }, editor: "mine", pending: true, notices: 1},
-		{name: "keeps an attachment", meanwhile: func(m *Model) { m.editor.AddAttachment(attachment) }, attachments: 1, pending: true, notices: 1},
-		// The draft was written for the conversation the link opened; its
-		// notice goes with that transcript.
+		{name: "loads once wide enough", editor: prompt, marked: true},
+		{name: "keeps typed text", meanwhile: func(m *Model) { typeText(m, "mine") }, editor: "mine", pending: true, row: externalWaiting},
+		{name: "keeps an attachment", meanwhile: func(m *Model) { m.editor.AddAttachment(attachment) }, attachments: 1, pending: true, row: externalWaiting},
+		// The draft was written for the conversation the link opened.
 		{name: "dropped by another conversation", meanwhile: func(m *Model) { _ = m.startNewConversation() }},
+		// A fork would keep the composer, and Enter would send the draft
+		// into the fork.
+		{name: "waits for a fork", meanwhile: func(m *Model) { m.op.kind = opFork }, pending: true},
+		{
+			name: "waits for the fork prompt", pending: true,
+			meanwhile: func(m *Model) {
+				openCommandPrompt(m, newForkPrompt([]agent.ForkPoint{{Prompt: "latest"}, {Prompt: "earlier", MessageID: "m1"}}), func(string) tea.Cmd { return nil })
+			},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m := newExternalPromptModel(t, prompt, 20, 30)
 			_, _ = m.Update(tea.WindowSizeMsg{Width: 21, Height: 30})
-			notices := func() int {
-				n := 0
-				for _, item := range m.notices {
-					if item.Notice.Text == tooLong {
-						n++
-					}
-				}
-				return n
-			}
-			if got := m.editor.Value(); got != "" || m.externalPrompt.marked || notices() != 1 {
-				t.Fatalf("editor = %d runes, marked = %t, notices = %d; want empty, unmarked, one notice", len([]rune(got)), m.externalPrompt.marked, notices())
+			if got, row := m.editor.Value(), warningRow(screen(m)); got != "" || m.externalPrompt.marked || row != externalTooLongShort {
+				t.Fatalf("editor = %d runes, marked = %t, row = %q; want empty, unmarked, %q", len([]rune(got)), m.externalPrompt.marked, row, externalTooLongShort)
 			}
 			if tc.meanwhile != nil {
 				tc.meanwhile(m)
@@ -333,9 +339,69 @@ func TestExternalPromptTooLongWaits(t *testing.T) {
 				t.Fatalf("editor = %.20q (%d runes), attachments = %d, marked = %t, pending = %t; want %.20q, %d, %t, %t",
 					got, len([]rune(got)), len(m.editor.Attachments()), m.externalPrompt.marked, m.externalPrompt.pending != "", tc.editor, tc.attachments, tc.marked, tc.pending)
 			}
-			if notices() != tc.notices || len(userTexts(m)) != 0 {
-				t.Fatalf("notices = %d, sent = %d; want %d and nothing sent", notices(), len(userTexts(m)), tc.notices)
+			if row := warningRow(screen(m)); !tc.marked && row != tc.row {
+				t.Fatalf("row = %q, want %q", row, tc.row)
+			}
+			for _, item := range m.notices {
+				if strings.Contains(item.Notice.Text, "too long") {
+					t.Fatalf("notice %q in the transcript; the row beside the composer says it", item.Notice.Text)
+				}
+			}
+			if len(userTexts(m)) != 0 {
+				t.Fatalf("sent = %q, want nothing", userTexts(m))
 			}
 		})
+	}
+}
+
+// The row for a waiting draft sits beside the composer, so restored history
+// cannot scroll it away as it would a transcript notice.
+func TestExternalPromptWaitsBesideRestoredHistory(t *testing.T) {
+	f := &fake.Fake{ContinueDir: t.TempDir()}
+	id, err := f.PushConversation(t.Context(), "Earlier", `say("an earlier answer")`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := New(Config{Engine: agent.New(f, agent.Config{ConversationID: id}), ExternalPrompt: strings.Repeat("界", 5000)})
+	// Too narrow for the draft, and short enough that history fills the
+	// transcript.
+	_, _ = m.Update(tea.WindowSizeMsg{Width: 21, Height: 12})
+	_ = m.initChat()
+	drainConversationRemote(t, m)
+	if len(m.state.Blocks) == 0 {
+		t.Fatal("history did not restore")
+	}
+	view := screen(m)
+	if got := ansi.Strip(m.frame.warningView); m.frame.warning.Empty() || !strings.Contains(got, externalTooLongShort) || warningRow(view) != externalTooLongShort {
+		t.Fatalf("warning %v = %q, want %q beside the composer:\n%s", m.frame.warning, got, externalTooLongShort, view)
+	}
+}
+
+// A paste that lands before the first resize is the user's: the draft waits
+// beside it rather than replace it.
+func TestExternalPromptKeepsAnEarlyPaste(t *testing.T) {
+	m := New(Config{Engine: agent.New(fake.New(), agent.Config{}), ExternalPrompt: "hello"})
+	// Bubble Tea calls Init, then sends the size; a paste can come between.
+	_ = m.Init()
+	_, _ = m.Update(tea.PasteMsg{Content: "mine"})
+	_, _ = m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+	if got, row := m.editor.Value(), warningRow(screen(m)); got != "mine" || m.externalPrompt.pending != "hello" || m.externalPrompt.marked || row != externalWaiting {
+		t.Fatalf("editor = %q, pending = %q, marked = %t, row = %q; want the paste, the draft waiting, %q", got, m.externalPrompt.pending, m.externalPrompt.marked, row, externalWaiting)
+	}
+	_, _ = m.Update(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl})
+	if got := m.editor.Value(); got != "hello" || !m.externalPrompt.marked {
+		t.Fatalf("editor = %q, marked = %t after clearing; want the draft marked", got, m.externalPrompt.marked)
+	}
+}
+
+// Every draft a link can carry fits the composer at some width.
+func TestExternalPromptLongestLinkLoads(t *testing.T) {
+	link, err := deeplink.Parse("datadog-bits-cli://open?q=a" + strings.Repeat("%0A", 499))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := newExternalPromptModel(t, link.DraftPrompt, 100, 30)
+	if got := m.editor.Value(); got != link.DraftPrompt || !m.externalPrompt.marked {
+		t.Fatalf("editor = %d lines, marked = %t; want the draft's %d", strings.Count(got, "\n")+1, m.externalPrompt.marked, strings.Count(link.DraftPrompt, "\n")+1)
 	}
 }
