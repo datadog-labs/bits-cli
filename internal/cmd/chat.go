@@ -312,7 +312,11 @@ func startupModelWithStore(ctx context.Context, opts ChatOptions, store auth.Cre
 				if args == nil {
 					return nil
 				}
-				return &tea.ProgramResume{Args: append(append([]string(nil), launch...), args...), Dir: dir}
+				resumeDir := dir
+				if local.workspace != nil {
+					resumeDir = local.workspace.Path() // after /cd, where the chat is now
+				}
+				return &tea.ProgramResume{Args: append(append([]string(nil), launch...), args...), Dir: resumeDir}
 			}
 		}
 	}

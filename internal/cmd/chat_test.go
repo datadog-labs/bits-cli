@@ -281,6 +281,20 @@ func TestStartupReportsTerminalResumeCommand(t *testing.T) {
 			}
 		})
 	}
+	t.Run("after /cd it resumes in the new directory", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		local := &localResources{workspace: testWorkspace(t)}
+		model, err := startupModelWithStore(ctx, ChatOptions{AuthMode: auth.ModeAuto, ConversationID: id}, &recordingCredentialStore{session: validOAuthSession()}, local, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer model.Detach()
+		local.workspace = testWorkspace(t) // what /cd does
+		if resume := model.View().ProgramResume; resume == nil || resume.Dir != local.workspace.Path() {
+			t.Fatalf("restart command = %+v, want dir %q", resume, local.workspace.Path())
+		}
+	})
 	if runtime.GOOS != "windows" {
 		t.Run("deleted working directory skips resume without failing startup", func(t *testing.T) {
 			gone := filepath.Join(t.TempDir(), "gone")
