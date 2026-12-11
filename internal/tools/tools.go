@@ -47,7 +47,11 @@ func NewEditorTools(ws *workspace.Workspace) []agent.Tool {
 	for i := range editorTools {
 		handler := editorTools[i].Handler
 		editorTools[i].Handler = func(ctx context.Context, call agent.ToolCall) (agent.ToolResult, error) {
-			defer ws.Hold()()
+			release, err := ws.Hold()
+			if err != nil {
+				return agent.ToolResult{}, err
+			}
+			defer release()
 			return handler(ctx, call)
 		}
 	}

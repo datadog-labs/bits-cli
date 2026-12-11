@@ -1,6 +1,7 @@
 package workspace
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -117,7 +118,10 @@ func TestCloseWhenIdleWaitsForHeldCalls(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	release := ws.Hold()
+	release, err := ws.Hold()
+	if err != nil {
+		t.Fatal(err)
+	}
 	closed := make(chan error, 1)
 	go func() { closed <- ws.CloseWhenIdle() }()
 	select {
@@ -127,6 +131,10 @@ func TestCloseWhenIdleWaitsForHeldCalls(t *testing.T) {
 	}
 	if _, err := ws.OSRoot().Stat("."); err != nil {
 		t.Fatalf("root unusable while held: %v", err)
+	}
+	// A call arriving after the close began is refused, not admitted.
+	if _, err := ws.Hold(); !errors.Is(err, ErrClosing) {
+		t.Fatalf("Hold while closing = %v, want ErrClosing", err)
 	}
 	release()
 	if err := <-closed; err != nil {
