@@ -4,7 +4,10 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -12,6 +15,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 
 	"github.com/datadog-labs/bits-cli/internal/agent"
+	"github.com/datadog-labs/bits-cli/internal/assistant"
 	"github.com/datadog-labs/bits-cli/internal/auth"
 	"github.com/datadog-labs/bits-cli/internal/site"
 	exectool "github.com/datadog-labs/bits-cli/internal/tools/exec"
@@ -202,9 +206,11 @@ func TestStartupStagingConfigFailureDoesNotEnterLoginPicker(t *testing.T) {
 func TestStartupStoredOAuthEntersChatWithConversation(t *testing.T) {
 	clearStagingEnv(t)
 	t.Setenv("BITS_FAKE_BACKEND", "")
+	t.Setenv("OSC7577_TOKEN", "")
+	const id = "3f0d2b1c-9a4e-4f8b-b7c2-1d2e3f4a5b6c"
 	model, err := startupModelWithStore(
 		context.Background(),
-		ChatOptions{AuthMode: auth.ModeAuto, ConversationID: "conversation-1", PermissionsMode: agent.ModeManual},
+		ChatOptions{AuthMode: auth.ModeAuto, ConversationID: id, PermissionsMode: agent.ModeManual},
 		&recordingCredentialStore{session: validOAuthSession()},
 		&localResources{workspace: testWorkspace(t), commands: exectool.NewExecService("")},
 		nil,
@@ -213,11 +219,96 @@ func TestStartupStoredOAuthEntersChatWithConversation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := model.(*tui.Model).ConversationID(); got != "conversation-1" {
+	if got := model.(*tui.Model).ConversationID(); got != id {
 		t.Fatalf("conversation ID = %q", got)
+	}
+	if got := model.View().ProgramResume; got != nil {
+		t.Fatalf("terminal without resume support advertises a restart: %+v", got)
 	}
 	if got := model.View().Content; strings.Contains(got, "Choose your Datadog site") {
 		t.Fatalf("stored OAuth unexpectedly entered login:\n%s", got)
+	}
+}
+
+func TestStartupReportsTerminalResumeCommand(t *testing.T) {
+	clearStagingEnv(t)
+	t.Setenv("BITS_FAKE_BACKEND", "")
+	t.Setenv("DD_API_KEY", "test-api-key")
+	t.Setenv("DD_APP_KEY", "test-app-key")
+	t.Setenv("OSC7577_TOKEN", "test-resume-token")
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const id = "3f0d2b1c-9a4e-4f8b-b7c2-1d2e3f4a5b6c"
+	skill := filepath.Join(t.TempDir(), "skills with spaces")
+	for _, tt := range []struct {
+		name string
+		opts ChatOptions
+		want []string
+	}{
+		{"new conversation", ChatOptions{}, nil},
+		{"invalid conversation", ChatOptions{ConversationID: "conversation-1"}, nil},
+		{"saved conversation", ChatOptions{ConversationID: id, InitialPrompt: "do not replay me"}, []string{"--conversation", id}},
+		{"Datadog only", ChatOptions{ConversationID: id, DisableLocalAccess: true}, []string{"--conversation", id, "--disable-local-access"}},
+		{"API keys", ChatOptions{ConversationID: id, AuthMode: auth.ModeAPIKey, Site: "https://api.datadoghq.eu"}, []string{"--auth", "api-key", "--site", "https://api.datadoghq.eu", "--conversation", id}},
+		{"skills and fresh session settings", ChatOptions{ConversationID: id, SkillPaths: []string{skill}, PermissionsMode: agent.ModeSkipPermissions, InferenceMode: assistant.InferenceModeFast}, []string{"--skill", skill, "--conversation", id}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			if tt.opts.AuthMode == "" {
+				tt.opts.AuthMode = auth.ModeAuto
+			}
+			model, err := startupModelWithStore(ctx, tt.opts, &recordingCredentialStore{session: validOAuthSession()}, &localResources{}, nil, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer model.Detach()
+			resume := model.View().ProgramResume
+			if tt.want == nil {
+				if resume != nil {
+					t.Fatalf("unexpected restart command: %+v", resume)
+				}
+				return
+			}
+			if want := append([]string{executable}, tt.want...); resume == nil || !slices.Equal(resume.Args, want) || resume.Dir != dir {
+				t.Fatalf("restart command = %+v, want args %q in %q", resume, want, dir)
+			}
+		})
+	}
+	if runtime.GOOS != "windows" {
+		t.Run("deleted working directory skips resume without failing startup", func(t *testing.T) {
+			gone := filepath.Join(t.TempDir(), "gone")
+			if err := os.Mkdir(gone, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			t.Chdir(gone)
+			if err := os.Remove(gone); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Getwd(); err == nil {
+				t.Skip("platform still resolves a removed working directory")
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			model, err := startupModelWithStore(ctx, ChatOptions{
+				AuthMode:           auth.ModeAuto,
+				ConversationID:     id,
+				DisableLocalAccess: true,
+			}, &recordingCredentialStore{session: validOAuthSession()}, &localResources{}, nil, nil)
+			if err != nil {
+				t.Fatalf("Datadog-only startup failed in removed working directory: %v", err)
+			}
+			defer model.Detach()
+			if got := model.View().ProgramResume; got != nil {
+				t.Fatalf("removed working directory advertised restart command: %+v", got)
+			}
+		})
 	}
 }
 

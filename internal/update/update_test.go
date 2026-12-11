@@ -23,6 +23,7 @@ type fakeBackend func(context.Context) (string, error)
 func (fakeBackend) Name() string                                                   { return "homebrew" }
 func (f fakeBackend) LatestVersion(ctx context.Context) (string, error)            { return f(ctx) }
 func (fakeBackend) Upgrade(context.Context, io.Reader, io.Writer, io.Writer) error { return nil }
+func (fakeBackend) launcher() string                                               { return "" }
 
 type upgradeBackend struct {
 	fakeBackend
@@ -433,4 +434,119 @@ func TestHomebrewVersion(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestLauncher(t *testing.T) {
+	t.Run("unsupported binary falls back to executable", func(t *testing.T) {
+		exe := filepath.Join(t.TempDir(), executableName)
+		if err := os.WriteFile(exe, nil, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if got := launcher(exe, "v1.2.3"); got != exe {
+			t.Fatalf("launcher = %q, want %q", got, exe)
+		}
+	})
+
+	if runtime.GOOS == "windows" {
+		t.Skip("symlink installation tests run on Unix")
+	}
+
+	t.Run("homebrew", func(t *testing.T) {
+		prefix, err := filepath.EvalSymlinks(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Join(prefix, "bin"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(prefix, "bin", "brew"), nil, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		writeKeg := func(ver string) string {
+			exe := filepath.Join(prefix, "Cellar", "bits", ver, "bin", "bits")
+			if err := os.MkdirAll(filepath.Dir(exe), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(exe, nil, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			receipt := filepath.Join(prefix, "Cellar", "bits", ver, "INSTALL_RECEIPT.json")
+			if err := os.WriteFile(receipt, []byte(`{"source":{"tap":"datadog-labs/pack"}}`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			return exe
+		}
+		keg1 := writeKeg("1.2.3")
+		keg2 := writeKeg("1.2.4")
+		link := filepath.Join(prefix, "bin", "bits")
+
+		// Unlinked: falls back to the running keg.
+		if got := launcher(keg1, "v1.2.3"); got != keg1 {
+			t.Fatalf("unlinked launcher = %q, want %q", got, keg1)
+		}
+		// Linked to the running keg: returns the prefix launcher even from the Cellar path.
+		if err := os.Symlink(keg1, link); err != nil {
+			t.Fatal(err)
+		}
+		if got := launcher(keg1, "v1.2.3"); got != link {
+			t.Fatalf("linked launcher = %q, want %q", got, link)
+		}
+		// Linked to another keg: keeps the explicitly invoked older keg.
+		if err := os.Remove(link); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(keg2, link); err != nil {
+			t.Fatal(err)
+		}
+		if got := launcher(keg1, "v1.2.3"); got != keg1 {
+			t.Fatalf("mismatched launcher = %q, want %q", got, keg1)
+		}
+	})
+
+	t.Run("standalone", func(t *testing.T) {
+		root, err := filepath.EvalSymlinks(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeRelease := func(ver string) string {
+			dir := filepath.Join(root, "versions", ver)
+			exe := filepath.Join(dir, "bin", executableName)
+			if err := os.MkdirAll(filepath.Dir(exe), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(exe, nil, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, ".install-complete"), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			return exe
+		}
+		v1 := writeRelease("v1.2.3")
+		writeRelease("v1.2.4")
+		current := filepath.Join(root, "current")
+		want := filepath.Join(current, "bin", executableName)
+
+		// Missing current link: falls back to the running binary.
+		if got := launcher(v1, "v1.2.3"); got != v1 {
+			t.Fatalf("missing current launcher = %q, want %q", got, v1)
+		}
+		// Current points to the running version: returns <root>/current/bin/bits.
+		if err := os.Symlink("versions/v1.2.3", current); err != nil {
+			t.Fatal(err)
+		}
+		if got := launcher(v1, "v1.2.3"); got != want {
+			t.Fatalf("current launcher = %q, want %q", got, want)
+		}
+		// Current points to another version: keeps the running binary.
+		if err := os.Remove(current); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink("versions/v1.2.4", current); err != nil {
+			t.Fatal(err)
+		}
+		if got := launcher(v1, "v1.2.3"); got != v1 {
+			t.Fatalf("mismatched current launcher = %q, want %q", got, v1)
+		}
+	})
 }

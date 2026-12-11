@@ -66,16 +66,11 @@ func newRunCommand(invoked *bool, stdout io.Writer) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if err := validateSiteSelection(mode, opts.Site, command.Flags().Changed("site")); err != nil {
+			site, err := resolveSiteSelection(mode, opts.Site, command.Flags().Changed("site"))
+			if err != nil {
 				return err
 			}
-			if mode == auth.ModeAPIKey {
-				site, err := auth.NormalizeAPISite(opts.Site)
-				if err != nil {
-					return err
-				}
-				opts.Site = site
-			}
+			opts.Site = site
 			if err := validateLocalAccess(opts.ChatOptions); err != nil {
 				return err
 			}
