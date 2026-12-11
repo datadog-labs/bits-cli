@@ -13,7 +13,7 @@ import (
 	"github.com/datadog-labs/bits-cli/internal/tui/chat"
 )
 
-func TestSubmitLogoutIsLocalAndInvalidatesEngine(t *testing.T) {
+func TestSubmitLogoutIsLocalAndStopsWork(t *testing.T) {
 	calls := 0
 	tools := &agent.ToolSet{}
 	m := New(Config{
@@ -42,7 +42,7 @@ func TestSubmitLogoutIsLocalAndInvalidatesEngine(t *testing.T) {
 	if _, ok := quit().(tea.QuitMsg); !ok {
 		t.Fatalf("logout command = %T, want tea.QuitMsg", quit())
 	}
-	if m.engine != nil || m.ConversationID() != "" {
+	if startsWork(m) || m.ConversationID() != "" {
 		t.Fatal("authenticated engine or conversation survived logout")
 	}
 	if m.tools != tools || m.logout == nil {
@@ -157,7 +157,7 @@ func TestLogoutLocalFailureKeepsAuthenticatedEngine(t *testing.T) {
 	}
 }
 
-func TestAlreadyLoggedOutIsSafeAndInvalidatesEngine(t *testing.T) {
+func TestAlreadyLoggedOutIsSafeAndStopsWork(t *testing.T) {
 	m := New(Config{
 		Engine: agent.New(&spyBackend{t: t}, agent.Config{}),
 		Logout: func(context.Context) (bool, error, error) {
@@ -170,7 +170,7 @@ func TestAlreadyLoggedOutIsSafeAndInvalidatesEngine(t *testing.T) {
 	if !m.LoggedOut() {
 		t.Fatal("already-logged-out result was not recorded")
 	}
-	if m.engine != nil || quit == nil {
+	if startsWork(m) || quit == nil {
 		t.Fatal("already-logged-out command did not invalidate and quit")
 	}
 }
@@ -189,7 +189,7 @@ func TestRemoteRevocationFailureStillInvalidatesLocalSession(t *testing.T) {
 	if !m.LoggedOut() {
 		t.Fatal("revocation failure did not record local logout")
 	}
-	if m.engine != nil || quit == nil {
+	if startsWork(m) || quit == nil {
 		t.Fatal("revocation failure kept the authenticated client alive")
 	}
 }
@@ -238,4 +238,11 @@ func TestRepeatedLogoutWhileRunningDoesNotStartAnotherDelete(t *testing.T) {
 	if calls != 1 {
 		t.Fatalf("logout calls = %d, want 1", calls)
 	}
+}
+
+// startsWork reports whether the model still acts on its engine: before
+// logout, an engine event rearms the event pump.
+func startsWork(m *Model) bool {
+	_, cmd := m.Update(engineEventMsg{})
+	return cmd != nil
 }

@@ -126,8 +126,8 @@ type Model struct {
 	// op is the one exclusive session operation; see operation.
 	op operation
 
-	// /logout stops active work before deleting credentials, then discards the
-	// authenticated engine.
+	// /logout stops active work before deleting credentials; Update then drops
+	// every message until the program exits.
 	logout    LogoutFunc
 	loggedOut bool
 
@@ -262,10 +262,7 @@ func (m *Model) attach(engine *agent.Engine) {
 // links resolves transcript links: app routes on the engine's site, files in
 // the workspace.
 func (m *Model) links() browser.Links {
-	var links browser.Links
-	if m.engine != nil {
-		links.Origin = m.engine.WebOrigin()
-	}
+	links := browser.Links{Origin: m.engine.WebOrigin()}
 	if m.workspace != nil {
 		links.Workspace = m.workspace.Path()
 	}
@@ -299,7 +296,6 @@ func (m *Model) configure(c Config) {
 	if m.workspace != nil {
 		m.workspaceDisplayPath = m.workspace.DisplayPath()
 	}
-	m.list.SetLinks(m.links())
 	m.openURL = c.OpenURL
 	m.logout = c.Logout
 	m.version = c.Version
@@ -330,10 +326,8 @@ func newShell() *Model {
 	m.editor.SetMenuSide(editor.MenuSide{Width: entityPreviewWidth, Shows: entityPreviewShows, Draw: m.drawEntityPreview})
 	m.editor.SetHistorySource(func() []editor.HistoryEntry { return historyEntries(m.state.UserPrompts()) })
 	m.editor.SetQueueRemover(func(id uint64) {
-		if m.engine != nil {
-			_ = m.engine.Unqueue(agent.QueueID(id)) // ErrStale: already sent
-			m.state = m.engine.State()              // the event that publishes it follows
-		}
+		_ = m.engine.Unqueue(agent.QueueID(id)) // ErrStale: already sent
+		m.state = m.engine.State()              // the event that publishes it follows
 	})
 	m.editor.SetCommands(commandCompletionSpecs())
 	m.pushSkillsLibrary()
@@ -409,9 +403,6 @@ func (m *Model) adopt(t terminal) tea.Cmd {
 func (m *Model) initChat() tea.Cmd {
 	requestBG := func() tea.Msg { return tea.RequestBackgroundColor() }
 	commands := []tea.Cmd{m.editor.Focus(), requestBG, waitToolUI(m.toolUI), m.backgroundCommands.wait()}
-	if m.engine == nil {
-		return tea.Batch(commands...)
-	}
 	commands = append(commands, waitEvent(m.events), m.fetchCurrentUser())
 	if m.engine.State().ConversationID == "" {
 		// Fetch the startup offer only when there is no history to restore.

@@ -194,10 +194,15 @@ func (m *Model) reconcilePointerShape() tea.Cmd {
 // follows from state — geometry, animations, editor focus, pointer shape — in
 // one place, so no handler has to remember to relayout.
 func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
-	m.terminal.update(msg)
 	if cmd, ok := m.terminal.images.Handle(msg); ok {
 		return m, cmd
 	}
+	// After logout only the image queue drains before quitting; nothing may
+	// start again against the deleted credentials.
+	if m.loggedOut {
+		return m, nil
+	}
+	m.terminal.update(msg)
 	// ctrl+c wins over every chat surface and skips reconciliation (we are
 	// tearing down).
 	if key, ok := msg.(tea.KeyPressMsg); ok {
@@ -485,9 +490,6 @@ func (m *Model) openConversationInBrowser() tea.Cmd {
 	if strings.TrimSpace(m.state.ConversationID) == "" {
 		return m.postNotice(notice(chat.NoticeWarn, nil, "Start a conversation before using /web."))
 	}
-	if m.engine == nil {
-		return m.postNotice(notice(chat.NoticeError, nil, "This conversation has no Datadog web site."))
-	}
 	target, err := browser.ConversationURL(m.engine.WebOrigin(), m.state.ConversationID)
 	if err != nil {
 		return m.postNotice(notice(chat.NoticeError, err, "Could not build a web link for this conversation."))
@@ -496,9 +498,6 @@ func (m *Model) openConversationInBrowser() tea.Cmd {
 }
 
 func (m *Model) openSettingsInBrowser() tea.Cmd {
-	if m.engine == nil {
-		return m.postNotice(notice(chat.NoticeError, nil, "Assistant settings have no Datadog web site."))
-	}
 	target, err := browser.SettingsURL(m.engine.WebOrigin())
 	if err != nil {
 		return m.postNotice(notice(chat.NoticeError, err, "Could not build a web link for Assistant settings."))
@@ -1010,7 +1009,7 @@ func (m *Model) handlePromptKey(msg tea.KeyPressMsg) tea.Cmd {
 }
 
 func (m *Model) resumePendingTools() tea.Cmd {
-	if m.engine == nil || m.op.busy() {
+	if m.op.busy() {
 		return nil
 	}
 	m.engine.SettleRestoredTools(m.tools)

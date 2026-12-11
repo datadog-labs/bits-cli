@@ -274,9 +274,6 @@ func (m *Model) toggleAlertingMonitors() tea.Cmd {
 	ctx, gen := c.detailsTask.start(context.Background(), entityLookupTimeout)
 	catalog, tag := m.catalog, c.page.card.Ref.Tag()
 	return func() tea.Msg {
-		if catalog == nil {
-			return alertingMonitorsMsg{gen: gen, err: errEntityLookupUnavailable}
-		}
 		matches, err := catalog.AlertingMonitors(ctx, tag)
 		return alertingMonitorsMsg{gen: gen, matches: matches, err: err}
 	}

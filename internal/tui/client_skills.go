@@ -20,11 +20,10 @@ type clientSkillsResultMsg struct {
 	err        error
 }
 
-// skillMenu records which engine and conversation the menu was loaded for.
+// skillMenu records which conversation the menu was loaded for.
 // Discovery is a bounded local scan, so a failed load is reported, not retried;
 // /skill:<name> still works because the engine resolves names itself.
 type skillMenu struct {
-	engine  *agent.Engine
 	epoch   uint64
 	started bool
 	// skills is nil until a load succeeds for this conversation.
@@ -35,10 +34,10 @@ type skillMenu struct {
 // syncClientSkills observes conversation identity and loads the menu once per
 // conversation.
 func (m *Model) syncClientSkills() tea.Cmd {
-	if m.engine == nil || m.op.kind == opRestore || m.op.loggingOut() || m.loggedOut {
+	if m.op.kind == opRestore || m.op.loggingOut() || m.loggedOut {
 		return nil
 	}
-	if m.skillMenu.started && m.skillMenu.engine == m.engine && m.skillMenu.epoch == m.conversationEpoch {
+	if m.skillMenu.started && m.skillMenu.epoch == m.conversationEpoch {
 		return nil
 	}
 	return m.loadClientSkillMenu()
@@ -47,16 +46,12 @@ func (m *Model) syncClientSkills() tea.Cmd {
 func (m *Model) loadClientSkillMenu() tea.Cmd {
 	m.skillMenu.skills = nil
 	m.editor.SetCommands(commandCompletionSpecs())
-	m.skillMenu.engine, m.skillMenu.epoch, m.skillMenu.started = m.engine, m.conversationEpoch, true
+	m.skillMenu.epoch, m.skillMenu.started = m.conversationEpoch, true
 	// The engine bounds discovery; this context only abandons a superseded load.
 	ctx, generation := m.skillMenu.task.start(context.Background(), 0)
 	engine, epoch := m.engine, m.conversationEpoch
 	return func() tea.Msg {
-		var skills []agent.SkillSummary
-		var err error
-		if engine != nil {
-			skills, err = engine.ClientSkills(ctx)
-		}
+		skills, err := engine.ClientSkills(ctx)
 		return clientSkillsResultMsg{generation: generation, epoch: epoch, skills: skills, err: err}
 	}
 }

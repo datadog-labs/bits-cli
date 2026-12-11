@@ -28,26 +28,27 @@ import (
 	"github.com/datadog-labs/bits-cli/internal/update"
 )
 
-func welcomeModel(width, height int) *Model {
-	m := newShell()
+func welcomeModel(t *testing.T, width, height int) *Model {
+	m := newBareModel(t)
 	m.version = "v0.1.2"
 	m.workspaceDisplayPath = "~/go/src/github.com/datadog-labs/bits-cli"
 	m.Update(tea.WindowSizeMsg{Width: width, Height: height})
 	return m
 }
 
-// welcomeModels covers both fact counts: without an engine only the name and
-// path are known; with one the backend and authentication rows appear too.
-func welcomeModels(width, height int) map[string]*Model {
-	engined := welcomeModel(width, height)
+// welcomeModels covers both fact counts: on a backend that reports nothing only
+// the name and path are known; on the fake the backend and authentication rows
+// appear too.
+func welcomeModels(t *testing.T, width, height int) map[string]*Model {
+	engined := welcomeModel(t, width, height)
 	engined.engine = agent.New(fake.New(), agent.Config{})
-	return map[string]*Model{"bare": welcomeModel(width, height), "engine": engined}
+	return map[string]*Model{"bare": welcomeModel(t, width, height), "engine": engined}
 }
 
 // A fact line wider than its column wraps, growing the block past its
 // reservation.
 func TestWelcomeFactsNeverExceedTheirWidth(t *testing.T) {
-	for name, m := range welcomeModels(200, 40) {
+	for name, m := range welcomeModels(t, 200, 40) {
 		for width := welcomeMinFactsWidth; width <= 80; width++ {
 			for i, line := range strings.Split(m.welcomeFacts(width), "\n") {
 				if got := ansi.StringWidth(line); got > width {
@@ -61,7 +62,7 @@ func TestWelcomeFactsNeverExceedTheirWidth(t *testing.T) {
 // resumeVisibleRows budgets the offer against splashPanelHeight, so the panel
 // must occupy exactly that many lines in either logo form.
 func TestWelcomeBlockHeightMatchesReservation(t *testing.T) {
-	for name, m := range welcomeModels(0, 40) {
+	for name, m := range welcomeModels(t, 0, 40) {
 		for _, ready := range []bool{false, true} {
 			m.terminal.graphics = supportFor(ready)
 			for width := minimumChatWidth; width <= 200; width++ {
@@ -80,7 +81,7 @@ func TestWelcomeBlockHeightMatchesReservation(t *testing.T) {
 
 // A terminal too narrow for the logo must hide the block, not wrap it.
 func TestWelcomeBlockNeverOverflowsTerminalWidth(t *testing.T) {
-	for name, m := range welcomeModels(0, 40) {
+	for name, m := range welcomeModels(t, 0, 40) {
 		for _, ready := range []bool{false, true} {
 			m.terminal.graphics = supportFor(ready)
 			for width := minimumChatWidth; width <= 200; width++ {
@@ -99,7 +100,7 @@ func TestWelcomeBlockNeverOverflowsTerminalWidth(t *testing.T) {
 
 func TestWelcomeLogoCentersAgainstTheTallerColumn(t *testing.T) {
 	for _, ready := range []bool{false, true} {
-		m := welcomeModels(60, 40)["engine"]
+		m := welcomeModels(t, 60, 40)["engine"]
 		m.terminal.graphics = supportFor(ready)
 		rows := strings.Split(ansi.Strip(m.splashPanelBody()), "\n")
 		logoWidth := lipgloss.Width(m.welcomeLogo())
@@ -120,7 +121,7 @@ func TestWelcomeLogoCentersAgainstTheTallerColumn(t *testing.T) {
 
 // Truncated one-character values would read as noise beside the logo.
 func TestWelcomeFactsDroppedWhenTooNarrow(t *testing.T) {
-	if facts := welcomeModel(80, 40).welcomeFacts(welcomeMinFactsWidth - 1); facts != "" {
+	if facts := welcomeModel(t, 80, 40).welcomeFacts(welcomeMinFactsWidth - 1); facts != "" {
 		t.Errorf("facts rendered at sub-minimum width: %q", facts)
 	}
 }
@@ -143,7 +144,7 @@ func TestWelcomeFactsShowCurrentUser(t *testing.T) {
 		},
 		"error": {err: assistant.ErrForbidden, want: []string{"us3.datadoghq.com"}},
 	} {
-		m := welcomeModel(100, 40)
+		m := welcomeModel(t, 100, 40)
 		m.engine = agent.New(&statusIdentityResultBackend{
 			localStatusBackend: &localStatusBackend{t: t},
 			identity:           tc.identity,
@@ -168,20 +169,20 @@ func TestWelcomeFactsShowCurrentUser(t *testing.T) {
 // The gate is the transcript viewport, so the boundary moves with the footer
 // and composer rather than with m.height alone.
 func TestWelcomeHiddenUntilTerminalIsTallEnough(t *testing.T) {
-	tall := welcomeModel(100, 40)
+	tall := welcomeModel(t, 100, 40)
 	needed := tall.splashPanelHeight() + chatComposerGapHeight + chatFooterHeight + tall.editor.Height()
 
-	if welcomeModel(100, needed-1).showSplashPanel() {
+	if welcomeModel(t, 100, needed-1).showSplashPanel() {
 		t.Error("splash panel shown on a terminal too short to hold it")
 	}
-	if !welcomeModel(100, needed).showSplashPanel() {
+	if !welcomeModel(t, 100, needed).showSplashPanel() {
 		t.Error("splash panel hidden on a terminal tall enough to hold it")
 	}
 }
 
 func TestWelcomeNoticeSitsOneBlankRowBelowTheFacts(t *testing.T) {
 	const want = "Bits is an AI assistant. It can make mistakes — review its suggestions and actions."
-	m := welcomeModels(84, 40)["engine"]
+	m := welcomeModels(t, 84, 40)["engine"]
 	logoWidth := lipgloss.Width(m.welcomeLogo())
 	width := m.welcomeContentWidth() - welcomeLogoWidth - welcomeGap
 	column := columnText(strings.Split(ansi.Strip(m.splashPanelBody()), "\n"), logoWidth)
@@ -222,7 +223,7 @@ func TestWelcomeNoticeSitsOneBlankRowBelowTheFacts(t *testing.T) {
 
 func TestWelcomeNoticeStandsAloneBelowTheLogo(t *testing.T) {
 	for _, ready := range []bool{false, true} {
-		m := welcomeModels(45, 30)["engine"]
+		m := welcomeModels(t, 45, 30)["engine"]
 		m.terminal.graphics = supportFor(ready)
 		if !m.showSplashPanel() {
 			t.Fatalf("ready=%v: splash panel hidden at 45 columns", ready)
@@ -298,7 +299,7 @@ func TestJoinFactsJoinsKnownValues(t *testing.T) {
 // not add one: an untagged build otherwise reads "vdev".
 func TestWelcomeVersionRenderedAsGiven(t *testing.T) {
 	for _, version := range []string{"v0.1.2", "dev", "dev-abc1234"} {
-		m := welcomeModel(120, 40)
+		m := welcomeModel(t, 120, 40)
 		m.version = version
 		first := strings.SplitN(ansi.Strip(m.welcomeFacts(60)), "\n", 2)[0]
 		if want := "bits " + version; first != want {
@@ -428,7 +429,7 @@ func TestGraphicsReplyDrivesLogoForm(t *testing.T) {
 			for _, key := range []string{"TERM", "TERM_PROGRAM", "KITTY_WINDOW_ID", "GHOSTTY_RESOURCES_DIR", "TMUX", "STY", "ZELLIJ", "ZELLIJ_SESSION_NAME", "BITS_GRAPHICS"} {
 				t.Setenv(key, "")
 			}
-			m := welcomeModel(100, 40)
+			m := welcomeModel(t, 100, 40)
 			m.mode = ModeChat
 			m.terminal.graphics.Query()
 			m.terminal.graphics.Support = tc.before
@@ -452,7 +453,7 @@ func TestGraphicsReplyDrivesLogoForm(t *testing.T) {
 
 // The panel is a session header: a filled transcript must not hide it.
 func TestSplashPanelSurvivesTranscriptContent(t *testing.T) {
-	m := welcomeModel(120, 40)
+	m := welcomeModel(t, 120, 40)
 	m.state.Blocks = []agent.Block{{
 		ID:       agent.BlockID{Scope: agent.ScopeLocal, Key: "a", Kind: assistant.KindText},
 		Kind:     assistant.KindText,
@@ -470,7 +471,7 @@ func TestSplashPanelSurvivesTranscriptContent(t *testing.T) {
 // The header is one string handed to chat.List; its height must equal the two
 // blocks' computed heights plus the blank row between them.
 func TestHeaderHeightMatchesItsParts(t *testing.T) {
-	m := welcomeModel(120, 40)
+	m := welcomeModel(t, 120, 40)
 	m.resume = *resumeFixture(32)
 	for width := 40; width <= 200; width++ {
 		m.terminal.width = width
@@ -488,7 +489,7 @@ func TestHeaderHeightMatchesItsParts(t *testing.T) {
 }
 
 func TestHeaderNeverExceedsTerminalWidth(t *testing.T) {
-	for name, m := range welcomeModels(0, 40) {
+	for name, m := range welcomeModels(t, 0, 40) {
 		m.resume = *resumeFixture(32)
 		for _, ready := range []bool{false, true} {
 			m.terminal.graphics = supportFor(ready)
@@ -514,7 +515,7 @@ func TestResumeRowsDegradeUntilTheHeaderFits(t *testing.T) {
 		"wrapped": {strings.Repeat("A notice that wraps. ", 10), "Another notice."},
 	} {
 		t.Run(name, func(t *testing.T) {
-			m := welcomeModel(120, 60)
+			m := welcomeModel(t, 120, 60)
 			m.resume = *resumeFixture(32)
 			for _, text := range notices {
 				m.postNotice(notice(chat.NoticeInfo, nil, "%s", text))
@@ -555,7 +556,7 @@ func TestResumeRowsDegradeUntilTheHeaderFits(t *testing.T) {
 // An unanswered or failed fetch leaves no conversations, and the offer must
 // then contribute nothing.
 func TestResumeHiddenWithoutConversations(t *testing.T) {
-	m := welcomeModel(120, 40)
+	m := welcomeModel(t, 120, 40)
 	if m.showResume() {
 		t.Fatal("resume offered before any conversations arrived")
 	}
@@ -565,7 +566,7 @@ func TestResumeHiddenWithoutConversations(t *testing.T) {
 }
 
 func TestResumeHiddenWhileComposerHasADraft(t *testing.T) {
-	m := welcomeModel(120, 40)
+	m := welcomeModel(t, 120, 40)
 	m.resume = *resumeFixture(4)
 	if !m.showResume() {
 		t.Fatal("resume not offered with an empty composer")
@@ -599,7 +600,7 @@ func TestResumeHiddenWhileComposerHasADraft(t *testing.T) {
 // The header reaches the screen only through the transcript, so the chat view
 // must not paint it a second time.
 func TestChatViewRendersTheHeaderOnlyThroughTheTranscript(t *testing.T) {
-	m := welcomeModel(120, 40)
+	m := welcomeModel(t, 120, 40)
 	m.resume = *resumeFixture(4)
 	m.mode = ModeChat
 	m.relayout()
@@ -626,9 +627,10 @@ func TestRecentConversationsResultDrivesTheOffer(t *testing.T) {
 		{"failed", &agent.ConversationListResult{Err: errors.New("offline")}, false, 0},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			m := welcomeModel(120, 40)
+			m := welcomeModel(t, 120, 40)
 			m.mode = ModeChat
 			m.engine = agent.New(fake.New(), agent.Config{})
+			m.resume.started = false
 			t.Cleanup(m.engine.Close)
 			t.Cleanup(m.Detach)
 			m.syncResume()
@@ -656,7 +658,7 @@ func TestRecentConversationsResultDrivesTheOffer(t *testing.T) {
 // Both logo forms are the same height but not the same width, so a gate that
 // reads the current form flips when the probe answers.
 func TestWelcomeVisibilityUnchangedByTheProbe(t *testing.T) {
-	m := welcomeModel(minimumChatWidth, 40)
+	m := welcomeModel(t, minimumChatWidth, 40)
 	m.mode = ModeChat
 	for width := minimumChatWidth; width <= 200; width++ {
 		m.terminal.width = width
@@ -727,16 +729,18 @@ func TestInitChatFetchesTheOfferOnlyWithoutAConversationToRestore(t *testing.T) 
 		return false
 	}
 
-	empty := welcomeModel(120, 40)
+	empty := welcomeModel(t, 120, 40)
 	empty.mode = ModeChat
 	empty.engine = agent.New(fake.New(), agent.Config{})
+	empty.resume.started = false
 	if !hasFetch(empty) {
 		t.Error("initChat did not fetch the offer for an empty start")
 	}
 
-	restoring := welcomeModel(120, 40)
+	restoring := welcomeModel(t, 120, 40)
 	restoring.mode = ModeChat
 	restoring.engine = agent.New(fake.New(), agent.Config{ConversationID: "existing-conversation"})
+	restoring.resume.started = false
 	if hasFetch(restoring) {
 		t.Error("initChat fetched the offer despite a conversation to restore")
 	}
@@ -746,7 +750,7 @@ func TestInitChatFetchesTheOfferOnlyWithoutAConversationToRestore(t *testing.T) 
 // launch: follow mode pins the view to the tail, so a header one row too tall
 // scrolls the panel off before the user has typed anything.
 func TestHeaderVisibleAtLaunchAtTheTightestFittingHeight(t *testing.T) {
-	m := welcomeModel(120, 40)
+	m := welcomeModel(t, 120, 40)
 	m.mode = ModeChat
 	m.resume = *resumeFixture(32)
 
@@ -784,7 +788,7 @@ func upgradeModel(t *testing.T, saveErr error) (*Model, *string) {
 	save := func(choice string) func() error {
 		return func() error { *saved = choice; return saveErr }
 	}
-	m := welcomeModel(120, 40)
+	m := welcomeModel(t, 120, 40)
 	m.engine = agent.New(fake.New(), agent.Config{})
 	m.resume = *resumeFixture(4)
 	m.upgrade = newUpgradePrompt(&update.Offer{
@@ -904,7 +908,7 @@ func TestSplashPanelBorderMatchesTheComposer(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			theme := styles.Default(test.isDark)
-			m := newShell()
+			m := newBareModel(t)
 			m.applyStyles(theme)
 			m.mode = ModeChat
 			m.resize(100, 30)
@@ -922,7 +926,7 @@ func TestSplashPanelBorderMatchesTheComposer(t *testing.T) {
 }
 
 func TestSplashPanelCacheInvalidatesOnInputs(t *testing.T) {
-	m := welcomeModel(100, 30)
+	m := welcomeModel(t, 100, 30)
 	first := m.splashPanelView()
 
 	m.currentUser.Name = "Updated User"

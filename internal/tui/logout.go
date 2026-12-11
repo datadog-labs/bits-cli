@@ -78,7 +78,6 @@ func (m *Model) applyLogoutResult(msg logoutResultMsg) (tea.Model, tea.Cmd) {
 	m.catalog = nil
 	m.attentionSource = nil
 	m.skills = nil
-	m.engine = nil
 	m.resetSkillsLibrary()
 	m.state.ConversationID = ""
 	m.clearAsks()

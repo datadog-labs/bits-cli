@@ -523,7 +523,7 @@ func TestEntityCandidateSanitizesTerminalControls(t *testing.T) {
 }
 
 func TestClickingAComposerChipRemovesIt(t *testing.T) {
-	m := newShell()
+	m := newBareModel(t)
 	m.mode = ModeChat
 	m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
 	m.editor.Focus()

@@ -11,8 +11,8 @@ import (
 	"github.com/datadog-labs/bits-cli/internal/tui/styles"
 )
 
-func sweepModel(phase chat.Phase) *Model {
-	m := newShell()
+func sweepModel(t *testing.T, phase chat.Phase) *Model {
+	m := newBareModel(t)
 	m.mode = ModeChat
 	m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
 	m.editor.Focus()
@@ -23,14 +23,14 @@ func sweepModel(phase chat.Phase) *Model {
 
 func TestBorderSweepArmsOnlyForActiveTurnPhases(t *testing.T) {
 	for _, phase := range []chat.Phase{chat.PhaseWaiting, chat.PhaseStreaming} {
-		m := sweepModel(phase)
+		m := sweepModel(t, phase)
 		if cmd := m.syncAnimations(); cmd == nil || !m.animBorderSweep.active || !m.animClock.armed {
 			t.Errorf("phase %v did not start sweep and clock", phase)
 		}
 	}
 
 	for _, phase := range []chat.Phase{chat.PhaseIdle, chat.PhaseLoading, chat.PhaseError} {
-		m := sweepModel(phase)
+		m := sweepModel(t, phase)
 		if cmd := m.syncAnimations(); cmd != nil || m.animBorderSweep.active || m.animClock.armed {
 			t.Errorf("phase %v started sweep outside active work", phase)
 		}
@@ -38,7 +38,7 @@ func TestBorderSweepArmsOnlyForActiveTurnPhases(t *testing.T) {
 }
 
 func TestBorderSweepRequiresLiveTurn(t *testing.T) {
-	m := sweepModel(chat.PhaseStreaming)
+	m := sweepModel(t, chat.PhaseStreaming)
 	m.op = operation{}
 	if cmd := m.syncAnimations(); cmd != nil || m.animBorderSweep.active {
 		t.Fatal("stale streaming phase without a live turn started sweep")
@@ -46,7 +46,7 @@ func TestBorderSweepRequiresLiveTurn(t *testing.T) {
 }
 
 func TestBorderSweepPausesWhenEverythingWaitsForApproval(t *testing.T) {
-	m := sweepModel(chat.PhaseWaiting)
+	m := sweepModel(t, chat.PhaseWaiting)
 	m.state.Blocks = []agent.Block{animToolBlock(agent.ToolAwaitingApproval)}
 	m.syncApprovals(append([]agent.Block(nil), m.state.Blocks...))
 	m.syncTranscript()
@@ -57,7 +57,7 @@ func TestBorderSweepPausesWhenEverythingWaitsForApproval(t *testing.T) {
 }
 
 func TestBorderSweepContinuesWhenApprovalAndRunningToolCoexist(t *testing.T) {
-	m := sweepModel(chat.PhaseWaiting)
+	m := sweepModel(t, chat.PhaseWaiting)
 	approval := animToolBlock(agent.ToolAwaitingApproval)
 	running := animToolBlock(agent.ToolRunning)
 	running.ID.Key = "call-2"
@@ -74,7 +74,7 @@ func TestBorderSweepContinuesWhenApprovalAndRunningToolCoexist(t *testing.T) {
 }
 
 func TestWithoutMotionKeepsAnimationClockIdle(t *testing.T) {
-	m := sweepModel(chat.PhaseWaiting)
+	m := sweepModel(t, chat.PhaseWaiting)
 	m.state.Blocks = []agent.Block{animToolBlock(agent.ToolRunning)}
 	m.syncTranscript()
 	m.applyStyles(styles.Default(true).WithoutMotion())
@@ -91,7 +91,7 @@ func TestWithoutMotionKeepsAnimationClockIdle(t *testing.T) {
 }
 
 func TestWithoutMotionKeepsSweepOnlyClockIdle(t *testing.T) {
-	m := sweepModel(chat.PhaseWaiting)
+	m := sweepModel(t, chat.PhaseWaiting)
 	m.applyStyles(styles.Default(true).WithoutMotion())
 	if cmd := m.syncAnimations(); cmd != nil || m.animClock.armed {
 		t.Fatal("motion-disabled sweep started a repaint clock")
@@ -99,7 +99,7 @@ func TestWithoutMotionKeepsSweepOnlyClockIdle(t *testing.T) {
 }
 
 func TestSweepStopsOutsideChatAndRestartsOnReturn(t *testing.T) {
-	m := sweepModel(chat.PhaseStreaming)
+	m := sweepModel(t, chat.PhaseStreaming)
 	m.syncAnimations()
 	m.setMode(ModeStatus)
 	m.Update(struct{}{})
@@ -115,7 +115,7 @@ func TestSweepStopsOutsideChatAndRestartsOnReturn(t *testing.T) {
 }
 
 func TestSweepStopsAtApprovalMinimumSizeAndRestarts(t *testing.T) {
-	m := sweepModel(chat.PhaseWaiting)
+	m := sweepModel(t, chat.PhaseWaiting)
 	running := animToolBlock(agent.ToolRunning)
 	approval := animToolBlock(agent.ToolAwaitingApproval)
 	approval.ID.Key = "approval"
@@ -135,7 +135,7 @@ func TestSweepStopsAtApprovalMinimumSizeAndRestarts(t *testing.T) {
 }
 
 func TestStoppingLastAnimationInvalidatesSharedClock(t *testing.T) {
-	m := sweepModel(chat.PhaseWaiting)
+	m := sweepModel(t, chat.PhaseWaiting)
 	start := time.Unix(100, 0)
 	m.syncAnimationsAt(start)
 	m.advanceAnimations(animationTickMsg{generation: m.animClock.generation, at: start.Add(100 * time.Millisecond)})

@@ -442,7 +442,7 @@ func clickAt(p image.Point) tea.MouseClickMsg {
 
 func TestExitCardClicks(t *testing.T) {
 	open := func() *Model {
-		m := scrolledFollowModel()
+		m := scrolledFollowModel(t)
 		if m.frame.follow.Empty() {
 			t.Fatal("fixture shows no jump-to-latest control")
 		}
@@ -760,8 +760,8 @@ func TestEscOpensExitCardOnlyAtEndOfChain(t *testing.T) {
 
 // scrolledFollowModel scrolls up from the tail and draws once, so the
 // jump-to-latest control is on screen.
-func scrolledFollowModel() *Model {
-	m := followTestModel()
+func scrolledFollowModel(t *testing.T) *Model {
+	m := followTestModel(t)
 	m.resize(60, 30)
 	m.relayout()
 	m.list.ScrollToBottom()
@@ -785,7 +785,7 @@ func TestExitCardOpenClearsHover(t *testing.T) {
 	})
 
 	t.Run("follow control", func(t *testing.T) {
-		m := scrolledFollowModel()
+		m := scrolledFollowModel(t)
 		m.Update(tea.MouseMotionMsg{X: m.frame.follow.Min.X + 1, Y: m.frame.follow.Min.Y + 1})
 		if !m.follow.hover || !m.pointerIsHand {
 			t.Fatalf("fixture is not hovering the control: hover %v, hand %v", m.follow.hover, m.pointerIsHand)
@@ -799,7 +799,7 @@ func TestExitCardOpenClearsHover(t *testing.T) {
 }
 
 func TestExitCardOpenDropsStaleFollowPress(t *testing.T) {
-	m := scrolledFollowModel()
+	m := scrolledFollowModel(t)
 	m.Update(clickAt(m.frame.follow.Min.Add(image.Pt(1, 1))))
 	if m.follow.pressed.Empty() {
 		t.Fatal("fixture did not press the control")
@@ -825,7 +825,7 @@ func TestExitCardSuppressesHandWhileOpen(t *testing.T) {
 	})
 
 	t.Run("follow control", func(t *testing.T) {
-		m := scrolledFollowModel()
+		m := scrolledFollowModel(t)
 		openCard(m)
 		m.follow.hover = true
 		m.reconcilePointerShape()

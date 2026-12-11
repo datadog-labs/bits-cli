@@ -21,12 +21,12 @@ func animToolBlock(status agent.ToolStatus) agent.Block {
 	}
 }
 
-func animModel(status agent.ToolStatus) *Model {
-	return animModelWithBlock(animToolBlock(status))
+func animModel(t *testing.T, status agent.ToolStatus) *Model {
+	return animModelWithBlock(t, animToolBlock(status))
 }
 
-func animModelWithBlock(block agent.Block) *Model {
-	m := newShell()
+func animModelWithBlock(t *testing.T, block agent.Block) *Model {
+	m := newBareModel(t)
 	m.mode = ModeChat
 	m.state.Blocks = []agent.Block{block}
 	m.op = operation{kind: opTurn, run: 1}
@@ -42,7 +42,7 @@ func TestAnimationArmsWhileActivityInFlight(t *testing.T) {
 		{ID: agent.BlockID{Scope: agent.ScopeMessage, Key: "thinking", Kind: assistant.KindReasoning}, Kind: assistant.KindReasoning, Thinking: &assistant.ThinkingPayload{Content: "plan"}},
 	}
 	for _, block := range blocks {
-		m := animModelWithBlock(block)
+		m := animModelWithBlock(t, block)
 		if cmd := m.syncAnimations(); cmd == nil {
 			t.Fatal("syncAnimations() returned no command; the clock was never armed")
 		}
@@ -59,7 +59,7 @@ func TestAnimationClockUsesThirtyFPSRepaintCadence(t *testing.T) {
 }
 
 func TestAnimationRepaintCadenceFollowsActiveVisuals(t *testing.T) {
-	m := animModel(agent.ToolRunning)
+	m := animModel(t, agent.ToolRunning)
 	m.syncAnimations()
 	if got := m.animationRepaintInterval(); got != activityAnimInterval {
 		t.Fatalf("tool-only repaint interval = %s, want %s", got, activityAnimInterval)
@@ -73,7 +73,7 @@ func TestAnimationRepaintCadenceFollowsActiveVisuals(t *testing.T) {
 }
 
 func TestAnimationClockArmsOnceForBothAnimations(t *testing.T) {
-	m := animModel(agent.ToolRunning)
+	m := animModel(t, agent.ToolRunning)
 	m.chatPhase = chat.PhaseWaiting
 	start := time.Unix(100, 0)
 
@@ -89,7 +89,7 @@ func TestAnimationClockArmsOnceForBothAnimations(t *testing.T) {
 }
 
 func TestAnimationClockDerivesIndependentLogicalFrames(t *testing.T) {
-	m := animModel(agent.ToolRunning)
+	m := animModel(t, agent.ToolRunning)
 	m.chatPhase = chat.PhaseWaiting
 	start := time.Unix(100, 0)
 	m.syncAnimationsAt(start)
@@ -110,7 +110,7 @@ func TestAnimationClockDerivesIndependentLogicalFrames(t *testing.T) {
 }
 
 func TestStaleAnimationClockTickIsDropped(t *testing.T) {
-	m := animModel(agent.ToolRunning)
+	m := animModel(t, agent.ToolRunning)
 	start := time.Unix(100, 0)
 	m.syncAnimationsAt(start)
 	live := m.animClock.generation
@@ -124,7 +124,7 @@ func TestStaleAnimationClockTickIsDropped(t *testing.T) {
 }
 
 func TestAnimationClockDisarmsAfterClosedTurnWithStaleTool(t *testing.T) {
-	m := animModel(agent.ToolRunning)
+	m := animModel(t, agent.ToolRunning)
 	start := time.Unix(100, 0)
 	m.syncAnimationsAt(start)
 	m.advanceAnimations(animationTickMsg{generation: m.animClock.generation, at: start.Add(100 * time.Millisecond)})
@@ -152,7 +152,7 @@ func TestAnimationClockDisarmsAfterClosedTurnWithStaleTool(t *testing.T) {
 }
 
 func TestTerminalEventDisarmsDespiteStaleRunningBlock(t *testing.T) {
-	m := animModel(agent.ToolRunning)
+	m := animModel(t, agent.ToolRunning)
 	m.syncAnimations()
 	if !m.animClock.armed {
 		t.Fatal("test setup did not arm the clock")
@@ -250,7 +250,7 @@ func TestAnimationClockStaysIdleWithoutVisibleRunningWork(t *testing.T) {
 		{"error", agent.ToolError},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			m := animModel(test.status)
+			m := animModel(t, test.status)
 			if cmd := m.syncAnimations(); cmd != nil || m.animClock.armed {
 				t.Fatal("clock armed without running work")
 			}
@@ -259,7 +259,7 @@ func TestAnimationClockStaysIdleWithoutVisibleRunningWork(t *testing.T) {
 }
 
 func TestAnimationClockStopsWhileChatIsHiddenAndRestarts(t *testing.T) {
-	m := animModel(agent.ToolRunning)
+	m := animModel(t, agent.ToolRunning)
 	m.syncAnimations()
 	if !m.animClock.armed {
 		t.Fatal("clock did not start for visible running tool")
@@ -279,7 +279,7 @@ func TestAnimationClockStopsWhileChatIsHiddenAndRestarts(t *testing.T) {
 }
 
 func TestAnimationClockStopsWhileChatIsTooSmallAndRestarts(t *testing.T) {
-	m := animModel(agent.ToolRunning)
+	m := animModel(t, agent.ToolRunning)
 	m.syncAnimations()
 
 	m.Update(tea.WindowSizeMsg{Width: minimumChatWidth - 1, Height: minimumChatHeight})
@@ -296,7 +296,7 @@ func TestAnimationClockStopsWhileChatIsTooSmallAndRestarts(t *testing.T) {
 func TestColorProfileDoesNotDisableToolMotion(t *testing.T) {
 	for _, profile := range []colorprofile.Profile{colorprofile.ASCII, colorprofile.ANSI, colorprofile.ANSI256, colorprofile.TrueColor} {
 		t.Run(profile.String(), func(t *testing.T) {
-			m := animModel(agent.ToolRunning)
+			m := animModel(t, agent.ToolRunning)
 			m.Update(tea.ColorProfileMsg{Profile: profile})
 			if !m.animActivity.active {
 				t.Fatal("color profile disabled compact tool motion")
@@ -306,7 +306,7 @@ func TestColorProfileDoesNotDisableToolMotion(t *testing.T) {
 }
 
 func TestAnimationFrameReachesTheList(t *testing.T) {
-	m := animModel(agent.ToolRunning)
+	m := animModel(t, agent.ToolRunning)
 	start := time.Unix(100, 0)
 	m.syncAnimationsAt(start)
 	first := m.list.Render()
@@ -340,7 +340,7 @@ func TestPickerLoadingUsesSharedClockAndStopsOnClose(t *testing.T) {
 }
 
 func TestQueuePulseSharesActivityClockWithoutTools(t *testing.T) {
-	m := newShell()
+	m := newBareModel(t)
 	m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
 	m.op = operation{kind: opTurn, run: 1}
 	m.chatPhase = chat.PhaseWaiting

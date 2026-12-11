@@ -42,9 +42,6 @@ func (m *Model) showIncidentMessages() tea.Cmd {
 	ctx, gen := c.detailsTask.start(context.Background(), entityLookupTimeout)
 	catalog, id := m.catalog, c.page.shown().Ref.Key
 	return func() tea.Msg {
-		if catalog == nil {
-			return incidentMessagesMsg{gen: gen, err: errEntityLookupUnavailable}
-		}
 		messages, err := catalog.IncidentMessages(ctx, id)
 		return incidentMessagesMsg{gen: gen, messages: messages, err: err}
 	}
