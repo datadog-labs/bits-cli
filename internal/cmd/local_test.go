@@ -14,6 +14,7 @@ import (
 	"github.com/datadog-labs/bits-cli/internal/agent/fake"
 	"github.com/datadog-labs/bits-cli/internal/assistant"
 	"github.com/datadog-labs/bits-cli/internal/tools/spec"
+	"github.com/datadog-labs/bits-cli/internal/tui"
 )
 
 // recordingBackend keeps every request the engine sends the fake.
@@ -148,13 +149,11 @@ func TestChangeDirectoryMovesTheNextTurn(t *testing.T) {
 	}
 	original := local.workspace
 
-	if _, _, err := local.changeDirectory(engine, filepath.Join(start, "missing"), toolSetOn); err == nil || local.workspace != original {
+	if _, err := local.prepareDirectory(context.Background(), filepath.Join(start, "missing"), nil, toolSetOn); err == nil || local.workspace != original {
 		t.Fatalf("missing directory: err = %v, workspace changed = %v", err, local.workspace != original)
 	}
-	ws, toolSet, err := local.changeDirectory(engine, next, toolSetOn)
-	if err != nil {
-		t.Fatal(err)
-	}
+	dir := changeDirectory(t, &local, engine, next, nil, toolSetOn)
+	ws, toolSet := dir.Workspace, dir.Tools
 	if ws != local.workspace || ws.Path() != next {
 		t.Fatalf("workspace = %q, want %q", ws.Path(), next)
 	}
@@ -178,4 +177,125 @@ func TestChangeDirectoryMovesTheNextTurn(t *testing.T) {
 	if _, err := ws.OSRoot().Stat("."); err == nil {
 		t.Fatal("the current workspace was not closed")
 	}
+}
+
+// Moving between projects swaps the instructions and skills the model is
+// given, and a /cd that fails part way, here because its skill scan is
+// cancelled, keeps the old project's workspace and context. The
+// --skill directory applies in every project.
+func TestChangeDirectoryReloadsProjectContext(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	a, b, extra, gone := t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir()
+	for path, content := range map[string]string{
+		filepath.Join(a, "AGENTS.md"):                              "rules of a",
+		filepath.Join(a, ".agents", "skills", "alpha", "SKILL.md"): "---\nname: alpha\ndescription: skill of a\n---\nbody",
+		filepath.Join(b, "CLAUDE.md"):                              "rules of b",
+		filepath.Join(b, ".agents", "skills", "beta", "SKILL.md"):  "---\nname: beta\ndescription: skill of b\n---\nbody",
+		filepath.Join(b, ".agents", "skills", "gamma", "SKILL.md"): "---\nname: gamma\ndescription: skill of b\n---\nbody",
+		filepath.Join(extra, "shared", "SKILL.md"):                 "---\nname: shared\ndescription: from --skill\n---\nbody",
+	} {
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	local, err := openLocal(false, a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := local.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
+	toolSetOn := func(l localResources) (*agent.ToolSet, error) { return agent.NewToolSet(l.tools()...) }
+	toolSet, err := toolSetOn(local)
+	if err != nil {
+		t.Fatal(err)
+	}
+	backend := &recordingBackend{Fake: fake.New()}
+	skillDirs := []string{extra, gone}
+	config, err := engineConfig(ChatOptions{PermissionsMode: agent.ModeSkipPermissions, SkillPaths: skillDirs}, local.workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	engine, err := newEngineOn(context.Background(), backend, config, local.workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer engine.Close()
+	turn := func() string {
+		t.Helper()
+		run := RunOptions{Prompt: `say("ok")`, Delivery: "adeep"}
+		if err := runEngineTurn(context.Background(), engine, agent.TurnInput{Tools: toolSet}, run, io.Discard); err != nil {
+			t.Fatal(err)
+		}
+		return backend.sent[len(backend.sent)-1].CustomUserContext
+	}
+	expect := func(step, context string, has map[string]bool) {
+		t.Helper()
+		for text, want := range has {
+			if strings.Contains(context, text) != want {
+				t.Errorf("%s: context has %q = %v, want %v:\n%s", step, text, !want, want, context)
+			}
+		}
+	}
+	expect("start in a", turn(), map[string]bool{"rules of a": true, `name="alpha"`: true, `name="shared"`: true})
+
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	original := local.workspace
+	if _, err := local.prepareDirectory(cancelled, b, skillDirs, toolSetOn); err == nil || local.workspace != original {
+		t.Fatalf("cancelled /cd: err = %v, workspace changed = %v", err, local.workspace != original)
+	}
+	expect("after the failed /cd", turn(), map[string]bool{"rules of b": false, `name="beta"`: false, `name="alpha"`: true})
+
+	// The next turn sends the instructions as /cd loaded them, even once the
+	// file is gone.
+	dir := changeDirectory(t, &local, engine, b, skillDirs, toolSetOn)
+	// The caller closes the workspace it left, as the chat does.
+	if err := original.Close(); err != nil {
+		t.Fatal(err)
+	}
+	toolSet = dir.Tools
+	if len(dir.SkippedSkillDirs) != 0 {
+		t.Fatalf("skipped --skill directories = %v, want none", dir.SkippedSkillDirs)
+	}
+	if err := os.Remove(filepath.Join(b, "CLAUDE.md")); err != nil {
+		t.Fatal(err)
+	}
+	expect("in b", turn(), map[string]bool{"rules of b": true, `name="beta"`: true, `name="gamma"`: true, `name="shared"`: true, "rules of a": false, `name="alpha"`: false})
+
+	// A --skill directory gone since startup is reported, and /cd still
+	// moves, keeping the skills it can read.
+	if err := os.Remove(gone); err != nil {
+		t.Fatal(err)
+	}
+	back := changeDirectory(t, &local, engine, a, skillDirs, toolSetOn)
+	toolSet = back.Tools
+	if err := dir.Workspace.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if len(back.SkippedSkillDirs) != 1 || !strings.HasPrefix(back.SkippedSkillDirs[0].Error(), "--skill "+gone+": ") {
+		t.Fatalf("skipped --skill directories = %v, want %s", back.SkippedSkillDirs, gone)
+	}
+	expect("back in a", turn(), map[string]bool{"rules of a": true, `name="alpha"`: true, `name="shared"`: true, "rules of b": false, `name="beta"`: false})
+}
+
+// changeDirectory prepares dir and commits it, as /cd does.
+func changeDirectory(t *testing.T, local *localResources, engine *agent.Engine, dir string, skillDirs []string, toolSetOn func(localResources) (*agent.ToolSet, error)) tui.Directory {
+	t.Helper()
+	commit, err := local.prepareDirectory(context.Background(), dir, skillDirs, toolSetOn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	changed, err := commit(engine)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return changed
 }

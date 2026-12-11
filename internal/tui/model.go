@@ -75,13 +75,15 @@ type Config struct {
 	Commands  Commands
 	Version   string
 	Workspace *workspace.Workspace
-	// ChangeDirectory makes dir the session's workspace for engine's later
-	// turns and returns it with the tools rebuilt on it; nothing changes on
-	// error. Nil when the session cannot change directory.
-	ChangeDirectory func(engine *agent.Engine, dir string) (*workspace.Workspace, *agent.ToolSet, error)
-	OpenURL         func(context.Context, string) error
-	Logout          LogoutFunc
-	Upgrade         *update.Offer // nil when this installation cannot update itself
+	// PrepareDirectory loads dir with the tools, instructions, and skills
+	// the session needs there, off the event loop, and returns the commit
+	// that makes it the session's workspace for engine's later turns.
+	// Nothing changes until commit, nor when either fails. Nil when the
+	// session cannot change directory.
+	PrepareDirectory func(dir string) (commit func(*agent.Engine) (Directory, error), err error)
+	OpenURL          func(context.Context, string) error
+	Logout           LogoutFunc
+	Upgrade          *update.Offer // nil when this installation cannot update itself
 	// InitialPrompt is sent verbatim as the first message once chat is ready.
 	InitialPrompt string
 	// ResumeCommand constructs a terminal restart command for the active conversation.
@@ -103,7 +105,8 @@ type Model struct {
 	status               statusview.Model
 	workspace            *workspace.Workspace
 	workspaceDisplayPath string
-	changeDirectory      func(*agent.Engine, string) (*workspace.Workspace, *agent.ToolSet, error)
+	prepareDirectory     func(string) (func(*agent.Engine) (Directory, error), error)
+	changingDirectory    bool // a /cd target is being prepared
 	fileSearchSession    *workspace.FileSearchSession
 	fileSearchQuery      string
 	fileSearchGeneration uint64
@@ -301,7 +304,7 @@ func (m *Model) configure(c Config) {
 	m.toolUI = c.ToolUI
 	m.backgroundCommands.source = c.Commands
 	m.workspace = c.Workspace
-	m.changeDirectory = c.ChangeDirectory
+	m.prepareDirectory = c.PrepareDirectory
 	if m.workspace != nil {
 		m.workspaceDisplayPath = m.workspace.DisplayPath()
 	}

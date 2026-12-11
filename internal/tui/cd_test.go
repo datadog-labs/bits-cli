@@ -2,9 +2,11 @@ package tui
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -17,6 +19,7 @@ import (
 	"github.com/datadog-labs/bits-cli/internal/assistant"
 	"github.com/datadog-labs/bits-cli/internal/tools"
 	"github.com/datadog-labs/bits-cli/internal/tui/chat"
+	"github.com/datadog-labs/bits-cli/internal/tui/editor"
 	"github.com/datadog-labs/bits-cli/internal/workspace"
 )
 
@@ -57,7 +60,8 @@ func openTestWorkspace(t *testing.T, dir string) *workspace.Workspace {
 }
 
 // newCdModel starts a chat in start whose /cd swaps the workspace, editor
-// tools, and environment context the way the chat command wires them.
+// tools, environment context, instructions, and skills the way the chat
+// command wires them.
 func newCdModel(t *testing.T, backend agent.Backend, start string) *Model {
 	t.Helper()
 	ws := openTestWorkspace(t, start)
@@ -69,23 +73,37 @@ func newCdModel(t *testing.T, backend agent.Backend, start string) *Model {
 		Engine:    agent.New(backend, agent.Config{UserContext: env.UserContext(ws, "")}),
 		Tools:     toolSet,
 		Workspace: ws,
-		ChangeDirectory: func(engine *agent.Engine, dir string) (*workspace.Workspace, *agent.ToolSet, error) {
+		PrepareDirectory: func(dir string) (func(*agent.Engine) (Directory, error), error) {
 			next := openTestWorkspace(t, dir)
+			instructions, skills := env.NewInstructions(dir), env.NewSkills(dir, nil)
 			toolSet, err := agent.NewToolSet(tools.NewEditorTools(next)...)
 			if err == nil {
-				err = engine.SetUserContext(env.UserContext(next, ""))
+				_, err = skills.List(context.Background())
 			}
-			return next, toolSet, err
+			if err != nil {
+				return nil, err
+			}
+			snapshot := instructions.Snapshot(context.Background())
+			return func(engine *agent.Engine) (Directory, error) {
+				err := engine.SetEnvironment(env.UserContext(next, ""), instructions, snapshot, skills)
+				return Directory{Workspace: next, Tools: toolSet}, err
+			}, nil
 		},
 	})
 	m.editor.Focus()
 	return m
 }
 
+// submitInput submits input and, for /cd, applies the target it prepares.
 func submitInput(t *testing.T, m *Model, input string) chat.Notice {
 	t.Helper()
 	setConversationInput(m, input)
-	_, _ = m.submit()
+	_, cmd := m.submit()
+	if strings.HasPrefix(input, "/cd") && cmd != nil {
+		if prepared, ok := cmd().(directoryPreparedMsg); ok {
+			_, _ = m.Update(prepared)
+		}
+	}
 	drainConversationRemote(t, m)
 	return latestNotice(m)
 }
@@ -103,13 +121,23 @@ func isolateHome(t *testing.T) {
 
 // The guarantee users rely on: after /cd, the next environment context sent
 // to the model names the new directory, the conversation keeps its history,
-// and the footer and window title follow.
+// its instructions and skills apply, and the footer and window title
+// follow.
 func TestCdNextTurnCarriesTheNewDirectory(t *testing.T) {
 	isolateHome(t)
 	start := t.TempDir()
 	next := filepath.Join(start, "service")
-	if err := os.Mkdir(next, 0o700); err != nil {
-		t.Fatal(err)
+	for path, content := range map[string]string{
+		filepath.Join(start, "AGENTS.md"):                              "outer rules",
+		filepath.Join(next, "AGENTS.md"):                               "service rules",
+		filepath.Join(next, ".agents", "skills", "deploy", "SKILL.md"): "---\nname: deploy\ndescription: Ship it\n---\nbody",
+	} {
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
 	backend := &contextBackend{}
 	m := newCdModel(t, backend, start)
@@ -122,8 +150,8 @@ func TestCdNextTurnCarriesTheNewDirectory(t *testing.T) {
 		t.Fatalf("/cd notice = %+v", got)
 	}
 	submitInput(t, m, "and now?")
-	if got := backend.last(); !strings.Contains(got, cwdElement(next)) {
-		t.Fatalf("context after /cd = %q, want cwd %s", got, next)
+	if got := backend.last(); !strings.Contains(got, cwdElement(next)) || !strings.Contains(got, "service rules") || !strings.Contains(got, `name="deploy"`) {
+		t.Fatalf("context after /cd = %q, want cwd %s with its instructions and skill", got, next)
 	}
 	if prompts := m.state.UserPrompts(); len(prompts) != 2 || prompts[0].Text != "where am I?" {
 		t.Fatalf("prompts after /cd = %q, want the earlier history kept", prompts)
@@ -199,13 +227,72 @@ func TestCdWithoutTargetOrDuringATurnChangesNothing(t *testing.T) {
 	if got := submitInput(t, m, "/cd"); got.Level != chat.NoticeInfo || got.Text != "Current directory: "+start {
 		t.Fatalf("/cd notice = %+v", got)
 	}
-	m.op = operation{kind: opTurn, run: 1}
+	// The target loads off the event loop; until it is applied, nothing
+	// changes, a second /cd waits, and a prompt stays in the composer rather
+	// than run in the old directory. The spy backend fails the test if it
+	// reaches the model.
 	setConversationInput(m, "/cd other")
+	_, prepare := m.submit()
+	if m.workspace.Path() != start || prepare == nil {
+		t.Fatalf("workspace before the target loaded = %q, want %q", m.workspace.Path(), start)
+	}
+	if got := submitInput(t, m, "/cd other"); got.Level != chat.NoticeWarn || got.Text != "Wait for the current /cd to finish." {
+		t.Fatalf("second /cd: notice = %+v", got)
+	}
+	setConversationInput(m, "edit main.go")
+	_, _ = m.submit()
+	if m.op.busy() || m.editor.Value() != "edit main.go" {
+		t.Fatalf("prompt during /cd: busy = %v, draft = %q; want it held", m.op.busy(), m.editor.Value())
+	}
+	m.editor.Reset()
+	// Neither a paused queue sent with Enter nor a suggested follow-up starts
+	// a turn meanwhile.
+	m.editor.SetQueue([]editor.QueuedPrompt{{ID: 1}}, true)
+	_, _ = m.submit()
+	if got := latestNotice(m); m.op.busy() || got.Text != "Wait for the current /cd to finish." {
+		t.Fatalf("queued send during /cd: busy = %v, notice = %+v", m.op.busy(), got)
+	}
+	// Resuming waits too, from /resume or the startup offer: the resumed
+	// conversation's tool calls could not replay.
+	for name, resume := range map[string]func(){
+		"/resume": func() { submitInput(t, m, "/resume") },
+		"offer":   func() { m.resumeSelectedConversation("other-conversation") },
+	} {
+		mode := m.mode
+		resume()
+		if got := latestNotice(m); got.Text != "Wait for the current /cd to finish before resuming." || m.picker != nil || m.mode != mode {
+			t.Fatalf("%s during /cd: notice = %+v, picker open = %v, mode = %v", name, got, m.picker != nil, m.mode)
+		}
+	}
+	m.editor.SetQueue(nil, false)
+	m.followUps.picked = "suggested"
+	_, _ = m.updateFollowUps(nil)
+	if got := latestNotice(m); m.op.busy() || got.Text != "Wait for the current /cd to finish." {
+		t.Fatalf("follow-up during /cd: busy = %v, notice = %+v", m.op.busy(), got)
+	}
+	_, _ = m.Update(prepare())
+	if m.workspace.Path() != filepath.Join(start, "other") {
+		t.Fatalf("workspace after the target loaded = %q", m.workspace.Path())
+	}
+
+	// A result arriving once logout has cleared the engine is dropped.
+	setConversationInput(m, "/cd ..")
+	_, prepare = m.submit()
+	engine := m.engine
+	m.engine = nil
+	_, _ = m.Update(prepare())
+	m.engine = engine
+	if m.workspace.Path() != filepath.Join(start, "other") || m.changingDirectory {
+		t.Fatalf("/cd after logout: workspace = %q, pending = %v", m.workspace.Path(), m.changingDirectory)
+	}
+
+	m.op = operation{kind: opTurn, run: 1}
+	setConversationInput(m, "/cd ..")
 	_, _ = m.submit()
 	if got := latestNotice(m); got.Level != chat.NoticeWarn || got.Text != "Wait for the current operation to finish before using /cd." {
 		t.Fatalf("/cd during a turn: notice = %+v", got)
 	}
-	if m.workspace.Path() != start {
+	if m.workspace.Path() != filepath.Join(start, "other") {
 		t.Fatalf("workspace changed during a turn to %q", m.workspace.Path())
 	}
 }
@@ -232,6 +319,42 @@ func TestCdResolvesParentOfASymlinkLogically(t *testing.T) {
 	}
 }
 
+// /status open while /cd loads shows the new directory once it commits.
+func TestCdRefreshesOpenStatus(t *testing.T) {
+	isolateHome(t)
+	start := t.TempDir()
+	next := filepath.Join(start, "other")
+	if err := os.Mkdir(next, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	m := newCdModel(t, &spyBackend{t: t}, start)
+	setConversationInput(m, "/cd other")
+	_, prepare := m.submit()
+	_ = m.openStatus()
+	_, cmd := m.Update(prepare())
+	var paths []string
+	var collect func(tea.Cmd)
+	collect = func(cmd tea.Cmd) {
+		if cmd == nil {
+			return
+		}
+		switch msg := cmd().(type) {
+		case tea.BatchMsg:
+			for _, c := range msg {
+				collect(c)
+			}
+		case statusWorkspaceMsg:
+			if msg.generation == m.statusTask.gen {
+				paths = append(paths, msg.snapshot.Path)
+			}
+		}
+	}
+	collect(cmd)
+	if len(paths) != 1 || paths[0] != next {
+		t.Fatalf("status workspace after /cd = %q, want %q", paths, next)
+	}
+}
+
 // /cd closes the workspace it leaves once that workspace's file search has
 // stopped, so the directory is not held open until Bits exits.
 func TestCdClosesTheWorkspaceItLeaves(t *testing.T) {
@@ -242,8 +365,8 @@ func TestCdClosesTheWorkspaceItLeaves(t *testing.T) {
 	m := newCdModel(t, &spyBackend{t: t}, start)
 	left := m.workspace
 	setConversationInput(m, "/cd next")
-	_, cmd := m.submit()
-	drainConversationRemote(t, m)
+	_, prepare := m.submit()
+	_, cmd := m.Update(prepare())
 	runCmds(cmd)
 	deadline := time.Now().Add(5 * time.Second)
 	for _, err := left.OSRoot().Stat("."); err == nil; _, err = left.OSRoot().Stat(".") {
@@ -270,4 +393,34 @@ func runCmds(cmd tea.Cmd) {
 			}
 		}
 	}()
+}
+
+// A --skill directory /cd could not read is named in a warning after the
+// change, which still happens.
+func TestCdWarnsAboutSkippedSkillDirectories(t *testing.T) {
+	isolateHome(t)
+	start := t.TempDir()
+	next := filepath.Join(start, "other")
+	if err := os.Mkdir(next, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	m := newCdModel(t, &spyBackend{t: t}, start)
+	skipped := errors.New("--skill /gone: no such file or directory")
+	m.prepareDirectory = func(dir string) (func(*agent.Engine) (Directory, error), error) {
+		ws := openTestWorkspace(t, dir)
+		return func(*agent.Engine) (Directory, error) {
+			return Directory{Workspace: ws, SkippedSkillDirs: []error{skipped}}, nil
+		}, nil
+	}
+	submitInput(t, m, "/cd other")
+	if m.workspace.Path() != next {
+		t.Fatalf("workspace = %q, want %q", m.workspace.Path(), next)
+	}
+	var texts []string
+	for _, item := range m.notices {
+		texts = append(texts, item.Notice.Text)
+	}
+	if want := []string{"Changed directory to " + next + ".", "Skipped --skill /gone: no such file or directory."}; !slices.Equal(texts, want) || m.notices[1].Notice.Level != chat.NoticeWarn {
+		t.Fatalf("notices = %q, want %q with a warning", texts, want)
+	}
 }

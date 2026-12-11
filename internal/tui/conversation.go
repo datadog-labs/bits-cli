@@ -231,6 +231,9 @@ func (m *Model) resumeSelectedConversation(conversationID string) tea.Cmd {
 	if m.op.busy() {
 		return m.postNotice(notice(chat.NoticeWarn, nil, "Wait for the current operation to finish before resuming."))
 	}
+	if m.changingDirectory {
+		return m.postNotice(resumeDuringCdNotice())
+	}
 	picker := conversationview.New(m.terminal.width, m.terminal.height, m.terminal.styles)
 	for _, summary := range m.resume.conversations {
 		if summary.ConversationID == conversationID {

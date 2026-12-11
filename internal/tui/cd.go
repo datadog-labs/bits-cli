@@ -15,44 +15,105 @@ import (
 	"github.com/datadog-labs/bits-cli/internal/agent"
 	"github.com/datadog-labs/bits-cli/internal/tui/chat"
 	"github.com/datadog-labs/bits-cli/internal/tui/escape"
+	"github.com/datadog-labs/bits-cli/internal/workspace"
 )
 
+// Directory is the working directory /cd moved the session to and what the
+// session loaded from it.
+type Directory struct {
+	Workspace *workspace.Workspace
+	Tools     *agent.ToolSet
+	// SkippedSkillDirs explains each --skill directory that could not be
+	// read, whose skills are missing until it can.
+	SkippedSkillDirs []error
+}
+
+// directoryPreparedMsg carries a /cd target loaded off the event loop.
+type directoryPreparedMsg struct {
+	argument string
+	commit   func(*agent.Engine) (Directory, error)
+	err      error
+}
+
 // cd runs /cd: without an argument it shows the working directory, otherwise
-// it moves the session to the directory named. The target is checked before
-// anything changes, so a failed /cd leaves the workspace, tools, and
-// transcript as they were. The model sees the new directory in the
-// environment context of its next turn.
+// it moves the session to the directory named. The target is checked, and
+// its workspace, instructions, and skills loaded, off the event loop before
+// anything changes, so a failed /cd leaves the workspace, tools,
+// instructions, skills, and transcript as they were. The model sees the new
+// directory, instructions, and skills in the context of its next turn.
 func (m *Model) cd(argument string) tea.Cmd {
-	if m.workspace == nil || m.changeDirectory == nil || m.engine == nil {
+	if m.workspace == nil || m.prepareDirectory == nil || m.engine == nil {
 		return m.postNotice(notice(chat.NoticeWarn, nil, "This session has no local access, so it has no working directory."))
 	}
 	if argument == "" {
 		return m.postNotice(notice(chat.NoticeInfo, nil, "Current directory: %s", escape.Inline(m.workspaceDisplayPath)))
 	}
+	if m.changingDirectory {
+		return m.postNotice(notice(chat.NoticeWarn, nil, "Wait for the current /cd to finish."))
+	}
 	target, err := resolveDirectory(m.workspace.Path(), argument)
 	if err == nil && target == m.workspace.Path() {
 		return m.postNotice(notice(chat.NoticeInfo, nil, "Already in %s.", escape.Inline(m.workspaceDisplayPath)))
 	}
-	if err == nil {
-		ws, tools, changeErr := m.changeDirectory(m.engine, target)
-		if changeErr == nil {
-			closeSearch, left := m.stopCompletionSearches(), m.workspace
-			m.workspace, m.workspaceDisplayPath, m.tools = ws, ws.DisplayPath(), tools
-			m.list.SetLinks(m.links())
-			// The workspace left is closed once its file search and any
-			// canceled file call still running have stopped, so Windows can
-			// rename or delete the directory before Bits exits.
-			release := func() tea.Msg {
-				if closeSearch != nil {
-					closeSearch()
-				}
-				_ = left.CloseWhenIdle()
-				return fileSearchClosedMsg{}
-			}
-			return tea.Batch(release, m.postNotice(notice(chat.NoticeInfo, nil, "Changed directory to %s.", escape.Inline(m.workspaceDisplayPath))))
-		}
-		err = changeErr
+	if err != nil {
+		return m.cdFailed(argument, err)
 	}
+	m.changingDirectory = true
+	prepare := m.prepareDirectory
+	return func() tea.Msg {
+		commit, err := prepare(target)
+		return directoryPreparedMsg{argument: argument, commit: commit, err: err}
+	}
+}
+
+// applyDirectory commits a prepared /cd target, unless preparing it failed
+// or the engine is gone, as after logout. An open /status collects again for
+// the new directory.
+func (m *Model) applyDirectory(msg directoryPreparedMsg) tea.Cmd {
+	m.changingDirectory = false
+	if m.engine == nil {
+		return nil
+	}
+	if msg.err != nil {
+		return m.cdFailed(msg.argument, msg.err)
+	}
+	dir, err := msg.commit(m.engine)
+	if err != nil {
+		return m.cdFailed(msg.argument, err)
+	}
+	closeSearch, left := m.stopCompletionSearches(), m.workspace
+	m.workspace, m.workspaceDisplayPath, m.tools = dir.Workspace, dir.Workspace.DisplayPath(), dir.Tools
+	m.list.SetLinks(m.links())
+	m.postNotice(notice(chat.NoticeInfo, nil, "Changed directory to %s.", escape.Inline(m.workspaceDisplayPath)))
+	for _, skipped := range dir.SkippedSkillDirs {
+		m.postNotice(notice(chat.NoticeWarn, skipped, "Skipped %s.", escape.Inline(skipped.Error())))
+	}
+	var status tea.Cmd
+	if m.mode == ModeStatus {
+		status = m.openStatus()
+	}
+	// The workspace left is closed once its file search and any canceled
+	// file call still running have stopped, so Windows can rename or delete
+	// the directory before Bits exits.
+	release := func() tea.Msg {
+		if closeSearch != nil {
+			closeSearch()
+		}
+		_ = left.CloseWhenIdle()
+		return fileSearchClosedMsg{}
+	}
+	return tea.Batch(release, m.loadClientSkillMenu(), status)
+}
+
+// resumeDuringCdNotice refuses a resume while a /cd target loads: the
+// resumed conversation would replay its pending tool calls, which startTurn
+// refuses then, and nothing would replay them once the /cd ends.
+func resumeDuringCdNotice() chat.Notice {
+	return notice(chat.NoticeWarn, nil, "Wait for the current /cd to finish before resuming.")
+}
+
+// cdFailed reports why /cd could not move to argument.
+func (m *Model) cdFailed(argument string, err error) tea.Cmd {
 	if errors.Is(err, agent.ErrOperationActive) {
 		return m.postNotice(notice(chat.NoticeWarn, nil, "Wait for the current operation to finish before using /cd."))
 	}
