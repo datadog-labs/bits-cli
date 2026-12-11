@@ -259,16 +259,67 @@ func warningRow(view string) string {
 
 // On the shortest screen the warning's row comes out of the composer's, so
 // every line of a draft scrolls into view and the frame fits the terminal.
+// Attachments shrink to a count rather than push the draft off the screen,
+// for any draft, and are not left selectable while hidden.
 func TestExternalPromptReachableOnShortScreen(t *testing.T) {
-	m := newExternalPromptModel(t, numberedLines(5), 40, minimumChatHeight)
-	for i := 1; i <= 5; i++ {
-		if i > 1 {
-			press(m, tea.KeyDown)
+	ctrlHome := func(m *Model) { _, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyHome, Mod: tea.ModCtrl}) }
+	attach := func(labels ...string) func(*Model) {
+		return func(m *Model) {
+			for _, label := range labels {
+				m.editor.AddAttachment(editor.Attachment{Type: "service", ID: label, Label: label})
+			}
 		}
-		view := screen(m)
-		if rows := strings.Count(view, "\n") + 1; rows != minimumChatHeight || !strings.Contains(view, "line "+strconv.Itoa(i)) || warningRow(view) == "" {
-			t.Fatalf("at line %d, view is %d rows, want %d with the line and the warning:\n%s", i, rows, minimumChatHeight, view)
-		}
+	}
+	// Backspace at the start of the text moves onto the last chip, expanding
+	// the rows to show it.
+	expand := func(m *Model) {
+		attach("alpha-service", "beta-service", "gamma-service", "delta-service", "epsilon-service", "zeta-service")(m)
+		press(m, tea.KeyBackspace)
+	}
+	for _, tc := range []struct {
+		name     string
+		external bool
+		setup    func(*Model)
+		// attachments is how the chips show; "" means no attachments.
+		attachments string
+		counted     bool // the chips show only as a count
+	}{
+		{name: "external draft", external: true},
+		{name: "external draft with attachments", external: true, setup: attach("alpha", "beta", "gamma"), attachments: "3 attachments", counted: true},
+		{name: "draft with attachments", setup: attach("alpha", "beta", "gamma"), attachments: "alpha"},
+		{name: "draft with expanded attachments", setup: expand, attachments: "6 attachments", counted: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			prompt := ""
+			if tc.external {
+				prompt = numberedLines(5)
+			}
+			m := newExternalPromptModel(t, prompt, 40, minimumChatHeight)
+			if !tc.external {
+				setConversationInput(m, numberedLines(5))
+				ctrlHome(m)
+			}
+			if tc.setup != nil {
+				tc.setup(m)
+			}
+			for i := 1; i <= 5; i++ {
+				if i > 1 {
+					press(m, tea.KeyDown)
+				}
+				view := screen(m)
+				rows := strings.Count(view, "\n") + 1
+				if rows != minimumChatHeight || !strings.Contains(view, "line "+strconv.Itoa(i)) || (warningRow(view) != "") != tc.external || !strings.Contains(view, tc.attachments) {
+					t.Fatalf("at line %d, view is %d rows, want %d with the line, the warning %t and %q:\n%s", i, rows, minimumChatHeight, tc.external, tc.attachments, view)
+				}
+			}
+			if tc.counted {
+				ctrlHome(m)
+				press(m, tea.KeyBackspace)
+				if m.editor.ChipsFocused() {
+					t.Fatal("backspace moved onto a chip the count hides")
+				}
+			}
+		})
 	}
 }
 

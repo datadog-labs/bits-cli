@@ -333,15 +333,21 @@ func (e *Editor) resizeTextarea() {
 
 // SetMaxHeight caps the composer's rendered rows at height, scrolling longer
 // drafts, so it does not take rows the parent laid out for something else. It
-// shows at most maxHeight input rows and always keeps one, so a height at or
-// below the border and chip rows, such as 1, asks for the most compact
-// composer, at one input row.
-//
-// NOTE: the border and chip rows are never cut, so with attachment chips on
-// the shortest screen the composer can exceed height.
-func (e *Editor) SetMaxHeight(height int) {
+// shows between one and maxHeight input rows; compact keeps it at one, so a
+// draft cannot grow into rows a docked prompt needs. Chip rows that would
+// leave no input row show as a single count instead, which fits the shortest
+// screen.
+func (e *Editor) SetMaxHeight(height int, compact bool) {
+	e.countChips(false)
 	chrome := e.Height() - e.ta.Height()
+	if len(e.attachments) > 0 && height-chrome < 1 {
+		e.countChips(true)
+		chrome = e.Height() - e.ta.Height()
+	}
 	rows := min(max(1, height-chrome), maxHeight)
+	if compact {
+		rows = 1
+	}
 	if e.ta.MaxHeight == rows {
 		return
 	}
@@ -583,8 +589,13 @@ func (e *Editor) renderView() {
 		}
 		content := textarea.View()
 		if rows := e.renderChips(animated); rows != "" {
-			// A blank row keeps the chips from crowding the prompt.
-			content = rows + "\n\n" + content
+			// A blank row keeps the chips from crowding the prompt, unless
+			// they are counted for want of rows.
+			gap := "\n\n"
+			if e.chips.counted {
+				gap = "\n"
+			}
+			content = rows + gap + content
 		}
 		if e.width <= 0 {
 			e.body = block.Render(content)

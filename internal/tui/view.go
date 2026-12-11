@@ -193,13 +193,8 @@ func (m *Model) layout() frame {
 		if label, _, _ := m.externalPromptLabels(); label != "" {
 			free -= warningRows
 		}
-		// A docked prompt sizes around a composer that typing cannot grow:
-		// the most compact one, at a single input row.
-		limit := 1
-		if p == nil {
-			limit = free - minimumTranscriptRows
-		}
-		m.editor.SetMaxHeight(limit)
+		// A docked prompt sizes around a composer that typing cannot grow.
+		m.editor.SetMaxHeight(free-minimumTranscriptRows, p != nil)
 		free -= m.editor.Height()
 		// The warning counts the rows the composer hides, so it follows it.
 		f.warningView = m.externalPromptView()

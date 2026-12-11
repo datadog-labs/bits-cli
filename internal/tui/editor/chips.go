@@ -3,6 +3,7 @@ package editor
 import (
 	"image"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/datadog-labs/bits-cli/internal/tui/components"
@@ -17,7 +18,10 @@ const maxExpandedChipRows = 4
 // user clicks on.
 type chipRow struct {
 	expanded bool
-	cursor   int
+	// counted shows the chips only as a count, in a composer too short for
+	// their rows; see SetMaxHeight.
+	counted bool
+	cursor  int
 	// pointer is the editor-local cell under the mouse.
 	pointer image.Point
 	placed  []components.PlacedChip
@@ -83,7 +87,7 @@ func (e *Editor) hoveredChip() (int, bool) {
 // Any other key returns to the text and is handled there.
 func (e *Editor) chipKey(key string) bool {
 	if e.focus != focusAttachments {
-		if key == "backspace" && len(e.attachments) > 0 && e.ta.Focused() && !e.menu.open && e.cursorOffset() == 0 {
+		if key == "backspace" && e.focusAvailable(focusAttachments) && e.ta.Focused() && !e.menu.open && e.cursorOffset() == 0 {
 			e.focusChip(len(e.attachments) - 1)
 			return true
 		}
@@ -145,6 +149,19 @@ func (e *Editor) removeAttachment(i int) {
 	})
 }
 
+// countChips shows the chips as a count, or as rows again. A count hides
+// them, so the keyboard cannot stay on one, and nothing is left to click.
+func (e *Editor) countChips(counted bool) {
+	if e.chips.counted == counted {
+		return
+	}
+	e.chips.counted = counted
+	if counted && e.focus == focusAttachments {
+		e.focus = focusText
+	}
+	e.invalidateBody()
+}
+
 // renderChips lays out and draws the chip rows, recording where each chip
 // landed for hit-testing. animated tells whether the sweep row replaces the
 // block's top border.
@@ -169,6 +186,14 @@ func (e *Editor) renderChips(animated bool) string {
 		width = e.width - block.GetHorizontalFrameSize() - e.inputStyle.PromptWidth()
 	}
 	sty := e.inputStyle.Chip
+	indent := sty.Gap.Render(strings.Repeat(" ", e.inputStyle.PromptWidth()))
+	if e.chips.counted {
+		count := strconv.Itoa(len(e.attachments)) + " attachments"
+		if len(e.attachments) == 1 {
+			count = "1 attachment"
+		}
+		return indent + strings.Join(components.ChipRows(sty, components.LayoutChips(sty, []components.Chip{{Text: components.Choice{Label: count}}}, width, 1, -1)), "\n")
+	}
 	layout := func(active int) []components.PlacedChip {
 		if e.chips.expanded {
 			return components.LayoutExpandedChips(sty, chips, width, maxExpandedChipRows, active)
@@ -186,7 +211,6 @@ func (e *Editor) renderChips(animated bool) string {
 		e.chips.placed = layout(active)
 	}
 
-	indent := sty.Gap.Render(strings.Repeat(" ", e.inputStyle.PromptWidth()))
 	lines := components.ChipRows(sty, e.chips.placed)
 	for i, line := range lines {
 		lines[i] = indent + line
