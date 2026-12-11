@@ -197,37 +197,50 @@ func TestEscapeReturnsQueuedPromptsToTheDraft(t *testing.T) {
 }
 
 // A mention accepted in a queued prompt stays accepted once recovered, past a
-// multibyte prompt before it and the whitespace trimmed from its own.
+// multibyte prompt before it and the whitespace trimmed from its own, or kept
+// in it when it came from a link and was sent as reviewed.
 func TestEscapeKeepsMentionsAcceptedInQueuedPrompts(t *testing.T) {
-	m, _ := newModelInTurn(t, nil)
-	enter := tea.KeyPressMsg{Code: tea.KeyEnter}
-	setConversationInput(m, "Préface")
-	m.Update(enter)
-	m.editor.AddAttachment(editor.Attachment{Type: "service", ID: "web"})
-	m.Update(enter)
-	setConversationInput(m, "  @dash")
-	m.editor.SetEntityResults("dash", editor.RemoteReady, []editor.Candidate{{
-		Kind: editor.CandidateEntity, ID: "latency", Label: "Latency", Insert: `@dashboard:"Latency"`,
-		Attachment: &editor.Attachment{Type: "dashboard", ID: "latency", Label: "Latency"},
-	}})
-	m.Update(tea.KeyPressMsg{Code: tea.KeyTab})
-	if got := m.editor.Attachments(); len(got) != 1 || got[0].ID != "latency" {
-		t.Fatalf("did not accept the mention: %+v", got)
-	}
-	m.Update(enter)
-	m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
-	drainConversationRemote(t, m)
-	if got, want := m.editor.Value(), "Préface\n\n"+`@dashboard:"Latency"`; got != want {
-		t.Fatalf("draft = %q, want %q", got, want)
-	}
-	m.Update(tea.PasteMsg{Content: " look for errors"})
-	if query, active := m.editor.ActiveEntityQuery(); active || m.editor.MenuOpen() {
-		t.Fatalf("editing the recovered draft restarted its accepted mention: %q", query)
-	}
-	m.Update(enter)
-	drainConversationRemote(t, m)
-	if prompts := m.state.UserPrompts(); len(prompts) != 2 || len(prompts[1].Context) != 2 || prompts[1].Context[0].ID != "web" || prompts[1].Context[1].ID != "latency" {
-		t.Fatalf("recovered prompt and context were not sent: %+v", prompts)
+	for _, tc := range []struct {
+		name     string
+		external bool
+		draft    string // the recovered draft
+	}{
+		{name: "typed", draft: "Préface\n\n" + `@dashboard:"Latency"`},
+		{name: "from a link", external: true, draft: "Préface\n\n" + `  @dashboard:"Latency" `},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m, _ := newModelInTurn(t, nil)
+			enter := tea.KeyPressMsg{Code: tea.KeyEnter}
+			setConversationInput(m, "Préface")
+			m.Update(enter)
+			m.editor.AddAttachment(editor.Attachment{Type: "service", ID: "web"})
+			m.Update(enter)
+			setConversationInput(m, "  @dash")
+			m.externalPrompt.marked = tc.external
+			m.editor.SetEntityResults("dash", editor.RemoteReady, []editor.Candidate{{
+				Kind: editor.CandidateEntity, ID: "latency", Label: "Latency", Insert: `@dashboard:"Latency"`,
+				Attachment: &editor.Attachment{Type: "dashboard", ID: "latency", Label: "Latency"},
+			}})
+			m.Update(tea.KeyPressMsg{Code: tea.KeyTab})
+			if got := m.editor.Attachments(); len(got) != 1 || got[0].ID != "latency" {
+				t.Fatalf("did not accept the mention: %+v", got)
+			}
+			m.Update(enter)
+			m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
+			drainConversationRemote(t, m)
+			if got := m.editor.Value(); got != tc.draft {
+				t.Fatalf("draft = %q, want %q", got, tc.draft)
+			}
+			m.Update(tea.PasteMsg{Content: " look for errors"})
+			if query, active := m.editor.ActiveEntityQuery(); active || m.editor.MenuOpen() {
+				t.Fatalf("editing the recovered draft restarted its accepted mention: %q", query)
+			}
+			m.Update(enter)
+			drainConversationRemote(t, m)
+			if prompts := m.state.UserPrompts(); len(prompts) != 2 || len(prompts[1].Context) != 2 || prompts[1].Context[0].ID != "web" || prompts[1].Context[1].ID != "latency" {
+				t.Fatalf("recovered prompt and context were not sent: %+v", prompts)
+			}
+		})
 	}
 }
 
