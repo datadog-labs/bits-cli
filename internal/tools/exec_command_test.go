@@ -524,6 +524,7 @@ func waitForExecApproval(t *testing.T, events iter.Seq[agent.Event], callID stri
 }
 
 func TestExecCommandBashEndToEnd(t *testing.T) {
+	t.Parallel()
 	bash, err := osexec.LookPath("bash")
 	if err != nil {
 		t.Skip("Bash is optional; install it and add it to PATH to run this test")
@@ -544,6 +545,7 @@ func TestExecCommandBashEndToEnd(t *testing.T) {
 	tool := newExecCommandTool(root, exectool.NewExecService(ws.DefaultShellPath()))
 	for _, shell := range []string{"bash", bash} {
 		t.Run(shell, func(t *testing.T) {
+			t.Parallel()
 			input := mustJSONString(t, map[string]any{
 				"cmd":     `test -n "$BASH_VERSION" || exit 8; read -r value < marker.txt; printf '%s\n' "$value" | while IFS= read -r line; do printf '%s' "$line"; done`,
 				"shell":   shell,
@@ -583,6 +585,7 @@ func TestNewClientToolsAdvertisesExecCommand(t *testing.T) {
 }
 
 func TestExecCommandEndToEndWorkdirsAndFailures(t *testing.T) {
+	t.Parallel()
 	turnCWD := t.TempDir()
 	child := filepath.Join(turnCWD, "child")
 	if err := os.Mkdir(child, 0o700); err != nil {
@@ -617,6 +620,7 @@ func TestExecCommandEndToEndWorkdirsAndFailures(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			result, err := tool.Handler(context.Background(), agent.ToolCall{Input: test.input})
 			if err != nil {
 				t.Fatal(err)
@@ -650,6 +654,7 @@ func TestExecCommandEndToEndWorkdirsAndFailures(t *testing.T) {
 // A command left running is collected by wait_command and ended by
 // stop_command, after which its id is unknown.
 func TestExecCommandBackgroundEndToEnd(t *testing.T) {
+	t.Parallel()
 	turnCWD := t.TempDir()
 	ws, err := workspace.Open(turnCWD)
 	if err != nil {
