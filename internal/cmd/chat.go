@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
@@ -310,6 +311,10 @@ func startupModelWithStore(ctx context.Context, opts ChatOptions, store auth.Cre
 		if execErr == nil && dirErr == nil {
 			launch := []string{update.Launcher(executable)}
 			for _, skill := range opts.SkillPaths {
+				// The restart may start in the directory /cd moved to.
+				if !filepath.IsAbs(skill) {
+					skill = filepath.Join(dir, skill)
+				}
 				launch = append(launch, "--skill", skill)
 			}
 			if opts.AuthMode == auth.ModeAPIKey {

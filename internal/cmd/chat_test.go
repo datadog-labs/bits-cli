@@ -285,14 +285,29 @@ func TestStartupReportsTerminalResumeCommand(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		local := &localResources{workspace: testWorkspace(t)}
-		model, err := startupModelWithStore(ctx, ChatOptions{AuthMode: auth.ModeAuto, ConversationID: id}, &recordingCredentialStore{session: validOAuthSession()}, local, nil, nil)
+		// Bits starts in its workspace, where a relative --skill must exist.
+		if err := os.MkdirAll(filepath.Join(local.workspace.Path(), "relative", "skills"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		t.Chdir(local.workspace.Path())
+		start, err := os.Getwd()
+		if err != nil {
+			t.Fatal(err)
+		}
+		opts := ChatOptions{AuthMode: auth.ModeAuto, ConversationID: id, SkillPaths: []string{filepath.Join("relative", "skills")}}
+		model, err := startupModelWithStore(ctx, opts, &recordingCredentialStore{session: validOAuthSession()}, local, nil, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer model.Detach()
 		local.workspace = testWorkspace(t) // what /cd does
-		if resume := model.View().ProgramResume; resume == nil || resume.Dir != local.workspace.Path() {
+		resume := model.View().ProgramResume
+		if resume == nil || resume.Dir != local.workspace.Path() {
 			t.Fatalf("restart command = %+v, want dir %q", resume, local.workspace.Path())
+		}
+		// A relative --skill keeps naming the directory it named at startup.
+		if want := []string{executable, "--skill", filepath.Join(start, "relative", "skills"), "--conversation", id}; !slices.Equal(resume.Args, want) {
+			t.Fatalf("restart args = %q, want %q", resume.Args, want)
 		}
 	})
 	if runtime.GOOS != "windows" {
