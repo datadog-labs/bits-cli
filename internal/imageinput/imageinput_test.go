@@ -78,6 +78,19 @@ func pngHeader(width, height uint32) []byte {
 	return binary.BigEndian.AppendUint32(out, crc32.ChecksumIEEE(ihdr))
 }
 
+func TestDefaultLimits(t *testing.T) {
+	want := Limits{
+		MaxSourceBytes:  30 << 20,
+		MaxDecodePixels: 50_000_000,
+		MaxDimension:    1568,
+		MaxPixels:       1_150_000,
+		MaxEncodedBytes: 3_750_000,
+	}
+	if DefaultLimits != want {
+		t.Fatalf("DefaultLimits = %+v, want %+v", DefaultLimits, want)
+	}
+}
+
 func TestContentDecidesTheFormatNotTheFileName(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -119,24 +132,29 @@ func TestAnImageThatFitsIsSentUnchanged(t *testing.T) {
 func TestLargeImagesShrinkToFit(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
-		name          string
-		raw           func(t *testing.T) []byte
-		width, height int
-		want          MediaType
-		maxPixels     int
+		name                  string
+		raw                   func(t *testing.T) []byte
+		width, height         int
+		want                  MediaType
+		maxDimension          int
+		maxPixels             int
+		wantWidth, wantHeight int
 	}{
-		{name: "a wide PNG is limited by its width", raw: func(t *testing.T) []byte { return encodePNG(t, gradient(4000, 1000)) }, width: 4000, height: 1000, want: PNG},
-		{name: "a tall JPEG is limited by its height", raw: func(t *testing.T) []byte { return encodeJPEG(t, gradient(1000, 4000)) }, width: 1000, height: 4000, want: JPEG},
-		{name: "a big square GIF becomes PNG and is limited by its pixel count", raw: func(t *testing.T) []byte { return encodeGIF(t, gradient(1500, 1500)) }, width: 1500, height: 1500, want: PNG},
+		{name: "a wide PNG is limited by its width", raw: func(t *testing.T) []byte { return encodePNG(t, gradient(400, 100)) }, width: 400, height: 100, want: PNG, maxDimension: 160, maxPixels: 12_000, wantWidth: 160, wantHeight: 40},
+		{name: "a tall JPEG is limited by its height", raw: func(t *testing.T) []byte { return encodeJPEG(t, gradient(100, 400)) }, width: 100, height: 400, want: JPEG, maxDimension: 160, maxPixels: 12_000, wantWidth: 40, wantHeight: 160},
+		{name: "a big square GIF becomes PNG and is limited by its pixel count", raw: func(t *testing.T) []byte { return encodeGIF(t, gradient(150, 150)) }, width: 150, height: 150, want: PNG, maxDimension: 160, maxPixels: 12_000, wantWidth: 109, wantHeight: 109},
 
-		{name: "thin landscape respects custom pixel cap", raw: func(t *testing.T) []byte { return encodePNG(t, gradient(4000, 1)) }, width: 4000, height: 1, want: PNG, maxPixels: 100},
-		{name: "thin portrait respects custom pixel cap", raw: func(t *testing.T) []byte { return encodePNG(t, gradient(1, 4000)) }, width: 1, height: 4000, want: PNG, maxPixels: 100},
-		{name: "static WebP becomes PNG", raw: func(t *testing.T) []byte { return readFixture(t, "static.webp") }, width: 80, height: 40, want: PNG, maxPixels: 800},
+		{name: "thin landscape respects custom pixel cap", raw: func(t *testing.T) []byte { return encodePNG(t, gradient(4000, 1)) }, width: 4000, height: 1, want: PNG, maxPixels: 100, wantWidth: 100, wantHeight: 1},
+		{name: "thin portrait respects custom pixel cap", raw: func(t *testing.T) []byte { return encodePNG(t, gradient(1, 4000)) }, width: 1, height: 4000, want: PNG, maxPixels: 100, wantWidth: 1, wantHeight: 100},
+		{name: "static WebP becomes PNG", raw: func(t *testing.T) []byte { return readFixture(t, "static.webp") }, width: 80, height: 40, want: PNG, maxPixels: 800, wantWidth: 40, wantHeight: 20},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			limits := DefaultLimits
+			if tt.maxDimension != 0 {
+				limits.MaxDimension = tt.maxDimension
+			}
 			if tt.maxPixels != 0 {
 				limits.MaxPixels = tt.maxPixels
 			}
@@ -149,6 +167,9 @@ func TestLargeImagesShrinkToFit(t *testing.T) {
 			}
 			if img.SourceWidth != tt.width || img.SourceHeight != tt.height {
 				t.Fatalf("source size = %dx%d, want %dx%d", img.SourceWidth, img.SourceHeight, tt.width, tt.height)
+			}
+			if img.Width != tt.wantWidth || img.Height != tt.wantHeight {
+				t.Fatalf("scaled size = %dx%d, want %dx%d", img.Width, img.Height, tt.wantWidth, tt.wantHeight)
 			}
 			if img.Width > limits.MaxDimension || img.Height > limits.MaxDimension || img.Width*img.Height > limits.MaxPixels {
 				t.Fatalf("%dx%d exceeds limits", img.Width, img.Height)
@@ -201,11 +222,12 @@ func TestGIFConversionPreservesCanvasPlacementAndTransparency(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
+		raw := buf.Bytes()
 		for _, dimension := range []int{100, 50} {
 			t.Run(fmt.Sprintf("%s/%d", tt.name, dimension), func(t *testing.T) {
 				limits := DefaultLimits
 				limits.MaxDimension = dimension
-				out, err := Prepare("animation.gif", buf.Bytes(), limits)
+				out, err := Prepare("animation.gif", raw, limits)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -229,7 +251,7 @@ func TestGIFConversionPreservesCanvasPlacementAndTransparency(t *testing.T) {
 					}
 				}
 				limits.MaxEncodedBytes = len(out.Data) - 1
-				if _, err := Prepare("animation.gif", buf.Bytes(), limits); !errors.Is(err, ErrEncodedTooLarge) {
+				if _, err := Prepare("animation.gif", raw, limits); !errors.Is(err, ErrEncodedTooLarge) {
 					t.Fatalf("converted PNG did not enforce byte limit: %v", err)
 				}
 			})
@@ -366,17 +388,32 @@ func TestAnImageClaimingHugeDimensionsIsRejectedBeforeDecoding(t *testing.T) {
 
 func TestAnImageTooHeavyToSendIsRejected(t *testing.T) {
 	tests := []struct {
-		name string
-		raw  []byte
+		name         string
+		raw          []byte
+		maxDimension int
+		wantResized  bool
 	}{
 		{name: "it fits but weighs too much", raw: encodePNG(t, noise(128, 128))},
-		{name: "it is still too heavy once shrunk", raw: encodePNG(t, noise(2000, 200))},
+		{name: "it is still too heavy once shrunk", raw: encodePNG(t, noise(200, 40)), maxDimension: 100, wantResized: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			limits := DefaultLimits
+			if tt.maxDimension != 0 {
+				limits.MaxDimension = tt.maxDimension
+			}
+			img, err := Prepare("noise.png", tt.raw, limits)
+			if err != nil {
+				t.Fatalf("Prepare within byte limit: %v", err)
+			}
+			if img.Resized != tt.wantResized {
+				t.Fatalf("Resized = %v, want %v", img.Resized, tt.wantResized)
+			}
 			limits.MaxEncodedBytes = 1000
-			_, err := Prepare("noise.png", tt.raw, limits)
+			if len(img.Data) <= limits.MaxEncodedBytes {
+				t.Fatalf("encoded size %d does not exceed test byte limit %d", len(img.Data), limits.MaxEncodedBytes)
+			}
+			_, err = Prepare("noise.png", tt.raw, limits)
 			if !errors.Is(err, ErrEncodedTooLarge) {
 				t.Fatalf("Prepare error = %v, want %v", err, ErrEncodedTooLarge)
 			}
