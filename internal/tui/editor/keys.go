@@ -64,7 +64,7 @@ func (e *Editor) focusAvailable(focus inputFocus) bool {
 	case focusText:
 		return true
 	case focusAttachments:
-		return len(e.attachments) > 0
+		return len(e.attachments) > 0 && !e.chips.counted
 	case focusQueue:
 		return len(e.queueUI.hits) > 0
 	default:
