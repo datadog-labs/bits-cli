@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -166,11 +167,15 @@ func TestChangeDirectoryMovesTheNextTurn(t *testing.T) {
 	if got := backend.sent[len(backend.sent)-1].CustomUserContext; !strings.Contains(got, "<cwd>"+next+"</cwd>") {
 		t.Fatalf("context after /cd lacks the new directory:\n%s", got)
 	}
-	if err := local.Close(); err != nil {
+	// The chat closes the workspace it left; local closes the current one.
+	if _, err := original.OSRoot().Stat("."); err != nil {
+		t.Fatalf("the workspace left behind was closed early: %v", err)
+	}
+	if err := errors.Join(original.Close(), local.Close()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := original.OSRoot().Stat("."); err == nil {
-		t.Fatal("the workspace left behind was not closed")
+	if _, err := ws.OSRoot().Stat("."); err == nil {
+		t.Fatal("the current workspace was not closed")
 	}
 }
 

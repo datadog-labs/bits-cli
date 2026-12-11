@@ -82,7 +82,7 @@ func (m *Model) applyDirectory(msg directoryPreparedMsg) tea.Cmd {
 	if err != nil {
 		return m.cdFailed(msg.argument, err)
 	}
-	closeSearch := m.stopCompletionSearches()
+	closeSearch, left := m.stopCompletionSearches(), m.workspace
 	m.workspace, m.workspaceDisplayPath, m.tools = dir.Workspace, dir.Workspace.DisplayPath(), dir.Tools
 	m.list.SetLinks(m.links())
 	instructions := "none"
@@ -101,7 +101,16 @@ func (m *Model) applyDirectory(msg directoryPreparedMsg) tea.Cmd {
 	if m.mode == ModeStatus {
 		status = m.openStatus()
 	}
-	return tea.Batch(closeSearch, m.loadClientSkillMenu(), status, m.postNotice(changed))
+	// The workspace left is closed once its file search has stopped, so
+	// Windows can rename or delete the directory before Bits exits.
+	release := func() tea.Msg {
+		if closeSearch != nil {
+			closeSearch()
+		}
+		_ = left.Close()
+		return fileSearchClosedMsg{}
+	}
+	return tea.Batch(release, m.loadClientSkillMenu(), status, m.postNotice(changed))
 }
 
 // resumeDuringCdNotice refuses a resume while a /cd target loads: the
@@ -136,7 +145,11 @@ func resolveDirectory(base, argument string) (string, error) {
 		path = home + path[1:]
 	}
 	if !filepath.IsAbs(path) {
-		path = base + string(filepath.Separator) + path
+		if path != "" && os.IsPathSeparator(path[0]) && filepath.VolumeName(path) == "" {
+			path = filepath.VolumeName(base) + path // \dir on Windows: the workspace's drive
+		} else {
+			path = base + string(filepath.Separator) + path
+		}
 	}
 	err := parentsExist(path)
 	path = filepath.Clean(path)

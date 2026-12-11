@@ -35,10 +35,8 @@ func validateLocalAccess(opts ChatOptions) error {
 type localResources struct {
 	workspace *workspace.Workspace
 	commands  *exectool.ExecService
-	// retired are the workspaces /cd moved away from, closed with the rest.
 	// NOTE: they stay open until the chat ends, since a file search started
 	// before the change may still read through one.
-	retired []*workspace.Workspace
 }
 
 // openLocal opens dir as the workspace unless local access is disabled. The
@@ -82,7 +80,8 @@ func (l localResources) backgroundCommands() tui.Commands {
 // The returned commit makes dir the workspace of engine's later turns, with
 // the instructions as loaded here; on error, commit too changes nothing,
 // including while a turn is active, and closes the new workspace. Commands
-// keep running: they are not bound to a workspace.
+// keep running: they are not bound to a workspace. The caller closes the
+// workspace it left once nothing reads it.
 // NOTE: a prepared directory never committed, as when the chat ends or logs
 // out first, stays open until the process exits.
 func (l *localResources) prepareDirectory(ctx context.Context, dir string, skillDirs []string, toolSet func(localResources) (*agent.ToolSet, error)) (func(*agent.Engine) (tui.Directory, error), error) {
@@ -107,21 +106,16 @@ func (l *localResources) prepareDirectory(ctx context.Context, dir string, skill
 		if err := engine.SetEnvironment(env.UserContext(ws, engine.WebOrigin()), instructions, snapshot, skills); err != nil {
 			return tui.Directory{}, errors.Join(err, ws.Close())
 		}
-		l.retired = append(l.retired, l.workspace)
 		l.workspace = ws
 		return tui.Directory{Workspace: ws, Tools: set, Instructions: files, Skills: len(found)}, nil
 	}, nil
 }
 
-// Close stops the commands still running, then closes the workspaces.
+// Close stops the commands still running, then closes the workspace.
 func (l localResources) Close() error {
 	if l.workspace == nil {
 		return nil
 	}
 	l.commands.Close()
-	errs := []error{l.workspace.Close()}
-	for _, ws := range l.retired {
-		errs = append(errs, ws.Close())
-	}
-	return errors.Join(errs...)
+	return l.workspace.Close()
 }
