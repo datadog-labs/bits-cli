@@ -64,6 +64,7 @@ type Model struct {
 	width          int
 	height         int
 	bodyWidth      int
+	dirty          bool
 }
 
 // New creates a status model using the same theme and panel component as the
@@ -83,9 +84,9 @@ func New(width, height int, themes ...styles.Theme) Model {
 		theme:    theme,
 		width:    max(1, width),
 		height:   max(1, height),
+		dirty:    true,
 	}
 	m.resizeBody(m.panel.BodySize(m.width, m.height, true))
-	m.rebuild()
 	return m
 }
 
@@ -94,21 +95,21 @@ func (m *Model) Open(runtime Runtime) {
 	m.runtime = runtime
 	m.workspace = workspacepkg.Environment{}
 	m.workspaceReady = false
-	m.rebuild()
+	m.dirty = true
 	m.viewport.GotoTop()
 }
 
 // SetRuntime refreshes fields that can change while the status screen is open.
 func (m *Model) SetRuntime(runtime Runtime) {
 	m.runtime = runtime
-	m.rebuild()
+	m.dirty = true
 }
 
 // SetWorkspace installs the completed local snapshot.
 func (m *Model) SetWorkspace(snapshot workspacepkg.Environment) {
 	m.workspace = snapshot
 	m.workspaceReady = true
-	m.rebuild()
+	m.dirty = true
 }
 
 // SetSize updates the full-screen bounds.
@@ -123,7 +124,7 @@ func (m *Model) SetStyles(theme styles.Theme) {
 	m.theme = theme
 	m.panel.SetStyles(theme.Panel)
 	m.resizeBody(m.panel.BodySize(m.width, m.height, true))
-	m.rebuild()
+	m.dirty = true
 }
 
 // Update routes document navigation and closes on Escape.
@@ -131,6 +132,7 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 	if key, ok := msg.(tea.KeyPressMsg); ok && key.String() == "esc" {
 		return m, func() tea.Msg { return ClosedMsg{} }
 	}
+	m.ensureBuilt()
 	var command tea.Cmd
 	m.viewport, command = m.viewport.Update(msg)
 	return m, command
@@ -152,6 +154,7 @@ func (m *Model) View() string {
 
 func (m *Model) panelBody(width, height int) string {
 	m.resizeBody(width, height)
+	m.ensureBuilt()
 	return m.viewport.View()
 }
 
@@ -162,8 +165,18 @@ func (m *Model) resizeBody(width, height int) {
 	m.viewport.SetWidth(width)
 	m.viewport.SetHeight(max(1, height))
 	if widthChanged {
-		m.rebuild()
+		m.dirty = true
 	}
+}
+
+// ensureBuilt defers wrapping and styling the status document until the screen
+// is actually rendered or scrolled, avoiding wasted work on startup and resize.
+func (m *Model) ensureBuilt() {
+	if !m.dirty {
+		return
+	}
+	m.rebuild()
+	m.dirty = false
 }
 
 func (m *Model) rebuild() {
