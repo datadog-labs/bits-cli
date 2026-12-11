@@ -9,6 +9,7 @@ import (
 	"path"
 	"strings"
 
+	"github.com/charmbracelet/x/ansi"
 	"github.com/datadog-labs/bits-cli/internal/agent"
 	"github.com/datadog-labs/bits-cli/internal/agent/env"
 	"github.com/datadog-labs/bits-cli/internal/agent/fake"
@@ -168,15 +169,18 @@ func useSubagents() bool {
 // newExecService returns the service that runs every command of this
 // process. The caller closes it on exit to stop commands still running.
 func newExecService(ws *workspace.Workspace) (*exectool.ExecService, error) {
-	raw := os.Getenv(EnvExecExcludeEnv)
-	if raw == "" {
-		return exectool.NewExecService(ws.DefaultShellPath()), nil
+	// Keep the pane's OSC 7577 signing token out of shell subprocesses so
+	// command output cannot leak it to the Assistant API.
+	excluded := []string{ansi.ProgramResumeTokenEnv}
+	if raw := os.Getenv(EnvExecExcludeEnv); raw != "" {
+		names, err := parseExecExcludedNames(raw)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", EnvExecExcludeEnv, err)
+		}
+		excluded = append(excluded, names...)
+		excluded = append(excluded, EnvExecExcludeEnv)
 	}
-	names, err := parseExecExcludedNames(raw)
-	if err != nil {
-		return nil, fmt.Errorf("%s: %w", EnvExecExcludeEnv, err)
-	}
-	return exectool.NewExecService(ws.DefaultShellPath(), append(names, EnvExecExcludeEnv)...), nil
+	return exectool.NewExecService(ws.DefaultShellPath(), excluded...), nil
 }
 
 func parseExecExcludedNames(raw string) ([]string, error) {

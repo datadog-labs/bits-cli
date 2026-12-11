@@ -123,6 +123,18 @@ Tests that contact Datadog are opt-in:
 
 For noninteractive runs, see the [ADEEP delivery documentation](internal/headless/adeep/README.md).
 
+## Terminal session restore
+
+Terminals supporting the Program Resume Protocol (OSC 7577) can reopen the saved
+conversation in the same directory after a terminal restart. Bits advertises the
+restart command automatically when the terminal supplies `OSC7577_TOKEN` and a
+valid conversation ID exists. The terminal decides whether to restore it;
+explicitly quitting Bits clears the command.
+The command preserves authentication flags, extra skill directories, and the
+local-access setting. Drafts, permission grants and mode, Turbo changes, and
+running local commands are not restored. The executable and required environment
+settings must remain available, including API keys when using API-key authentication.
+
 ## Widget previews
 
 Bits shows the Datadog views the assistant attaches to its answers, such as

@@ -4,13 +4,16 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/charmbracelet/x/ansi"
 	"github.com/datadog-labs/bits-cli/internal/agent"
 	"github.com/datadog-labs/bits-cli/internal/auth"
 	"github.com/datadog-labs/bits-cli/internal/site"
+	exectool "github.com/datadog-labs/bits-cli/internal/tools/exec"
 	"github.com/datadog-labs/bits-cli/internal/workspace"
 )
 
@@ -83,9 +86,23 @@ func TestConfiguredClientToolsReadsExecExclusionList(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = ws.Close() }()
-	t.Setenv(EnvExecExcludeEnv, "PRIVATE_TOKEN, SESSION_KEY")
-	if _, err := newExecService(ws); err != nil {
-		t.Fatalf("valid exclusion list: %v", err)
+	t.Setenv(ansi.ProgramResumeTokenEnv, "pane-resume-secret")
+	t.Setenv("BITS_EXEC_TEST_VISIBLE", "visible")
+	command := `printf '%s|%s' "$OSC7577_TOKEN" "$BITS_EXEC_TEST_VISIBLE"`
+	if runtime.GOOS == "windows" {
+		command = `[Console]::Out.Write("$env:OSC7577_TOKEN|$env:BITS_EXEC_TEST_VISIBLE")`
+	}
+	for _, exclude := range []string{"", "PRIVATE_TOKEN, SESSION_KEY"} {
+		t.Setenv(EnvExecExcludeEnv, exclude)
+		svc, err := newExecService(ws)
+		if err != nil {
+			t.Fatalf("exclusion list %q: %v", exclude, err)
+		}
+		outcome := svc.Start(context.Background(), exectool.ExecRequest{Command: command, CWD: ws.Path()}, 5*time.Second)
+		svc.Close()
+		if outcome.Status != exectool.ExecSucceeded || outcome.Output.Stdout != "|visible" {
+			t.Fatalf("exclusion list %q: outcome = %+v, want stdout %q", exclude, outcome, "|visible")
+		}
 	}
 	for _, raw := range []string{"PRIVATE_TOKEN,", "PRIVATE_TOKEN=secret", "1INVALID"} {
 		t.Setenv(EnvExecExcludeEnv, raw)

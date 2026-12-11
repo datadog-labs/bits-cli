@@ -6,9 +6,11 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 	"sync"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/datadog-labs/bits-cli/internal/agent"
 	"github.com/datadog-labs/bits-cli/internal/agent/fake"
 	"github.com/datadog-labs/bits-cli/internal/assistant"
@@ -105,20 +107,25 @@ func runChat(parent context.Context, opts ChatOptions, stdout, stderr io.Writer)
 	return upgradeErr
 }
 
-// printResumeHint prints the command that resumes opts.ConversationID, only for
-// a backend-shaped id. The command keeps the options the conversation must not
-// lose: resuming with local access on would open the workspace in a
-// conversation the user meant to keep Datadog only.
 func printResumeHint(w io.Writer, opts ChatOptions) error {
-	if !agent.ValidConversationID(opts.ConversationID) {
+	args := resumeArgs(opts.ConversationID, opts.DisableLocalAccess)
+	if args == nil {
 		return nil
 	}
-	command := "bits --conversation " + opts.ConversationID
-	if opts.DisableLocalAccess {
-		command += " --" + disableLocalAccessFlag
-	}
-	_, err := fmt.Fprintf(w, "Resume this conversation with: %s\n", command)
+	_, err := fmt.Fprintf(w, "Resume this conversation with: bits %s\n", strings.Join(args, " "))
 	return err
+}
+
+// Keep local access disabled when resuming a Datadog-only conversation.
+func resumeArgs(id string, disableLocalAccess bool) []string {
+	if !agent.ValidConversationID(id) {
+		return nil
+	}
+	args := []string{"--conversation", id}
+	if disableLocalAccess {
+		args = append(args, "--"+disableLocalAccessFlag)
+	}
+	return args
 }
 
 // deepLinks registers the link handler once a chat has sent to the backend,
@@ -240,6 +247,26 @@ func startupModelWithStore(ctx context.Context, opts ChatOptions, store auth.Cre
 		},
 	}
 	opts.reconnect = true
+	if os.Getenv(ansi.ProgramResumeTokenEnv) != "" {
+		executable, execErr := os.Executable()
+		dir, dirErr := os.Getwd()
+		if execErr == nil && dirErr == nil {
+			launch := []string{update.Launcher(executable)}
+			for _, skill := range opts.SkillPaths {
+				launch = append(launch, "--skill", skill)
+			}
+			if opts.AuthMode == auth.ModeAPIKey {
+				launch = append(launch, "--auth", string(opts.AuthMode), "--site", opts.Site)
+			}
+			config.ResumeCommand = func(id string) *tea.ProgramResume {
+				args := resumeArgs(id, opts.DisableLocalAccess)
+				if args == nil {
+					return nil
+				}
+				return &tea.ProgramResume{Args: append(append([]string(nil), launch...), args...), Dir: dir}
+			}
+		}
+	}
 	// An engine lives as long as the chat: runChat cancels ctx on every exit
 	// path, including logout and errors, which closes it.
 	build := func(buildCtx context.Context) (*tui.Model, error) {
