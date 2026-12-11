@@ -88,9 +88,11 @@ func newRootCommand(invoked *bool, stdout, stderr io.Writer) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if err := validateSiteSelection(mode, opts.Site, command.Flags().Changed("site")); err != nil {
+			site, err := resolveSiteSelection(mode, opts.Site, command.Flags().Changed("site"))
+			if err != nil {
 				return err
 			}
+			opts.Site = site
 			if err := validateLocalAccess(opts); err != nil {
 				return err
 			}
@@ -148,15 +150,17 @@ func promptArgs(_ *cobra.Command, args []string) error {
 	return nil
 }
 
-func validateSiteSelection(mode auth.Mode, site string, siteChanged bool) error {
-	siteSet := siteChanged && strings.TrimSpace(site) != ""
+func resolveSiteSelection(mode auth.Mode, raw string, siteChanged bool) (string, error) {
+	siteSet := siteChanged && strings.TrimSpace(raw) != ""
 	switch {
 	case mode == auth.ModeAPIKey && !siteSet:
-		return fmt.Errorf("--auth %s requires --site", auth.ModeAPIKey)
+		return "", fmt.Errorf("--auth %s requires --site", auth.ModeAPIKey)
 	case mode == auth.ModeAuto && siteChanged:
-		return fmt.Errorf("--site requires --auth %s; use `bits login --site` for OAuth", auth.ModeAPIKey)
+		return "", fmt.Errorf("--site requires --auth %s; use `bits login --site` for OAuth", auth.ModeAPIKey)
+	case mode == auth.ModeAPIKey:
+		return auth.NormalizeAPISite(raw)
 	}
-	return nil
+	return "", nil
 }
 
 func parseAuthenticationMode(raw string) (auth.Mode, error) {
