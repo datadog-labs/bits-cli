@@ -11,6 +11,7 @@ import (
 	"github.com/datadog-labs/bits-cli/internal/agent"
 	"github.com/datadog-labs/bits-cli/internal/auth"
 	"github.com/datadog-labs/bits-cli/internal/deeplink"
+	"github.com/datadog-labs/bits-cli/internal/tui/editor"
 	loginui "github.com/datadog-labs/bits-cli/internal/tui/login"
 	"github.com/spf13/cobra"
 )
@@ -36,6 +37,11 @@ func newDeepLinkCommand(invoked *bool, stdout, stderr io.Writer) *cobra.Command 
 					*invoked = true
 				}
 				return err
+			}
+			// A draft the composer cannot hold at any width would wait
+			// forever for one.
+			if !editor.Holds(link.DraftPrompt) {
+				return deeplink.ErrInvalidPrompt
 			}
 			org, orgExplicit, err := validateOrgSelection(auth.ModeAuto, "", false)
 			if err != nil {
