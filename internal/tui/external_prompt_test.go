@@ -262,6 +262,25 @@ func TestExternalPromptReachableOnShortScreen(t *testing.T) {
 	}
 }
 
+// Narrowing can wrap a loaded draft past the rows the composer loads; the
+// count must still see the rows below, or text would hide unflagged.
+func TestExternalPromptCountsPastTheLoadLimit(t *testing.T) {
+	m := newExternalPromptModel(t, strings.Repeat("界", 5000), 200, 30)
+	_, _ = m.Update(tea.WindowSizeMsg{Width: 20, Height: 30})
+	_, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEnd, Mod: tea.ModCtrl})
+	// 5,000 two-column runes take 556 rows of 9; 8 show.
+	if row := warningRow(screen(m)); row != externalShort+" ↑548" {
+		t.Fatalf("warning = %q at the end, want rows above and none below", row)
+	}
+	// Scrolled up a little from the end, the view is past the rows the
+	// composer loads, with rows below it. Both counts no longer fit, so the
+	// cue is an arrow beside the label.
+	press(m, slices.Repeat([]rune{tea.KeyUp}, 20)...)
+	if row := warningRow(screen(m)); row != "↕ "+externalShort {
+		t.Fatalf("warning = %q, want rows above and below", row)
+	}
+}
+
 // A draft the composer cannot hold whole is never loaded cut: it waits, under
 // one notice, until the terminal is wide enough to hold it and the composer is
 // empty, so it never replaces what the user typed or attached meanwhile, and

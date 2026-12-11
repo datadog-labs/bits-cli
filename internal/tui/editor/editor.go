@@ -355,18 +355,17 @@ func (e *Editor) RowsAbove() int { return e.ta.ScrollYOffset() }
 
 // RowsBelow is the number of wrapped input rows scrolled out of view below
 // the visible ones.
-//
-// NOTE: the probe holds at most maxContentHeight rows, so a draft narrowed past
-// that many wrapped rows is counted as if it had only that many.
 func (e *Editor) RowsBelow() int {
 	if e.ta.Height() < e.ta.MaxHeight {
 		return 0 // all of it shows
 	}
 	// Only a probe can count the wrapped rows, and probing a long draft takes
-	// milliseconds, so the count is kept until the text or width changes.
+	// milliseconds, so the count is kept until the text or width changes. The
+	// probe is uncapped: narrowing can wrap a loaded draft past the rows the
+	// composer loads, and the live textarea keeps them all.
 	value, width := e.ta.Value(), e.ta.Width()
 	if c := &e.rowCount; c.value != value || c.width != width {
-		*c = rowCount{value: value, width: width, rows: e.probe(value).Height()}
+		*c = rowCount{value: value, width: width, rows: e.probe(value, 0).Height()}
 	}
 	return max(0, e.rowCount.rows-e.ta.ScrollYOffset()-e.ta.Height())
 }
