@@ -79,6 +79,9 @@ func Parse(raw string) (Link, error) {
 		return Link{}, errInvalidLink
 	}
 	ids := query["conversation"]
+	if len(query["q"]) > 1 {
+		return Link{}, errInvalidPrompt
+	}
 	prompt := query.Get("q")
 	// A link without a conversation starts a new one, which only a draft
 	// gives a reason to open.
@@ -112,7 +115,7 @@ func Parse(raw string) (Link, error) {
 		}
 		link.Site = siteHost
 	}
-	if len(query["q"]) > 1 || !validPrompt(prompt) {
+	if !validPrompt(prompt) {
 		return Link{}, errInvalidPrompt
 	}
 	link.DraftPrompt = prompt
@@ -139,7 +142,8 @@ func validPrompt(prompt string) bool {
 			return false
 		}
 		invisible := unicode.In(r, unicode.Cf, unicode.Other_Default_Ignorable_Code_Point, unicode.Variation_Selector, unicode.Zl, unicode.Zp)
-		if textsafe.IsBidiControl(r) || (invisible && !composes(previous, r)) {
+		// Bidi controls are format characters too, and none composes.
+		if invisible && !composes(previous, r) {
 			return false
 		}
 		previous = r
@@ -162,10 +166,10 @@ func composes(previous, r rune) bool {
 	if previous == 0 || unicode.Is(unicode.White_Space, previous) || joiner(previous) {
 		return false
 	}
-	switch r {
-	case '\u200c', '\u200d':
+	switch {
+	case joiner(r):
 		return true
-	case '\ufe0e', '\ufe0f':
+	case r == '\ufe0e' || r == '\ufe0f':
 		return !unicode.Is(unicode.M, previous)
 	}
 	return false

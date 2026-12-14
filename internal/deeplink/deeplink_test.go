@@ -85,6 +85,9 @@ var parseCases = []struct {
 	{"carriage return in prompt", "datadog-bits-cli://open?conversation=" + id + "&q=a%0D", Link{}, errInvalidPrompt},
 	{"C1 control in prompt", "datadog-bits-cli://open?conversation=" + id + "&q=a%C2%85", Link{}, errInvalidPrompt},
 	{"bidi override in prompt", "datadog-bits-cli://open?conversation=" + id + "&q=a%E2%80%AE", Link{}, errInvalidPrompt},
+	{"bidi isolate in prompt", "datadog-bits-cli://open?conversation=" + id + "&q=a%E2%81%A6b", Link{}, errInvalidPrompt},
+	{"left-to-right mark in prompt", "datadog-bits-cli://open?conversation=" + id + "&q=a%E2%80%8Eb", Link{}, errInvalidPrompt},
+	{"arabic letter mark in prompt", "datadog-bits-cli://open?conversation=" + id + "&q=a%D8%9Cb", Link{}, errInvalidPrompt},
 	{"invalid UTF-8 in prompt", "datadog-bits-cli://open?conversation=" + id + "&q=a%FF", Link{}, errInvalidPrompt},
 	{"zero-width space in prompt", "datadog-bits-cli://open?conversation=" + id + "&q=hi%E2%80%8B", Link{}, errInvalidPrompt},
 	{"replacement character in prompt", "datadog-bits-cli://open?conversation=" + id + "&q=a%EF%BF%BDb", Link{}, errInvalidPrompt},
@@ -115,6 +118,7 @@ var parseCases = []struct {
 	{"missing conversation, other params", "datadog-bits-cli://open?cwd=%2Ftmp", Link{}, errInvalidLink},
 	{"missing conversation, escape in prompt", "datadog-bits-cli://open?q=a%1b", Link{}, errInvalidPrompt},
 	{"missing conversation, duplicate prompt", "datadog-bits-cli://open?q=a&q=b", Link{}, errInvalidPrompt},
+	{"missing conversation, duplicate prompt after an empty one", "datadog-bits-cli://open?q=&q=x", Link{}, errInvalidPrompt},
 	{"empty conversation with prompt", "datadog-bits-cli://open?conversation=&q=a", Link{}, errInvalidConversation},
 }
 
