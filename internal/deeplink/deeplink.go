@@ -19,6 +19,9 @@ const (
 	host   = "open"
 	// maxPromptRunes keeps a draft short enough to review before sending.
 	maxPromptRunes = 5000
+	// maxPromptLines keeps a draft no taller than the composer lets the user
+	// type, which bounds the cost of redrawing it on every key.
+	maxPromptLines = 500
 )
 
 // Link is what a deep link asks Bits to open. A new parameter becomes a new
@@ -37,9 +40,7 @@ var (
 	errInvalidOrgUUID      = errors.New("invalid org uuid")
 	errSiteCount           = errors.New("link must have at most one site parameter")
 	errInvalidSite         = errors.New("invalid site")
-	// ErrInvalidPrompt is also what a caller returns for a prompt it cannot
-	// use, so every rejected prompt reads the same.
-	ErrInvalidPrompt = errors.New("invalid prompt")
+	errInvalidPrompt       = errors.New("invalid prompt")
 )
 
 // Parse validates raw as datadog-bits-cli://open?conversation=<id>[&q=<prompt>]
@@ -112,7 +113,7 @@ func Parse(raw string) (Link, error) {
 		link.Site = siteHost
 	}
 	if len(query["q"]) > 1 || !validPrompt(prompt) {
-		return Link{}, ErrInvalidPrompt
+		return Link{}, errInvalidPrompt
 	}
 	link.DraftPrompt = prompt
 	return link, nil
@@ -129,7 +130,7 @@ func Parse(raw string) (Link, error) {
 // valid UTF-8 may encode, so the draft sent would differ from the one
 // reviewed, or one holding U+FFFD would never load.
 func validPrompt(prompt string) bool {
-	if !utf8.ValidString(prompt) || utf8.RuneCountInString(prompt) > maxPromptRunes {
+	if !utf8.ValidString(prompt) || utf8.RuneCountInString(prompt) > maxPromptRunes || strings.Count(prompt, "\n") >= maxPromptLines {
 		return false
 	}
 	var previous rune // 0 at the start, where nothing precedes

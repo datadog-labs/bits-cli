@@ -2,13 +2,13 @@ package tui
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
-	"github.com/charmbracelet/x/ansi"
 
 	"github.com/datadog-labs/bits-cli/internal/agent"
 	"github.com/datadog-labs/bits-cli/internal/agent/fake"
@@ -22,11 +22,8 @@ const (
 	externalReview  = " · review before pressing Enter"
 	externalShort   = "Link draft"
 	// The rows for a draft waiting to load.
-	externalTooLong      = "The link's prompt is too long to show and was not loaded"
-	externalTooLongShort = "Link too long"
-	externalWaiting      = "The link's prompt loads once the composer is empty"
-	externalTooLongTiny  = "Link: long"
-	externalWaitingTiny  = "Link: wait"
+	externalWaiting     = "The link's prompt loads once the composer is empty"
+	externalWaitingTiny = "Link: wait"
 )
 
 // numberedLines is n lines numbered from 1.
@@ -83,6 +80,17 @@ func TestExternalPromptFillsAfterFirstResize(t *testing.T) {
 // While the warning shows, Enter sends the draft as text, whatever it looks
 // like; once the composer is empty, input is parsed as usual again.
 func TestExternalPromptWarning(t *testing.T) {
+	// The counts follow from how many draft rows the composer shows.
+	shown := shownRows(t)
+	count := func(arrow string, n int, where string) string {
+		if n == 1 {
+			return fmt.Sprintf(" · %s 1 line %s", arrow, where)
+		}
+		return fmt.Sprintf(" · %s %d lines %s", arrow, n, where)
+	}
+	below := func(n int) string { return count("↓", n, "below") }
+	above := func(n int) string { return count("↑", n, "above") }
+	blank := strings.Repeat("\n", 15) + "hidden" // 16 rows, the text last
 	cases := []struct {
 		name   string
 		prompt string
@@ -97,56 +105,49 @@ func TestExternalPromptWarning(t *testing.T) {
 		{name: "shown", prompt: "hello", warning: externalWarning + externalReview, editor: "hello"},
 		{name: "narrow keeps the source", prompt: "hello", width: 20, warning: externalShort, editor: "hello"},
 		{name: "narrowest keeps the source", prompt: "hello", width: minimumChatWidth, warning: externalShort, editor: "hello"},
-		// Eight of twenty lines show, from the first.
-		{name: "long draft opens at its start", prompt: numberedLines(20), warning: externalWarning + " · ↓ 12 lines below" + externalReview, editor: numberedLines(20)},
-		{name: "one more line", prompt: numberedLines(9), warning: externalWarning + " · ↓ 1 line below" + externalReview, editor: numberedLines(9)},
+		{name: "long draft opens at its start", prompt: numberedLines(20), warning: externalWarning + below(20-shown) + externalReview, editor: numberedLines(20)},
+		{name: "one more line", prompt: numberedLines(shown + 1), warning: externalWarning + below(1) + externalReview, editor: numberedLines(shown + 1)},
 		{
 			// At this width the advice does not fit beside both counts, so it
 			// is dropped first.
 			name: "counts follow the cursor", prompt: numberedLines(20), width: 90,
-			keys:    func(m *Model) { press(m, slices.Repeat([]rune{tea.KeyDown}, 8)...) },
-			warning: externalWarning + " · ↑ 1 line above · ↓ 11 lines below", editor: numberedLines(20),
+			keys:    func(m *Model) { press(m, slices.Repeat([]rune{tea.KeyDown}, shown)...) },
+			warning: externalWarning + above(1) + below(20-shown-1), editor: numberedLines(20),
 		},
 		{
 			name: "only rows above at the end", prompt: numberedLines(20),
 			keys:    func(m *Model) { press(m, slices.Repeat([]rune{tea.KeyDown}, 19)...) },
-			warning: externalWarning + " · ↑ 12 lines above" + externalReview, editor: numberedLines(20),
+			warning: externalWarning + above(20-shown) + externalReview, editor: numberedLines(20),
 		},
 		{
 			// The text sits under blank rows, out of view.
-			name: "text below blank rows", prompt: strings.Repeat("\n", 15) + "hidden",
-			warning: externalWarning + " · ↓ 8 lines below" + externalReview, editor: strings.Repeat("\n", 15) + "hidden",
+			name: "text below blank rows", prompt: blank,
+			warning: externalWarning + below(16-shown) + externalReview, editor: blank,
 		},
 		{
-			name: "blank rows above", prompt: strings.Repeat("\n", 15) + "hidden",
+			name: "blank rows above", prompt: blank,
 			keys:    func(m *Model) { press(m, slices.Repeat([]rune{tea.KeyDown}, 15)...) },
-			warning: externalWarning + " · ↑ 8 lines above" + externalReview, editor: strings.Repeat("\n", 15) + "hidden",
+			warning: externalWarning + above(16-shown) + externalReview, editor: blank,
 		},
-		{
-			// Wrapped rows count, not logical lines: one line of 200 words
-			// takes 11 rows of up to 19 at this width.
-			name: "wrapped rows count", prompt: strings.TrimSpace(strings.Repeat("word ", 200)),
-			warning: externalWarning + " · ↓ 3 lines below" + externalReview, editor: strings.TrimSpace(strings.Repeat("word ", 200)),
-		},
-		{name: "count before advice", prompt: numberedLines(20), width: 60, warning: externalWarning + " · ↓ 12 lines below", editor: numberedLines(20)},
+		{name: "count before advice", prompt: numberedLines(20), width: 60, warning: externalWarning + below(20-shown), editor: numberedLines(20)},
 		{
 			name: "short counts", prompt: numberedLines(20), width: 36,
-			keys:    func(m *Model) { press(m, slices.Repeat([]rune{tea.KeyDown}, 8)...) },
-			warning: externalShort + " ↑1 ↓11", editor: numberedLines(20),
+			keys:    func(m *Model) { press(m, slices.Repeat([]rune{tea.KeyDown}, shown)...) },
+			warning: externalShort + fmt.Sprintf(" ↑1 ↓%d", 20-shown-1), editor: numberedLines(20),
 		},
-		{name: "short label keeps the count", prompt: numberedLines(20), width: 36, warning: externalShort + " ↓12", editor: numberedLines(20)},
-		{name: "narrow count keeps the source", prompt: numberedLines(20), width: 20, warning: externalShort + " ↓12", editor: numberedLines(20)},
+		{name: "short label keeps the count", prompt: numberedLines(20), width: 36, warning: externalShort + fmt.Sprintf(" ↓%d", 20-shown), editor: numberedLines(20)},
+		{name: "narrow count keeps the source", prompt: numberedLines(20), width: 20, warning: externalShort + fmt.Sprintf(" ↓%d", 20-shown), editor: numberedLines(20)},
 		// The narrowest row trades the counts for an arrow in the indent.
-		{name: "narrowest cue below", prompt: strings.Repeat("\n", 15) + "hidden", width: minimumChatWidth, warning: "↓ " + externalShort, editor: strings.Repeat("\n", 15) + "hidden"},
+		{name: "narrowest cue below", prompt: blank, width: minimumChatWidth, warning: "↓ " + externalShort, editor: blank},
 		{
-			name: "narrowest cue both ways", prompt: strings.Repeat("\n", 15) + "hidden", width: minimumChatWidth,
+			name: "narrowest cue both ways", prompt: blank, width: minimumChatWidth,
 			keys:    func(m *Model) { press(m, slices.Repeat([]rune{tea.KeyDown}, 10)...) },
-			warning: "↕ " + externalShort, editor: strings.Repeat("\n", 15) + "hidden",
+			warning: "↕ " + externalShort, editor: blank,
 		},
 		{
-			name: "narrowest cue above", prompt: strings.Repeat("\n", 15) + "hidden", width: minimumChatWidth,
+			name: "narrowest cue above", prompt: blank, width: minimumChatWidth,
 			keys:    func(m *Model) { press(m, slices.Repeat([]rune{tea.KeyDown}, 15)...) },
-			warning: "↑ " + externalShort, editor: strings.Repeat("\n", 15) + "hidden",
+			warning: "↑ " + externalShort, editor: blank,
 		},
 		{name: "no enter advice while a card has the keys", prompt: "hello", keys: func(m *Model) { _ = m.openEntityCard(chat.LinkHit{}) }, warning: externalWarning, editor: "hello"},
 		{name: "opens at the start", prompt: "hello", keys: func(m *Model) { typeText(m, "say ") }, warning: externalWarning + externalReview, editor: "say hello"},
@@ -263,10 +264,37 @@ func TestExternalPromptWarning(t *testing.T) {
 	}
 }
 
+// shownRows is how many rows of a tall draft the composer shows.
+func shownRows(t *testing.T) int {
+	t.Helper()
+	m := newExternalPromptModel(t, numberedLines(20), 100, 30)
+	shown := strings.Count(screen(m), "line ")
+	if shown == 0 || shown >= 20 {
+		t.Fatalf("the composer shows %d of 20 rows", shown)
+	}
+	return shown
+}
+
+// Wrapped rows count, not logical lines: the rows one long line hides below
+// at its start are the rows it hides above at its end.
+func TestExternalPromptCountsWrappedRows(t *testing.T) {
+	m := newExternalPromptModel(t, strings.TrimSpace(strings.Repeat("word ", 200)), 100, 30)
+	start := warningRow(screen(m))
+	_, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEnd, Mod: tea.ModCtrl})
+	end := warningRow(screen(m))
+	var below, above int
+	if _, err := fmt.Sscanf(strings.TrimPrefix(start, externalWarning), " · ↓ %d lines below", &below); err != nil || below == 0 {
+		t.Fatalf("at the start the warning is %q, want rows below", start)
+	}
+	if _, err := fmt.Sscanf(strings.TrimPrefix(end, externalWarning), " · ↑ %d lines above", &above); err != nil || above != below {
+		t.Fatalf("at the end the warning is %q, want the %d rows above that were below", end, below)
+	}
+}
+
 // warningRow is the text of the external-link warning in view, or "".
 func warningRow(view string) string {
 	for line := range strings.SplitSeq(view, "\n") {
-		if strings.Contains(line, externalWarning) || strings.Contains(line, externalShort) || strings.Contains(line, externalTooLongShort) || strings.Contains(line, "Link: ") || strings.Contains(line, "The link's prompt") {
+		if strings.Contains(line, externalWarning) || strings.Contains(line, externalShort) || strings.Contains(line, "Link: ") || strings.Contains(line, "The link's prompt") {
 			return strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), "!"))
 		}
 	}
@@ -323,112 +351,6 @@ func TestExternalPromptReachableOnShortScreen(t *testing.T) {
 	}
 }
 
-// Narrowing can wrap a loaded draft past the rows the composer loads; the
-// count must still see the rows below, or text would hide unflagged.
-func TestExternalPromptCountsPastTheLoadLimit(t *testing.T) {
-	m := newExternalPromptModel(t, strings.Repeat("界", 5000), 200, 30)
-	_, _ = m.Update(tea.WindowSizeMsg{Width: 20, Height: 30})
-	_, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEnd, Mod: tea.ModCtrl})
-	// 5,000 two-column runes take 556 rows of 9; 8 show.
-	if row := warningRow(screen(m)); row != externalShort+" ↑548" {
-		t.Fatalf("warning = %q at the end, want rows above and none below", row)
-	}
-	// Scrolled up a little from the end, the view is past the rows the
-	// composer loads, with rows below it. Both counts no longer fit, so the
-	// cue is an arrow beside the label.
-	press(m, slices.Repeat([]rune{tea.KeyUp}, 20)...)
-	if row := warningRow(screen(m)); row != "↕ "+externalShort {
-		t.Fatalf("warning = %q, want rows above and below", row)
-	}
-}
-
-// A draft the composer cannot hold whole is never loaded cut: it waits beside
-// the composer until the terminal is wide enough to hold it and the composer is
-// empty, so it never replaces what the user typed or attached meanwhile, and
-// only while the conversation the link opened is the active one and no fork
-// of it is under way.
-func TestExternalPromptTooLongWaits(t *testing.T) {
-	// Two columns a rune: more rows than the composer holds at 20 or 21
-	// columns.
-	prompt := strings.Repeat("界", 5000)
-	attachment := editor.Attachment{Type: "service", ID: "api", Label: "API"}
-	for _, tc := range []struct {
-		name        string
-		meanwhile   func(*Model)
-		editor      string
-		attachments int
-		marked      bool   // the draft loaded
-		pending     bool   // the draft still waits
-		row         string // the warning row, unless the draft loaded
-	}{
-		{name: "loads once wide enough", editor: prompt, marked: true},
-		{name: "keeps typed text", meanwhile: func(m *Model) { typeText(m, "mine") }, editor: "mine", pending: true, row: externalWaiting},
-		{name: "keeps an attachment", meanwhile: func(m *Model) { m.editor.AddAttachment(attachment) }, attachments: 1, pending: true, row: externalWaiting},
-		// The draft was written for the conversation the link opened.
-		{name: "dropped by another conversation", meanwhile: func(m *Model) { _ = m.startNewConversation() }},
-		// A fork would keep the composer, and Enter would send the draft
-		// into the fork.
-		{name: "waits for a fork", meanwhile: func(m *Model) { m.op.kind = opFork }, pending: true},
-		{
-			name: "waits for the fork prompt", pending: true,
-			meanwhile: func(m *Model) {
-				openCommandPrompt(m, newForkPrompt([]agent.ForkPoint{{Prompt: "latest"}, {Prompt: "earlier", MessageID: "m1"}}), func(string) tea.Cmd { return nil })
-			},
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			m := newExternalPromptModel(t, prompt, 20, 30)
-			_, _ = m.Update(tea.WindowSizeMsg{Width: 21, Height: 30})
-			if got, row := m.editor.Value(), warningRow(screen(m)); got != "" || m.externalPrompt.marked || row != externalTooLongShort {
-				t.Fatalf("editor = %d runes, marked = %t, row = %q; want empty, unmarked, %q", len([]rune(got)), m.externalPrompt.marked, row, externalTooLongShort)
-			}
-			if tc.meanwhile != nil {
-				tc.meanwhile(m)
-			}
-			_, _ = m.Update(tea.WindowSizeMsg{Width: 200, Height: 30})
-			got := m.editor.Value()
-			if got != tc.editor || len(m.editor.Attachments()) != tc.attachments || m.externalPrompt.marked != tc.marked || (m.externalPrompt.pending != "") != tc.pending {
-				t.Fatalf("editor = %.20q (%d runes), attachments = %d, marked = %t, pending = %t; want %.20q, %d, %t, %t",
-					got, len([]rune(got)), len(m.editor.Attachments()), m.externalPrompt.marked, m.externalPrompt.pending != "", tc.editor, tc.attachments, tc.marked, tc.pending)
-			}
-			if row := warningRow(screen(m)); !tc.marked && row != tc.row {
-				t.Fatalf("row = %q, want %q", row, tc.row)
-			}
-			for _, item := range m.notices {
-				if strings.Contains(item.Notice.Text, "too long") {
-					t.Fatalf("notice %q in the transcript; the row beside the composer says it", item.Notice.Text)
-				}
-			}
-			if len(userTexts(m)) != 0 {
-				t.Fatalf("sent = %q, want nothing", userTexts(m))
-			}
-		})
-	}
-}
-
-// The row for a waiting draft sits beside the composer, so restored history
-// cannot scroll it away as it would a transcript notice.
-func TestExternalPromptWaitsBesideRestoredHistory(t *testing.T) {
-	f := &fake.Fake{ContinueDir: t.TempDir()}
-	id, err := f.PushConversation(t.Context(), "Earlier", `say("an earlier answer")`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	m := New(Config{Engine: agent.New(f, agent.Config{ConversationID: id}), ExternalPrompt: strings.Repeat("界", 5000)})
-	// Too narrow for the draft, and short enough that history fills the
-	// transcript.
-	_, _ = m.Update(tea.WindowSizeMsg{Width: 21, Height: 12})
-	_ = m.initChat()
-	drainConversationRemote(t, m)
-	if len(m.state.Blocks) == 0 {
-		t.Fatal("history did not restore")
-	}
-	view := screen(m)
-	if got := ansi.Strip(m.frame.warningView); !strings.Contains(got, externalTooLongShort) || warningRow(view) != externalTooLongShort {
-		t.Fatalf("warning = %q, want %q beside the composer:\n%s", got, externalTooLongShort, view)
-	}
-}
-
 // A paste that lands before the first resize is the user's: the draft waits
 // beside it rather than replace it.
 func TestExternalPromptKeepsAnEarlyPaste(t *testing.T) {
@@ -446,38 +368,85 @@ func TestExternalPromptKeepsAnEarlyPaste(t *testing.T) {
 	}
 }
 
-// At the narrowest width each waiting state keeps its own label, so a waiting
-// draft does not read as a loaded one.
-func TestExternalPromptWaitingLabelsAtTheNarrowest(t *testing.T) {
+// Any draft a link may carry loads whole, at any width, so what the user
+// reviews is what Enter sends. Narrowing can wrap it past the rows typing may
+// reach; the warning still counts every row out of view.
+func TestExternalPromptLoadsWhole(t *testing.T) {
 	for _, tc := range []struct {
-		name, prompt, typed, want string
+		name, prompt string
+		pastCap      bool // it wraps past the rows typing may reach
 	}{
-		{name: "too long", prompt: strings.Repeat("界", 5000), want: externalTooLongTiny},
-		{name: "composer in use", prompt: "hello", typed: "mine", want: externalWaitingTiny},
+		{"most runes", strings.Repeat("界", 5000), true},
+		{"most lines", strings.Repeat("ab\n", 499) + "ab", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			m := New(Config{Engine: agent.New(fake.New(), agent.Config{}), ExternalPrompt: tc.prompt})
-			_ = m.Init()
-			if tc.typed != "" {
-				_, _ = m.Update(tea.PasteMsg{Content: tc.typed})
+			m := newExternalPromptModel(t, tc.prompt, minimumChatWidth, 30)
+			if got := m.editor.Value(); got != tc.prompt || !m.externalPrompt.marked {
+				t.Fatalf("editor = %d runes, marked = %t; want the whole draft, marked", len([]rune(got)), m.externalPrompt.marked)
 			}
-			_, _ = m.Update(tea.WindowSizeMsg{Width: minimumChatWidth, Height: 24})
-			if row := warningRow(screen(m)); row != tc.want || m.externalPrompt.marked {
-				t.Fatalf("row = %q, marked = %t; want %q, unmarked", row, m.externalPrompt.marked, tc.want)
+			_, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEnd, Mod: tea.ModCtrl})
+			above := m.editor.RowsAbove()
+			if row := warningRow(screen(m)); above == 0 || (above >= 500) != tc.pastCap || m.editor.RowsBelow() != 0 || row != "↑ "+externalShort {
+				t.Fatalf("at the end: %d rows above, %d below, warning %q; want rows above only, past the cap %t", above, m.editor.RowsBelow(), row, tc.pastCap)
+			}
+			// Back up a little, the rows below the view are counted too.
+			press(m, slices.Repeat([]rune{tea.KeyUp}, 20)...)
+			if row := warningRow(screen(m)); m.editor.RowsBelow() == 0 || row != "↕ "+externalShort {
+				t.Fatalf("%d rows below, warning %q; want rows both ways", m.editor.RowsBelow(), row)
 			}
 		})
 	}
 }
 
-// A draft the link command accepts, because the composer holds it at its
-// widest, loads whole in a terminal wide enough.
-func TestExternalPromptHeldDraftLoads(t *testing.T) {
-	draft := strings.Repeat("x", 600) + strings.Repeat("\n", 498)
-	if !editor.Holds(draft) {
-		t.Fatal("the composer does not hold the draft at its widest")
-	}
-	m := newExternalPromptModel(t, draft, 1000, 30)
-	if got := m.editor.Value(); got != draft || !m.externalPrompt.marked {
-		t.Fatalf("editor = %d runes, marked = %t; want the whole draft, marked", len([]rune(got)), m.externalPrompt.marked)
+// A draft waits while the composer holds anything of the user's, text or
+// attachments, and loads once it is empty, only while the conversation the
+// link opened is the active one and no fork of it is under way. The row
+// beside the composer says why it waits, even at the narrowest width.
+func TestExternalPromptWaits(t *testing.T) {
+	attachment := editor.Attachment{Type: "service", ID: "api", Label: "API"}
+	for _, tc := range []struct {
+		name        string
+		meanwhile   func(*Model)
+		attachments int
+		marked      bool // the draft loaded
+		pending     bool // the draft still waits
+	}{
+		{name: "loads once the composer is empty", meanwhile: func(m *Model) { m.editor.Reset() }, marked: true},
+		{name: "keeps an attachment", meanwhile: func(m *Model) { m.editor.Reset(); m.editor.AddAttachment(attachment) }, attachments: 1, pending: true},
+		// The draft was written for the conversation the link opened.
+		{name: "dropped by another conversation", meanwhile: func(m *Model) { _ = m.startNewConversation() }},
+		// A fork would keep the composer, and Enter would send the draft
+		// into the fork.
+		{name: "waits for a fork", meanwhile: func(m *Model) { m.editor.Reset(); m.op.kind = opFork }, pending: true},
+		{
+			name: "waits for the fork prompt", pending: true,
+			meanwhile: func(m *Model) {
+				m.editor.Reset()
+				openCommandPrompt(m, newForkPrompt([]agent.ForkPoint{{Prompt: "latest"}, {Prompt: "earlier", MessageID: "m1"}}), func(string) tea.Cmd { return nil })
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := New(Config{Engine: agent.New(fake.New(), agent.Config{}), ExternalPrompt: "hello"})
+			_ = m.Init()
+			_, _ = m.Update(tea.PasteMsg{Content: "mine"})
+			_, _ = m.Update(tea.WindowSizeMsg{Width: minimumChatWidth, Height: 30})
+			if row := warningRow(screen(m)); row != externalWaitingTiny || m.externalPrompt.marked {
+				t.Fatalf("row = %q, marked = %t; want %q, unmarked", row, m.externalPrompt.marked, externalWaitingTiny)
+			}
+			tc.meanwhile(m)
+			_, _ = m.Update(tea.WindowSizeMsg{Width: 80, Height: 30})
+			want := ""
+			if tc.marked {
+				want = "hello"
+			}
+			if got := m.editor.Value(); got != want || len(m.editor.Attachments()) != tc.attachments || m.externalPrompt.marked != tc.marked || (m.externalPrompt.pending != "") != tc.pending {
+				t.Fatalf("editor = %q, attachments = %d, marked = %t, pending = %t; want %q, %d, %t, %t",
+					got, len(m.editor.Attachments()), m.externalPrompt.marked, m.externalPrompt.pending != "", want, tc.attachments, tc.marked, tc.pending)
+			}
+			if len(userTexts(m)) != 0 {
+				t.Fatalf("sent = %q, want nothing", userTexts(m))
+			}
+		})
 	}
 }

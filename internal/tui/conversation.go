@@ -34,7 +34,7 @@ func (m *Model) requestNewConversation() tea.Cmd {
 // dropped.
 func (m *Model) enterConversation() int {
 	m.conversationEpoch++
-	m.externalPrompt.pending, m.externalPrompt.refusedWidth = "", 0
+	m.externalPrompt.pending = ""
 	m.closeEntityCard()
 	m.conn = connectionView{}
 	return m.backgroundCommands.stopAll()

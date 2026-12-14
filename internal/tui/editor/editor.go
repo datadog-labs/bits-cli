@@ -360,13 +360,27 @@ func (e *Editor) RowsBelow() int {
 	}
 	// Only a probe can count the wrapped rows, and probing a long draft takes
 	// milliseconds, so the count is kept until the text or width changes. The
-	// probe is uncapped: narrowing can wrap a loaded draft past the rows the
-	// composer loads, and the live textarea keeps them all.
+	// probe is uncapped: a loaded draft can wrap past the rows typing may
+	// reach, and the live textarea keeps them all.
 	value, width := e.ta.Value(), e.ta.Width()
 	if c := &e.rowCount; c.value != value || c.width != width {
-		*c = rowCount{value: value, width: width, rows: e.probe(value, 0).Height()}
+		*c = rowCount{value: value, width: width, rows: e.wrappedRows(value)}
 	}
 	return max(0, e.rowCount.rows-e.ta.ScrollYOffset()-e.ta.Height())
+}
+
+// wrappedRows is the number of rows text wraps to at the composer's width,
+// counted on a throwaway textarea with no row cap.
+func (e *Editor) wrappedRows(text string) int {
+	probe := textarea.New()
+	probe.ShowLineNumbers = false
+	probe.Prompt = ""
+	probe.CharLimit = e.ta.CharLimit
+	probe.MaxHeight, probe.MaxContentHeight = 0, 0
+	probe.DynamicHeight = true
+	probe.SetWidth(e.ta.Width())
+	probe.SetValue(text)
+	return probe.Height()
 }
 
 // SetPlaceholder sets the hint shown while the input is empty.

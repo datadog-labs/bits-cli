@@ -2,7 +2,6 @@ package editor
 
 import (
 	"image"
-	"math"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -60,8 +59,8 @@ func (e *Editor) SetQueue(items []QueuedPrompt, paused bool) {
 // prompt id, whose text is the draft as sent.
 func (e *Editor) RememberQueuedMentions(id uint64, text string) {
 	raw := e.ta.Value()
-	// The text sent is the draft, trimmed or, from a link, as reviewed; a text
-	// that differs otherwise, as a resolved skill does, has no offsets to keep.
+	// The text sent is the draft, trimmed or untrimmed; a text that differs
+	// otherwise, as a resolved skill does, has no offsets to keep.
 	start := strings.Index(raw, text)
 	if start < 0 || strings.TrimSpace(raw[:start]) != "" || strings.TrimSpace(raw[start+len(text):]) != "" {
 		return
@@ -131,43 +130,26 @@ func (e *Editor) ComposeQueued(queued []QueuedPrompt) (HistoryEntry, bool) {
 		entry.Caret = &textarea.Position{Row: start + e.ta.Line(), Col: e.ta.Column()}
 	}
 	entry.Text = text.String()
-	return entry, e.Fits(entry.Text)
+	return entry, e.fits(entry.Text)
 }
 
-// Fits reports whether the composer would hold text unchanged at its current
+// fits reports whether the composer would hold text unchanged at its current
 // width, without touching the live textarea.
-func (e *Editor) Fits(text string) bool {
+func (e *Editor) fits(text string) bool {
 	// Each logical line takes at least one row, and the textarea is slow to
 	// trim input far over its row limit.
 	if strings.Count(text, "\n") >= e.ta.MaxContentHeight {
 		return false
 	}
-	return e.probe(text, e.ta.MaxContentHeight).Value() == text
-}
-
-// Holds reports whether the composer would hold text unchanged at its
-// widest. The textarea stops widening past some terminal width, so a text it
-// does not hold there cannot load at any width.
-func Holds(text string) bool {
-	e := New()
-	e.SetWidth(math.MaxInt16)
-	return e.Fits(text)
-}
-
-// probe is a textarea holding text as the composer would at its current
-// width, tall enough to show all of it, capped at rows wrapped rows as the
-// composer caps what it loads; 0 holds all of it.
-func (e *Editor) probe(text string, rows int) textarea.Model {
 	probe := textarea.New()
 	probe.ShowLineNumbers = false
 	probe.Prompt = ""
 	probe.CharLimit = e.ta.CharLimit
-	probe.MaxHeight = rows
-	probe.MaxContentHeight = rows
-	probe.DynamicHeight = true
+	probe.MaxHeight = e.ta.MaxHeight
+	probe.MaxContentHeight = e.ta.MaxContentHeight
 	probe.SetWidth(e.ta.Width())
 	probe.SetValue(text)
-	return probe
+	return probe.Value() == text
 }
 
 // SetQueueRemover receives the prompts the user removes from the queue.

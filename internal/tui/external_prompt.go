@@ -23,9 +23,6 @@ type externalPrompt struct {
 	// queued are the queued prompts sent from a marked draft, which mark the
 	// draft again if a stopped turn returns them to the composer.
 	queued []agent.QueueID
-	// refusedWidth is the terminal width at which the composer last could not
-	// hold the pending draft, or 0.
-	refusedWidth int
 }
 
 // syncExternalPrompt fills the composer with the pending draft once chat
@@ -35,11 +32,8 @@ type externalPrompt struct {
 //
 // It loads only into an empty composer, so it never replaces what the user
 // typed, pasted or attached, and never while a fork is under way, which would
-// keep the composer and send the draft into the fork. The composer caps its
-// rows, so a draft it cannot hold whole stays pending rather than load cut:
-// the user would review and send a different prompt. Only a width change can
-// make it fit, and probing a long draft takes milliseconds, so it is retried
-// only then.
+// keep the composer and send the draft into the fork. It loads whole, however
+// tall, so what the user reviews is what Enter sends.
 func (m *Model) syncExternalPrompt() tea.Cmd {
 	p := &m.externalPrompt
 	forking := m.op.kind == opFork
@@ -47,13 +41,9 @@ func (m *Model) syncExternalPrompt() tea.Cmd {
 		_, picking := m.commandPrompt.form.(*forkPrompt)
 		forking = forking || picking
 	}
-	if p.pending != "" && m.mode == ModeChat && m.editor.Empty() && !forking && m.terminal.width != p.refusedWidth {
-		if !m.editor.Fits(p.pending) {
-			p.refusedWidth = m.terminal.width
-			return nil
-		}
+	if p.pending != "" && m.mode == ModeChat && m.editor.Empty() && !forking {
 		cmd := m.editor.LoadDraft(editor.HistoryEntry{Text: p.pending, Caret: &textarea.Position{}})
-		p.pending, p.refusedWidth, p.marked = "", 0, true
+		p.pending, p.marked = "", true
 		return cmd
 	}
 	if m.editor.Value() == "" {
@@ -74,8 +64,6 @@ func (m *Model) externalPromptLabels() (label, short, floor string) {
 		return "Prompt from an external link", "Link draft", "Link draft"
 	case p.pending == "" || m.mode != ModeChat:
 		return "", "", ""
-	case p.refusedWidth == m.terminal.width:
-		return "The link's prompt is too long to show and was not loaded", "Link too long", "Link: long"
 	case !m.editor.Empty():
 		return "The link's prompt loads once the composer is empty", "Link draft waiting", "Link: wait"
 	}
