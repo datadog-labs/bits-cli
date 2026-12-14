@@ -371,8 +371,9 @@ func (e *Editor) RowsBelow() int {
 // under it, so typing alone never grows a draft past it.
 func (e *Editor) fitRowCap(text string) {
 	e.ta.MaxContentHeight = maxContentHeight
-	// Each row holds at least a byte, so a short text cannot need the probe.
-	if len(text) > maxContentHeight && e.wrappedRows(text) > maxContentHeight {
+	// Each row holds at least a byte, but for the cursor's row after a line
+	// that fills its own, so a shorter text cannot need the probe.
+	if len(text) >= maxContentHeight && e.wrappedRows(text) > maxContentHeight {
 		// Not 0: bubbles then falls back to blocking at MaxHeight lines.
 		e.ta.MaxContentHeight = math.MaxInt
 	}

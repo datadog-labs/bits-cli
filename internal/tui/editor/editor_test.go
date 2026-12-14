@@ -1449,3 +1449,16 @@ func TestEditsKeepADraftPastTheRowCap(t *testing.T) {
 		})
 	}
 }
+
+// A draft that fits the cap in bytes can still wrap past it: at one column a
+// line that fills its row adds one for the cursor.
+func TestLoadDraftKeepsAShortDraftPastTheRowCap(t *testing.T) {
+	draft := strings.Repeat("\n", maxContentHeight-1) + "a"
+	e := New()
+	e.Focus()
+	e.SetWidth(e.inputStyle.Block.GetHorizontalFrameSize() + 1)
+	e.LoadDraft(HistoryEntry{Text: draft})
+	if got := e.Value(); got != draft {
+		t.Fatalf("value = %d bytes, want the %d-byte draft whole", len(got), len(draft))
+	}
+}
