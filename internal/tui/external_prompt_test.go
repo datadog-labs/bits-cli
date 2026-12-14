@@ -304,6 +304,28 @@ func TestExternalPromptYieldsToAnApproval(t *testing.T) {
 	}
 }
 
+// An approval that only fits in the composer's place keeps its scrolling
+// across redraws: trying the docked slot first must not reset it.
+func TestExternalPromptKeepsTheYieldedApprovalScrolled(t *testing.T) {
+	m := newExternalPromptModel(t, "hello", 80, 16)
+	m.syncApprovals([]agent.Block{{
+		ID:   agent.BlockID{Scope: agent.ScopeTool, Key: "call-1"},
+		Kind: assistant.KindToolCall,
+		Tool: &agent.ToolBlock{Name: "run", Status: agent.ToolAwaitingApproval, Approval: &agent.ApprovalPrompt{
+			Title: "Run it?", Detail: strings.TrimSpace(strings.Repeat("word ", 300)),
+		}},
+	}})
+	m.relayout()
+	if !m.frame.replaced || !strings.Contains(ansi.Strip(m.frame.promptView), "pgup/pgdown scroll") {
+		t.Fatalf("replaced = %t, want a scrolling approval in the composer's place:\n%s", m.frame.replaced, ansi.Strip(m.frame.promptView))
+	}
+	_, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyPgDown})
+	m.relayout()
+	if offset := m.shown.(*approvalAsk).panel.window.Offset; offset == 0 {
+		t.Fatalf("offset = 0 after pgdown and a redraw, want the page kept:\n%s", ansi.Strip(m.frame.promptView))
+	}
+}
+
 // On the shortest screen the warning's row comes out of the composer's, so
 // every line of a draft scrolls into view and the frame fits the terminal.
 // Attachments shrink to a count rather than push the draft off the screen,
