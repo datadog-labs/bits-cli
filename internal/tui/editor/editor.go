@@ -371,6 +371,44 @@ func (e *Editor) holdRows(text string) {
 	e.ta.MaxContentHeight = max(maxContentHeight, e.wrappedRows(text))
 }
 
+// replacementOverflows reports whether msg would replace the selection with
+// text the row cap cannot hold. The textarea deletes the selection before it
+// checks the cap, so such an edit would lose the selection and keep none of
+// the replacement; it is refused whole instead.
+func (e *Editor) replacementOverflows(msg tea.Msg) bool {
+	start, end, ok := e.ta.Selection()
+	if !ok {
+		return false
+	}
+	var text string
+	switch msg := msg.(type) {
+	case tea.PasteMsg:
+		text = msg.Content
+	case tea.KeyPressMsg:
+		switch {
+		case key.Matches(msg, e.ta.KeyMap.InsertNewline):
+			text = "\n"
+		case msg.Text != "":
+			text = msg.Text
+		default:
+			return false
+		}
+	default:
+		return false
+	}
+	lines := strings.Split(e.ta.Value(), "\n")
+	head := strings.Join(lines[:start.Row], "\n")
+	if start.Row > 0 {
+		head += "\n"
+	}
+	head += string([]rune(lines[start.Row])[:start.Col])
+	tail := string([]rune(lines[end.Row])[end.Col:])
+	if end.Row+1 < len(lines) {
+		tail += "\n" + strings.Join(lines[end.Row+1:], "\n")
+	}
+	return e.wrappedRows(head+text+tail) > e.ta.MaxContentHeight
+}
+
 // wrappedRows is the number of rows text wraps to at the composer's width,
 // counted on a throwaway textarea with no row cap. Counting a long draft
 // takes milliseconds, so the last count is kept until the text or width
@@ -560,6 +598,9 @@ func (e *Editor) Update(msg tea.Msg) tea.Cmd {
 		if cmd, handled := e.historyKey(k.String()); handled {
 			return cmd
 		}
+	}
+	if e.replacementOverflows(msg) {
+		return nil
 	}
 	e.invalidateBody()
 	before := e.ta.Value()

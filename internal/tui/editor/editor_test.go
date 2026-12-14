@@ -1405,6 +1405,18 @@ func TestEditsKeepADraftPastTheRowCap(t *testing.T) {
 			t.Fatalf("value = %d runes ending %q, want %d", utf8.RuneCountInString(got), got[max(0, len(got)-12):], utf8.RuneCountInString(want))
 		}
 	})
+	t.Run("replacement past the cap", func(t *testing.T) {
+		e := load(t)
+		row := e.ta.Height() - 1
+		e.ta.BeginSelection(2, row)
+		e.ta.ExtendSelection(4, row)
+		// The paste wraps to rows the cap cannot hold, so none of it lands
+		// and the selection stays.
+		e.Update(tea.PasteMsg{Content: strings.Repeat("x", 200)})
+		if got := e.Value(); got != draft || !e.ta.HasSelection() {
+			t.Fatalf("value = %d runes, selection kept = %t; want the draft and its selection untouched", utf8.RuneCountInString(got), e.ta.HasSelection())
+		}
+	})
 	t.Run("typed over a selection", func(t *testing.T) {
 		e := load(t)
 		// Select one rune on the last row shown, then type over it.
