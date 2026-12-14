@@ -313,7 +313,7 @@ func RelativeUpdatedAt(updatedAt int64, now time.Time) string {
 func (m *Model) SetError(message string, err error) {
 	m.state = StateError
 	m.err = err
-	m.errorMessage = ansi.Truncate(escape.SingleLine(message), 240, "…")
+	m.errorMessage = ansi.Truncate(escape.SingleLine(message), 512, "…")
 }
 
 func (m *Model) SetWarning(message string) {

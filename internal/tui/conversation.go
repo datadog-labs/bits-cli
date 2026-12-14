@@ -219,7 +219,7 @@ func (m *Model) updateConversationPicker(msg tea.Msg) tea.Cmd {
 
 func (m *Model) conversationErrorNotice(operation string, err error) chat.Notice {
 	n := m.errorNotice(operation, err)
-	n.Text = ansi.Truncate(escape.SingleLine(n.Text), 240, "…")
+	n.Text = ansi.Truncate(escape.SingleLine(n.Text), 512, "…")
 	n.Err = nil // picker messages are kept as curated text
 	return n
 }
