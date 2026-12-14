@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -10,8 +11,11 @@ import (
 	"github.com/datadog-labs/bits-cli/internal/agent"
 	"github.com/datadog-labs/bits-cli/internal/auth"
 	"github.com/datadog-labs/bits-cli/internal/deeplink"
+	loginui "github.com/datadog-labs/bits-cli/internal/tui/login"
 	"github.com/spf13/cobra"
 )
+
+var deepLinkStdin io.Reader = os.Stdin
 
 // newDeepLinkCommand opens a deep link. It has no flags so a link cannot be
 // paired with options that widen what the session may do: permissions stay
@@ -22,7 +26,10 @@ func newDeepLinkCommand(invoked *bool, stdout, stderr io.Writer) *cobra.Command 
 		Short:  "Open a datadog-bits-cli:// link",
 		Hidden: true,
 		Args:   cobra.ExactArgs(1),
-		RunE: func(command *cobra.Command, args []string) error {
+		RunE: func(command *cobra.Command, args []string) (err error) {
+			defer func() {
+				pauseOnTransientConsole(command.Context(), stderr, err)
+			}()
 			link, err := deeplink.Parse(args[0])
 			if err != nil {
 				if errors.Is(err, auth.ErrSiteConfiguration) {
@@ -36,11 +43,6 @@ func newDeepLinkCommand(invoked *bool, stdout, stderr io.Writer) *cobra.Command 
 			}
 			// Mark invoked once link syntax and BITS_ORG are valid so runtime
 			// login lookup errors are not misclassified as CLI usage errors.
-			//
-			// NOTE: On Windows, the protocol handler runs bits directly, so any
-			// early deep-link error closes its console on exit; keeping early
-			// errors visible on Windows is shared with all deep-link failures
-			// and intentionally handled outside org lookup.
 			*invoked = true
 			opts, err := resolveDeepLinkOptions(link, org, orgExplicit)
 			if err != nil {
@@ -107,4 +109,31 @@ func resolveDeepLinkOptions(link deeplink.Link, org string, orgExplicit bool) (C
 		PermissionsMode:    agent.ModeManual,
 		ConversationID:     link.Conversation,
 	}), nil
+}
+
+// pauseOnTransientConsole keeps early deep-link errors visible when Windows
+// launched bits directly in a console window that closes on process exit.
+func pauseOnTransientConsole(ctx context.Context, stderr io.Writer, err error) {
+	if err == nil || ctx.Err() != nil || errors.Is(err, loginui.ErrCanceled) || !isTransientConsole() {
+		return
+	}
+	if _, writeErr := fmt.Fprintf(stderr, "bits: %v\n\nPress Enter to close.\n", err); writeErr != nil {
+		return
+	}
+	in := deepLinkStdin
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		var buf [1]byte
+		for {
+			n, readErr := in.Read(buf[:])
+			if (n > 0 && (buf[0] == '\n' || buf[0] == '\r')) || readErr != nil {
+				return
+			}
+		}
+	}()
+	select {
+	case <-done:
+	case <-ctx.Done():
+	}
 }

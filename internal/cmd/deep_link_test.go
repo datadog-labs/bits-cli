@@ -301,3 +301,38 @@ func TestTargetedDeepLinkReauthHintIncludesMatchedSite(t *testing.T) {
 		})
 	}
 }
+
+func TestDeepLinkPausesInTransientConsoleOnError(t *testing.T) {
+	clearStagingEnv(t)
+	keyring.MockInit()
+	t.Setenv("BITS_CONFIG_DIR", t.TempDir())
+	t.Setenv(auth.EnvOrg, "")
+
+	origTransient := isTransientConsole
+	origStdin := deepLinkStdin
+	t.Cleanup(func() {
+		isTransientConsole = origTransient
+		deepLinkStdin = origStdin
+	})
+
+	isTransientConsole = func() bool { return true }
+	deepLinkStdin = strings.NewReader("\n")
+
+	const link = "datadog-bits-cli://open?conversation=0b1c2d3e-4f50-6172-8394-a5b6c7d8e9f0&org_uuid=99999999-9999-9999-9999-999999999999&site=datadoghq.eu"
+	_, stderr, err := executeForTest(t, []string{"deep-link", link})
+	if err == nil {
+		t.Fatal("expected missing login error")
+	}
+	if !strings.Contains(stderr, "bits login --org <name> --site app.datadoghq.eu") || !strings.Contains(stderr, "Press Enter to close.") {
+		t.Fatalf("transient console stderr = %q, want login hint and pause prompt", stderr)
+	}
+
+	isTransientConsole = func() bool { return false }
+	_, stderr, err = executeForTest(t, []string{"deep-link", link})
+	if err == nil {
+		t.Fatal("expected missing login error")
+	}
+	if strings.Contains(stderr, "Press Enter to close.") {
+		t.Fatalf("non-transient console unexpectedly printed pause prompt: %q", stderr)
+	}
+}
