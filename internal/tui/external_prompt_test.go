@@ -22,7 +22,7 @@ const (
 	externalReview  = " · review before pressing Enter"
 	externalShort   = "Link draft"
 	// The rows for a draft waiting to load.
-	externalWaiting     = "The link's prompt loads once the composer is empty"
+	externalWaiting     = "The link's prompt loads once the composer is empty and Bits is idle"
 	externalWaitingTiny = "Link: wait"
 )
 
@@ -156,6 +156,14 @@ func TestExternalPromptWarning(t *testing.T) {
 		{
 			name: "cleared by deleting the draft", prompt: "hi",
 			keys: func(m *Model) { press(m, tea.KeyEnd, tea.KeyBackspace, tea.KeyBackspace); typeText(m, "x") }, editor: "x",
+		},
+		{
+			// The composer still holds an attachment the draft came with.
+			name: "kept beside an attachment", prompt: "hi", warning: externalWarning + externalReview,
+			keys: func(m *Model) {
+				m.editor.AddAttachment(editor.Attachment{Type: "service", ID: "api", Label: "API"})
+				press(m, tea.KeyEnd, tea.KeyBackspace, tea.KeyBackspace)
+			},
 		},
 		{name: "cleared on send", prompt: "hello", keys: func(m *Model) { press(m, tea.KeyEnter) }, sent: []string{"hello"}},
 		{name: "indentation is sent", prompt: "    if ok {\n        run()\n    }", keys: func(m *Model) { press(m, tea.KeyEnter) }, sent: []string{"    if ok {\n        run()\n    }"}},
@@ -400,8 +408,8 @@ func TestExternalPromptLoadsWhole(t *testing.T) {
 
 // A draft waits while the composer holds anything of the user's, text or
 // attachments, and loads once it is empty, only while the conversation the
-// link opened is the active one and no fork of it is under way. The row
-// beside the composer says why it waits, even at the narrowest width.
+// link opened is the active one. The row beside the composer says why it
+// waits, even at the narrowest width.
 func TestExternalPromptWaits(t *testing.T) {
 	attachment := editor.Attachment{Type: "service", ID: "api", Label: "API"}
 	for _, tc := range []struct {
@@ -415,16 +423,6 @@ func TestExternalPromptWaits(t *testing.T) {
 		{name: "keeps an attachment", meanwhile: func(m *Model) { m.editor.Reset(); m.editor.AddAttachment(attachment) }, attachments: 1, pending: true},
 		// The draft was written for the conversation the link opened.
 		{name: "dropped by another conversation", meanwhile: func(m *Model) { _ = m.startNewConversation() }},
-		// A fork would keep the composer, and Enter would send the draft
-		// into the fork.
-		{name: "waits for a fork", meanwhile: func(m *Model) { m.editor.Reset(); m.op.kind = opFork }, pending: true},
-		{
-			name: "waits for the fork prompt", pending: true,
-			meanwhile: func(m *Model) {
-				m.editor.Reset()
-				openCommandPrompt(m, newForkPrompt([]agent.ForkPoint{{Prompt: "latest"}, {Prompt: "earlier", MessageID: "m1"}}), func(string) tea.Cmd { return nil })
-			},
-		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m := New(Config{Engine: agent.New(fake.New(), agent.Config{}), ExternalPrompt: "hello"})
@@ -448,5 +446,66 @@ func TestExternalPromptWaits(t *testing.T) {
 				t.Fatalf("sent = %q, want nothing", userTexts(m))
 			}
 		})
+	}
+}
+
+// The draft waits while Bits is busy, so the Enter that sends the user's own
+// text cannot also load the draft for a second Enter, or a key repeat, to send
+// unreviewed. It loads once the turn ends.
+func TestExternalPromptWaitsForATurn(t *testing.T) {
+	m := New(Config{Engine: agent.New(fake.New(), agent.Config{}), ExternalPrompt: "hello"})
+	_ = m.Init()
+	_, _ = m.Update(tea.PasteMsg{Content: `say("mine")`})
+	_, _ = m.Update(tea.WindowSizeMsg{Width: 80, Height: 30})
+	press(m, tea.KeyEnter)
+	if got := m.editor.Value(); got != "" || m.externalPrompt.marked || m.externalPrompt.pending == "" || warningRow(screen(m)) != externalWaiting {
+		t.Fatalf("editor = %q, marked = %t, pending = %q, row = %q; want the draft waiting for the turn", got, m.externalPrompt.marked, m.externalPrompt.pending, warningRow(screen(m)))
+	}
+	drainConversationRemote(t, m)
+	if got := m.editor.Value(); got != "hello" || !m.externalPrompt.marked {
+		t.Fatalf("editor = %q, marked = %t after the turn; want the draft loaded", got, m.externalPrompt.marked)
+	}
+	if got := userTexts(m); !slices.Equal(got, []string{`say("mine")`}) {
+		t.Fatalf("sent = %q, want only the user's text", got)
+	}
+}
+
+// A fork keeps the composer and opens another conversation, so the draft
+// waits while the fork is chosen and made, and is then dropped with the
+// conversation it was written for.
+func TestExternalPromptWaitsThroughAFork(t *testing.T) {
+	f := &fake.Fake{ContinueDir: t.TempDir()}
+	id, err := f.PushConversation(t.Context(), "Earlier", `say("one")`, `say("two")`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := New(Config{Engine: agent.New(f, agent.Config{ConversationID: id}), ExternalPrompt: "hello"})
+	_ = m.Init()
+	_, _ = m.Update(tea.PasteMsg{Content: "/fork"})
+	_, _ = m.Update(tea.WindowSizeMsg{Width: 80, Height: 30})
+	_ = m.initChat()
+	drainConversationRemote(t, m)
+	waiting := func(when string) {
+		t.Helper()
+		_, _ = m.Update(tea.WindowSizeMsg{Width: 80, Height: 30})
+		if m.editor.Value() != "" || m.externalPrompt.marked || m.externalPrompt.pending == "" {
+			t.Fatalf("%s: editor = %q, marked = %t, pending = %q; want the draft waiting", when, m.editor.Value(), m.externalPrompt.marked, m.externalPrompt.pending)
+		}
+	}
+	_, cmd := m.submit()
+	waiting("loading fork points")
+	_ = m.applyForkPoints(cmd().(forkPointsMsg))
+	if _, picking := m.commandPrompt.form.(*forkPrompt); !picking {
+		t.Fatal("/fork did not ask which prompt to fork from")
+	}
+	waiting("choosing")
+	cmd, _ = m.updateCommandPrompt(tea.KeyPressMsg{Code: tea.KeyEnter})
+	waiting("forking")
+	_, _ = m.Update(cmd())
+	drainConversationRemote(t, m)
+	_, _ = m.Update(tea.WindowSizeMsg{Width: 80, Height: 30})
+	if m.state.ConversationID == id || m.editor.Value() != "" || m.externalPrompt.pending != "" || m.externalPrompt.marked {
+		t.Fatalf("conversation = %s, editor = %q, pending = %q, marked = %t; want the fork open and the draft dropped",
+			m.state.ConversationID, m.editor.Value(), m.externalPrompt.pending, m.externalPrompt.marked)
 	}
 }

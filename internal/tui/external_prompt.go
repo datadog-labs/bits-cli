@@ -31,43 +31,42 @@ type externalPrompt struct {
 // top.
 //
 // It loads only into an empty composer, so it never replaces what the user
-// typed, pasted or attached, and never while a fork is under way, which would
-// keep the composer and send the draft into the fork. It loads whole, however
-// tall, so what the user reviews is what Enter sends.
+// typed, pasted or attached, and only while Bits is idle with no command
+// prompt open. The Enter that sends the user's text starts a turn, so it
+// cannot also load the draft for a second Enter to send unreviewed, and a
+// fork, which keeps the composer, cannot carry the draft into the fork. It
+// loads whole, however tall, so what the user reviews is what Enter sends.
 func (m *Model) syncExternalPrompt() tea.Cmd {
 	p := &m.externalPrompt
-	forking := m.op.kind == opFork
-	if m.commandPrompt != nil {
-		_, picking := m.commandPrompt.form.(*forkPrompt)
-		forking = forking || picking
-	}
-	if p.pending != "" && m.mode == ModeChat && m.editor.Empty() && !forking {
+	if p.pending != "" && m.waitingDraftLoads() {
 		cmd := m.editor.LoadDraft(editor.HistoryEntry{Text: p.pending, Caret: &textarea.Position{}})
 		p.pending, p.marked = "", true
 		return cmd
 	}
-	if m.editor.Value() == "" {
+	if m.editor.Empty() {
 		p.marked = false
 	}
 	return nil
 }
 
+// waitingDraftLoads reports whether a waiting draft may load now.
+func (m *Model) waitingDraftLoads() bool {
+	return m.mode == ModeChat && m.editor.Empty() && !m.op.busy() && m.commandPrompt == nil
+}
+
 // externalPromptLabels are the full, short and narrowest labels of the row
 // above the composer: where a marked draft came from, or why a pending one
 // waits. The narrowest fits the minimum width, so the states stay apart there
-// too. All are "" when no row shows, as while a fork holds a pending draft
-// back.
+// too. All are "" when no row shows.
 func (m *Model) externalPromptLabels() (label, short, floor string) {
 	p := m.externalPrompt
 	switch {
 	case p.marked:
 		return "Prompt from an external link", "Link draft", "Link draft"
-	case p.pending == "" || m.mode != ModeChat:
+	case p.pending == "" || m.mode != ModeChat || m.waitingDraftLoads():
 		return "", "", ""
-	case !m.editor.Empty():
-		return "The link's prompt loads once the composer is empty", "Link draft waiting", "Link: wait"
 	}
-	return "", "", ""
+	return "The link's prompt loads once the composer is empty and Bits is idle", "Link draft waiting", "Link: wait"
 }
 
 // externalPromptView is the row above the composer for an external draft, or
