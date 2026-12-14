@@ -356,3 +356,15 @@ func TestSessionLoginMetadataJSON(t *testing.T) {
 		t.Fatalf("old origin = %q", old.WebOrigin)
 	}
 }
+
+func TestDarwinKeyringCommandTooBig(t *testing.T) {
+	// overhead = 55, service = 8 ("bits-cli"), account = 13 ("oauth-session") -> 76 bytes.
+	// Remaining budget = 4020 base64 bytes = 3015 raw bytes.
+	const service, account = "bits-cli", "oauth-session"
+	if darwinKeyringCommandTooBig(service, account, 3015) {
+		t.Fatal("3015-byte payload unexpectedly exceeded 4096-byte darwin command limit")
+	}
+	if !darwinKeyringCommandTooBig(service, account, 3016) {
+		t.Fatal("3016-byte payload did not exceed 4096-byte darwin command limit")
+	}
+}
