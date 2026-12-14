@@ -186,8 +186,13 @@ func (m *Model) layout() frame {
 
 	free := m.terminal.height - chatFooterHeight - chatComposerGapHeight
 	if !f.replaced {
-		// A docked prompt sizes around a composer that typing cannot grow.
-		m.editor.SetMaxHeight(free-minimumTranscriptRows, p != nil)
+		// A docked prompt sizes around a composer that typing cannot grow:
+		// the most compact one, at a single input row.
+		limit := 1
+		if p == nil {
+			limit = free - minimumTranscriptRows
+		}
+		m.editor.SetMaxHeight(limit)
 		free -= m.editor.Height()
 		// The warning takes the gap's row, so it costs the composer and a
 		// docked prompt nothing. It counts the rows the composer hides, so

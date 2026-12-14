@@ -102,8 +102,7 @@ type Editor struct {
 	sweep         styles.BorderSweep
 	sweepWidth    int
 	sweepCached   bool
-	rowCount      rowCount     // see RowsBelow
-	chipRowCount  chipRowCount // see expandedChipRows
+	rowCount      rowCount // see RowsBelow
 }
 
 // rowCount is the number of wrapped rows value takes at width.
@@ -284,7 +283,6 @@ func (e *Editor) SetInputStyles(inputStyle styles.Input) {
 	// Vertical padding only, matching the user block: the caret sits flush left
 	// and the background fills the width.
 	e.inputStyle = inputStyle
-	e.chipRowCount = chipRowCount{} // measured in the old chip style
 	e.resizeTextarea()
 }
 
@@ -324,7 +322,6 @@ func (e *Editor) SetWidth(w int) {
 	e.width = w
 	e.widthSet = true
 	e.resizeTextarea()
-	e.leaveHiddenChip()
 }
 
 // resizeTextarea sizes the textarea to the width left inside the block frame.
@@ -336,28 +333,14 @@ func (e *Editor) resizeTextarea() {
 
 // SetMaxHeight caps the composer's rendered rows at height, scrolling longer
 // drafts, so it does not take rows the parent laid out for something else. It
-// shows between one and maxHeight input rows; compact keeps it at one, so a
-// draft cannot grow into rows a docked prompt needs. Chip rows that would
-// leave no input row fall back to the collapsed row, then to a single count,
-// which fits the shortest screen.
-func (e *Editor) SetMaxHeight(height int, compact bool) {
-	// The rows left beside the border and one input row, measured without
-	// drawing, so an unchanged fit keeps the drawn composer. Chip rows need a
-	// blank row below them; a count does not.
-	fit, room := chipsExpand, height-e.inputStyle.Block.GetVerticalFrameSize()-1
-	switch {
-	case len(e.attachments) == 0 || room >= e.expandedChipRows()+1:
-	case room >= 2:
-		fit = chipsOneRow
-	default:
-		fit = chipsCounted
-	}
-	e.fitChips(fit)
+// shows between one and maxHeight input rows, so a height at or below the
+// border and chip rows, such as 1, asks for the most compact composer.
+//
+// NOTE: the border and chip rows are never cut, so with attachment chips on
+// the shortest screen the composer can exceed height.
+func (e *Editor) SetMaxHeight(height int) {
 	chrome := e.Height() - e.ta.Height()
 	rows := min(max(1, height-chrome), maxHeight)
-	if compact {
-		rows = 1
-	}
 	if e.ta.MaxHeight == rows {
 		return
 	}
@@ -599,13 +582,8 @@ func (e *Editor) renderView() {
 		}
 		content := textarea.View()
 		if rows := e.renderChips(animated); rows != "" {
-			// A blank row keeps the chips from crowding the prompt, unless
-			// they are counted for want of rows.
-			gap := "\n\n"
-			if e.chips.fit == chipsCounted {
-				gap = "\n"
-			}
-			content = rows + gap + content
+			// A blank row keeps the chips from crowding the prompt.
+			content = rows + "\n\n" + content
 		}
 		if e.width <= 0 {
 			e.body = block.Render(content)

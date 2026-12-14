@@ -285,24 +285,16 @@ func TestExternalPromptReachableOnShortScreen(t *testing.T) {
 			}
 		}
 	}
-	// Backspace at the start of the text moves onto the last chip, which
-	// would expand the rows to show it if they fit; here they do not.
-	expand := func(m *Model) {
-		attach("alpha-service", "beta-service", "gamma-service", "delta-service", "epsilon-service", "zeta-service")(m)
-		press(m, tea.KeyBackspace)
-	}
 	for _, tc := range []struct {
 		name     string
 		external bool
 		setup    func(*Model)
 		// attachments is how the chips show; "" means no attachments.
 		attachments string
-		counted     bool // the chips show only as a count
 	}{
 		{name: "external draft", external: true},
 		{name: "external draft with attachments", external: true, setup: attach("alpha", "beta", "gamma"), attachments: "alpha"},
 		{name: "draft with attachments", setup: attach("alpha", "beta", "gamma"), attachments: "alpha"},
-		{name: "draft with many attachments", setup: expand, attachments: "alpha-service"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			prompt := ""
@@ -325,13 +317,6 @@ func TestExternalPromptReachableOnShortScreen(t *testing.T) {
 				rows := strings.Count(view, "\n") + 1
 				if rows != minimumChatHeight || !strings.Contains(view, "line "+strconv.Itoa(i)) || (warningRow(view) != "") != tc.external || !strings.Contains(view, tc.attachments) {
 					t.Fatalf("at line %d, view is %d rows, want %d with the line, the warning %t and %q:\n%s", i, rows, minimumChatHeight, tc.external, tc.attachments, view)
-				}
-			}
-			if tc.counted {
-				ctrlHome(m)
-				press(m, tea.KeyBackspace)
-				if m.editor.ChipsFocused() {
-					t.Fatal("backspace moved onto a chip the count hides")
 				}
 			}
 		})
