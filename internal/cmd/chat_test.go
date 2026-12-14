@@ -26,11 +26,19 @@ import (
 
 func TestPrintLoggedOutUsesOneSuccessMessage(t *testing.T) {
 	var out bytes.Buffer
-	if err := printLoggedOut(&out); err != nil {
+	if err := printLoggedOut(&out, ""); err != nil {
 		t.Fatal(err)
 	}
 	if got, want := out.String(), "Logged out of Bits.\n"; got != want {
 		t.Fatalf("logout output = %q, want %q", got, want)
+	}
+
+	out.Reset()
+	if err := printLoggedOut(&out, "staging"); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := out.String(), "Logged out of Bits (org \"staging\").\n"; got != want {
+		t.Fatalf("named logout output = %q, want %q", got, want)
 	}
 }
 
@@ -232,6 +240,7 @@ func TestStartupStoredOAuthEntersChatWithConversation(t *testing.T) {
 
 func TestStartupReportsTerminalResumeCommand(t *testing.T) {
 	clearStagingEnv(t)
+	t.Setenv(auth.EnvOrg, "")
 	t.Setenv("BITS_FAKE_BACKEND", "")
 	t.Setenv("DD_API_KEY", "test-api-key")
 	t.Setenv("DD_APP_KEY", "test-app-key")
@@ -253,10 +262,12 @@ func TestStartupReportsTerminalResumeCommand(t *testing.T) {
 	}{
 		{"new conversation", ChatOptions{}, nil},
 		{"invalid conversation", ChatOptions{ConversationID: "conversation-1"}, nil},
-		{"saved conversation", ChatOptions{ConversationID: id, InitialPrompt: "do not replay me"}, []string{"--conversation", id}},
-		{"Datadog only", ChatOptions{ConversationID: id, DisableLocalAccess: true}, []string{"--conversation", id, "--disable-local-access"}},
+		{"saved conversation", ChatOptions{ConversationID: id, InitialPrompt: "do not replay me"}, []string{"--org", auth.DefaultOrg, "--conversation", id}},
+		{"named org", ChatOptions{ConversationID: id, Org: "staging"}, []string{"--org", "staging", "--conversation", id}},
+		{"explicit default org", ChatOptions{ConversationID: id, Org: auth.DefaultOrg, OrgExplicit: true}, []string{"--org", auth.DefaultOrg, "--conversation", id}},
+		{"Datadog only", ChatOptions{ConversationID: id, DisableLocalAccess: true}, []string{"--org", auth.DefaultOrg, "--conversation", id, "--disable-local-access"}},
 		{"API keys", ChatOptions{ConversationID: id, AuthMode: auth.ModeAPIKey, Site: "https://api.datadoghq.eu"}, []string{"--auth", "api-key", "--site", "https://api.datadoghq.eu", "--conversation", id}},
-		{"skills and fresh session settings", ChatOptions{ConversationID: id, SkillPaths: []string{skill}, PermissionsMode: agent.ModeSkipPermissions, InferenceMode: assistant.InferenceModeFast}, []string{"--skill", skill, "--conversation", id}},
+		{"skills and fresh session settings", ChatOptions{ConversationID: id, SkillPaths: []string{skill}, PermissionsMode: agent.ModeSkipPermissions, InferenceMode: assistant.InferenceModeFast}, []string{"--skill", skill, "--org", auth.DefaultOrg, "--conversation", id}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
@@ -472,4 +483,63 @@ func TestDeepLinksReportWithoutRegistration(t *testing.T) {
 		t.Fatalf("report = %q, %v; want nothing", out.String(), err)
 	}
 	links.once.Do(func() { t.Fatal("registration could still start after report") })
+}
+
+func TestPrintResumeHintPreservesOrg(t *testing.T) {
+	const id = "3fa85f64-5717-4562-b3fc-2c963f66afa6"
+	tests := []struct {
+		name   string
+		envOrg string
+		opts   ChatOptions
+		want   string
+	}{
+		{
+			name: "default org omitted when BITS_ORG unset",
+			opts: ChatOptions{AuthMode: auth.ModeAuto, Org: auth.DefaultOrg, ConversationID: id},
+			want: "Resume this conversation with: bits --conversation " + id + "\n",
+		},
+		{
+			name:   "default org preserved when BITS_ORG set",
+			envOrg: "staging",
+			opts:   ChatOptions{AuthMode: auth.ModeAuto, Org: auth.DefaultOrg, ConversationID: id},
+			want:   "Resume this conversation with: bits --org default --conversation " + id + "\n",
+		},
+		{
+			name: "named org preserved",
+			opts: ChatOptions{AuthMode: auth.ModeAuto, Org: "staging", ConversationID: id},
+			want: "Resume this conversation with: bits --org staging --conversation " + id + "\n",
+		},
+		{
+			name: "api-key auth and site preserved",
+			opts: ChatOptions{AuthMode: auth.ModeAPIKey, Site: "https://api.datadoghq.eu", ConversationID: id},
+			want: "Resume this conversation with: bits --auth api-key --site https://api.datadoghq.eu --conversation " + id + "\n",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv(auth.EnvOrg, tt.envOrg)
+			var out bytes.Buffer
+			if err := printResumeHint(&out, tt.opts); err != nil {
+				t.Fatal(err)
+			}
+			if out.String() != tt.want {
+				t.Fatalf("got %q, want %q", out.String(), tt.want)
+			}
+		})
+	}
+}
+
+func TestStartupModelExplicitMissingNamedOrgFailsFast(t *testing.T) {
+	clearStagingEnv(t)
+	t.Setenv("BITS_FAKE_BACKEND", "")
+	t.Setenv("BITS_VIZ", "off")
+	store := stubCredentialStore{err: auth.ErrNoSession}
+	_, err := startupModelWithStore(context.Background(), ChatOptions{
+		AuthMode:    auth.ModeAuto,
+		Org:         "typo",
+		OrgExplicit: true,
+	}, store, localResources{}, nil, nil)
+	if err == nil || !strings.Contains(err.Error(), `no saved login named "typo"`) || !strings.Contains(err.Error(), "bits login --org typo") {
+		t.Fatalf("startupModelWithStore missing explicit org err = %v", err)
+	}
 }

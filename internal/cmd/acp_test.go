@@ -39,11 +39,17 @@ func (c *acpClient) RequestPermission(ctx context.Context, p acpsdk.RequestPermi
 // serveACP runs the command's server on pipes and returns a client of it,
 // initialized.
 func serveACP(t *testing.T, store auth.CredentialStore, site string, caps acpsdk.ClientCapabilities) (*acpsdk.ClientSideConnection, *acpClient, acpsdk.InitializeResponse) {
+	return serveACPForOrg(t, store, auth.DefaultOrg, false, site, caps)
+}
+
+func serveACPForOrg(t *testing.T, store auth.CredentialStore, org string, orgExplicit bool, site string, caps acpsdk.ClientCapabilities) (*acpsdk.ClientSideConnection, *acpClient, acpsdk.InitializeResponse) {
 	t.Helper()
 	inR, inW := io.Pipe()
 	outR, outW := io.Pipe()
 	served := make(chan error, 1)
-	go func() { served <- runACP(context.Background(), store, site, inR, outW, io.Discard) }()
+	go func() {
+		served <- runACP(context.Background(), store, org, orgExplicit, site, inR, outW, io.Discard)
+	}()
 	client := &acpClient{}
 	conn := acpsdk.NewClientSideConnection(client, inW, outR)
 	t.Cleanup(func() {
@@ -76,8 +82,9 @@ func TestACPLoginSignsInToTheSite(t *testing.T) {
 			switch {
 			case terminal && method.Terminal != nil:
 				// The editor appends these to the agent's own arguments,
-				// which name the site.
-				if want := []string{"--login"}; !slices.Equal(method.Terminal.Args, want) {
+				// which name the site; --org is pinned explicitly so an
+				// editor terminal with a different BITS_ORG targets this slot.
+				if want := []string{"--login", "--org", "default"}; !slices.Equal(method.Terminal.Args, want) {
 					t.Fatalf("terminal args = %q, want %q", method.Terminal.Args, want)
 				}
 				meta = method.Terminal.Meta
@@ -92,7 +99,7 @@ func TestACPLoginSignsInToTheSite(t *testing.T) {
 			if err := meta.Get("terminal-auth", &login); err != nil {
 				t.Fatal(err)
 			}
-			if want := []string{"login", "--site", "datadoghq.eu"}; !slices.Equal(login.Args, want) {
+			if want := []string{"login", "--site", "datadoghq.eu", "--org", "default"}; !slices.Equal(login.Args, want) {
 				t.Fatalf("login args = %q, want %q", login.Args, want)
 			}
 		})
@@ -169,5 +176,22 @@ func TestACPSignInKeepsAStoredLogin(t *testing.T) {
 	}
 	if store.loads != 1 || store.saves != 0 {
 		t.Fatalf("loads %d, saves %d", store.loads, store.saves)
+	}
+}
+
+func TestACPLoginIncludesNamedOrg(t *testing.T) {
+	_, _, init := serveACPForOrg(t, nil, "staging", true, "datadoghq.eu", acpsdk.ClientCapabilities{Auth: acpsdk.AuthCapabilities{Terminal: true}})
+	if len(init.AuthMethods) != 1 || init.AuthMethods[0].Terminal == nil {
+		t.Fatalf("auth methods = %+v", init.AuthMethods)
+	}
+	if want := []string{"--login", "--org", "staging"}; !slices.Equal(init.AuthMethods[0].Terminal.Args, want) {
+		t.Fatalf("terminal args = %q, want %q", init.AuthMethods[0].Terminal.Args, want)
+	}
+	var login struct{ Args []string }
+	if err := init.AuthMethods[0].Terminal.Meta.Get("terminal-auth", &login); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"login", "--site", "datadoghq.eu", "--org", "staging"}; !slices.Equal(login.Args, want) {
+		t.Fatalf("login args = %q, want %q", login.Args, want)
 	}
 }

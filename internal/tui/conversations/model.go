@@ -19,6 +19,7 @@ import (
 	"github.com/datadog-labs/bits-cli/internal/tui/components"
 	"github.com/datadog-labs/bits-cli/internal/tui/escape"
 	"github.com/datadog-labs/bits-cli/internal/tui/styles"
+	"github.com/datadog-labs/bits-cli/internal/tui/textwrap"
 )
 
 type State int
@@ -63,6 +64,7 @@ type Model struct {
 	operation    Operation
 	err          error // retained for diagnostics; never rendered directly
 	errorMessage string
+	errorWindow  components.Window
 	warning      string
 	width        int
 	height       int
@@ -313,7 +315,8 @@ func RelativeUpdatedAt(updatedAt int64, now time.Time) string {
 func (m *Model) SetError(message string, err error) {
 	m.state = StateError
 	m.err = err
-	m.errorMessage = ansi.Truncate(escape.SingleLine(message), 240, "…")
+	m.errorMessage = ansi.Truncate(escape.SingleLine(message), 512, "…")
+	m.errorWindow = components.Window{}
 }
 
 func (m *Model) SetWarning(message string) {
@@ -325,6 +328,14 @@ func (m *Model) SetSize(width, height int) {
 	m.width = max(width, 1)
 	m.height = max(height, 1)
 	m.resizeChildren()
+	if m.state == StateError && len(m.list.Items()) == 0 {
+		m.scrollError(0)
+	}
+}
+
+func (m *Model) scrollError(delta int) {
+	window := m.panel.Layout(m.width, m.height, m.panelContent()).Window
+	m.errorWindow = window.Scrolled(delta)
 }
 
 // SetStyles applies the root terminal theme without resetting picker state.
@@ -342,6 +353,22 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 		return m, nil
 	}
 	if key, ok := msg.(tea.KeyPressMsg); ok {
+		if m.state == StateError && len(m.list.Items()) == 0 {
+			switch key.String() {
+			case "up":
+				m.scrollError(-1)
+				return m, nil
+			case "down":
+				m.scrollError(1)
+				return m, nil
+			case "pgup":
+				m.scrollError(-max(1, m.errorWindow.Page))
+				return m, nil
+			case "pgdown":
+				m.scrollError(max(1, m.errorWindow.Page))
+				return m, nil
+			}
+		}
 		if m.operation == OperationOpen && m.state != StateReady && key.String() != "esc" && key.String() != "enter" {
 			return m, nil
 		}
@@ -416,7 +443,7 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 	return m, tea.Batch(searchCmd, listCmd)
 }
 
-func (m Model) View() string {
+func (m Model) panelContent() components.PanelContent {
 	content := components.PanelContent{
 		Title:          m.title(),
 		Dismiss:        "ESC x",
@@ -428,6 +455,19 @@ func (m Model) View() string {
 	if m.state == StateLoading {
 		content.CompactMessage = m.loadingLabel()
 	}
+	if m.state == StateError && len(m.list.Items()) == 0 {
+		content.Body = nil
+		content.BodyHeader = func(width int) string { return m.searchView(width) + "\n" }
+		content.ScrollableBody = func(width int) string {
+			return textwrap.WrapProseText(width, m.compactMessage(), m.theme.Feedback.Error)
+		}
+		content.BodyFooter = func(int) string {
+			return m.theme.Text.Secondary.Render("enter retry")
+		}
+		content.BodyFooterGap = 1
+		content.ScrollOffset = m.errorWindow.Offset
+		content.ScrollHint = "up/down scroll"
+	}
 	switch {
 	case m.state == StateLoading && len(m.list.Items()) > 0:
 		content.FooterLeft = m.loadingLabel()
@@ -437,7 +477,11 @@ func (m Model) View() string {
 	case m.state == StateReady && len(m.list.VisibleItems()) > 0:
 		content.FooterLeft = m.overflowHint()
 	}
-	return m.panel.View(m.width, m.height, content)
+	return content
+}
+
+func (m Model) View() string {
+	return m.panel.View(m.width, m.height, m.panelContent())
 }
 
 func (m Model) title() string {
@@ -509,7 +553,7 @@ func (m Model) panelBody(width, height int) string {
 	case StateEmpty:
 		body = joinWarning(m.theme.Text.Secondary.Render("No conversations found."), m.warning)
 	case StateError:
-		body = m.theme.Feedback.Error.Render(m.compactMessage()) + "\n\n" + m.theme.Text.Secondary.Render("enter retry")
+		body = textwrap.WrapProseText(width, m.compactMessage(), m.theme.Feedback.Error) + "\n\n" + m.theme.Text.Secondary.Render("enter retry")
 	case StateReady:
 		body = m.conversationListView(width)
 		if len(m.list.VisibleItems()) == 0 && m.search.Value() != "" {
