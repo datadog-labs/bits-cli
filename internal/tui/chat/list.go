@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"encoding/binary"
 	"hash/fnv"
-	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -363,39 +362,46 @@ func (l *List) Reset() {
 	l.follow = true
 	l.expandAll = false
 	clear(l.toggled)
-	l.forgetLocalPins()
 	l.invalidateAll()
-}
-
-// forgetLocalPins drops the pins of client-minted blocks, whose IDs restart
-// with each transcript. Server-keyed blocks keep theirs, so resuming the
-// conversation in this session still opens the files its replies named.
-func (l *List) forgetLocalPins() {
-	maps.DeleteFunc(l.pinned, func(id agent.BlockID, _ browser.Links) bool { return id.Scope == agent.ScopeLocal })
 }
 
 // pinCopies pins each copied turn of a fork to the links of the listed turn
 // it copies. The server gives the copies new message IDs, so turns are matched
-// in order by their prompt; a prompt edited on the way to the server matches
-// nothing and resolves in the current workspace.
+// in order by their prompt, among the listed turns the server answered; a
+// prompt edited on the way to the server matches nothing and resolves in the
+// current workspace. /cd runs only between turns, so any pinned reply carries
+// its turn's workspace.
 func (l *List) pinCopies(blocks []agent.Block) {
-	listed := l.items
-	var links *browser.Links // of the copied turn being walked; nil if unpinned
+	type turn struct {
+		prompt   string
+		answered bool           // the server sent a block, so it holds the prompt
+		links    *browser.Links // nil when the turn is not pinned
+	}
+	var turns []turn
+	for _, block := range l.items {
+		if prompt, ok := promptText(block); ok {
+			turns = append(turns, turn{prompt: prompt})
+			continue
+		}
+		if len(turns) == 0 || block.ID.Scope == agent.ScopeLocal {
+			continue
+		}
+		t := &turns[len(turns)-1]
+		t.answered = true
+		if links, ok := l.pinned[block.ID]; ok && t.links == nil {
+			t.links = &links
+		}
+	}
+	turns = slices.DeleteFunc(turns, func(t turn) bool { return !t.answered })
+	var links *browser.Links // of the copied turn being walked
 	for _, block := range blocks {
 		if block.ID.Scope != agent.ScopeCopied {
 			continue
 		}
 		if prompt, ok := promptText(block); ok {
 			links = nil
-			i := slices.IndexFunc(listed, func(b agent.Block) bool {
-				text, ok := promptText(b)
-				return ok && text == prompt
-			})
-			if i >= 0 {
-				if pinned, ok := l.pinned[listed[i].ID]; ok {
-					links = &pinned
-				}
-				listed = listed[i+1:]
+			if i := slices.IndexFunc(turns, func(t turn) bool { return t.prompt == prompt }); i >= 0 {
+				links, turns = turns[i].links, turns[i+1:]
 			}
 		}
 		if links != nil {
@@ -1527,8 +1533,7 @@ func (l *List) ReplaceTranscript(blocks []agent.Block, tasks []agent.Task, notic
 	l.invalidateAll()
 	clear(l.toggled)
 	clear(l.widgets)
-	l.pinCopies(blocks) // first: it reads the listed prompts' local pins
-	l.forgetLocalPins()
+	l.pinCopies(blocks)
 	l.SetTranscript(blocks, tasks, notices)
 }
 

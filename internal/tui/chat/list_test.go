@@ -1812,14 +1812,15 @@ func TestListKeepsEarlierFileLinksAfterWorkspaceChange(t *testing.T) {
 			reply(agent.ScopeMessage, "c"),
 		}, nil, nil)
 	}
-	first := []agent.Block{prompt(agent.ScopeLocal, "1", "Fix it"), reply(agent.ScopeMessage, "a")}
+	// The first attempt failed before the server saw it.
+	first := []agent.Block{prompt(agent.ScopeLocal, "1", "Fix it"), prompt(agent.ScopeLocal, "2", "Fix it"), reply(agent.ScopeMessage, "a")}
 	tests := []struct {
 		name         string
 		after        func(*List)
 		old, current int
 	}{
 		{"later reply", func(l *List) {
-			l.SetTranscript(append(slices.Clone(first), prompt(agent.ScopeLocal, "2", "Test it"), reply(agent.ScopeMessage, "b")), nil, nil)
+			l.SetTranscript(append(slices.Clone(first), prompt(agent.ScopeLocal, "3", "Test it"), reply(agent.ScopeMessage, "b")), nil, nil)
 		}, 1, 1},
 		{"fork", fork, 1, 1},
 		{"fork of the fork", func(l *List) {
@@ -1834,8 +1835,13 @@ func TestListKeepsEarlierFileLinksAfterWorkspaceChange(t *testing.T) {
 		// History keys the answer by the message ID it streamed with.
 		{"resume", func(l *List) {
 			l.Reset()
-			l.SetTranscript([]agent.Block{prompt(agent.ScopeMessage, "p", "Fix it"), first[1], prompt(agent.ScopeLocal, "1", "Test it"), reply(agent.ScopeMessage, "d")}, nil, nil)
+			l.SetTranscript([]agent.Block{prompt(agent.ScopeMessage, "p", "Fix it"), first[2], prompt(agent.ScopeLocal, "1", "Test it"), reply(agent.ScopeMessage, "d")}, nil, nil)
 		}, 1, 1},
+		{"fork of the resumed conversation", func(l *List) {
+			l.Reset()
+			l.SetTranscript([]agent.Block{prompt(agent.ScopeMessage, "p", "Fix it"), first[2]}, nil, nil)
+			l.ReplaceTranscript([]agent.Block{prompt(agent.ScopeCopied, "msg:f1#text", "Fix it"), reply(agent.ScopeCopied, "msg:f2#text")}, nil, nil)
+		}, 1, 0},
 		// The same prompt in another conversation is not the one /cd pinned.
 		{"fork of a new conversation", func(l *List) {
 			l.Reset()
