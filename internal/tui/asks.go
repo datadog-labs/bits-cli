@@ -190,9 +190,10 @@ func (m *Model) reshow() {
 }
 
 // draftOver hands the keyboard to the composer if the shown prompt is
-// docked, so the user can write a message while it waits.
+// docked, so the user can write a message while it waits. A docked prompt
+// shown in the composer's place keeps it: the composer is hidden.
 func (m *Model) draftOver() {
-	if p := m.prompt(); p != nil && p.Placement() == components.Docked {
+	if p := m.prompt(); p != nil && p.Placement() == components.Docked && !m.frame.replaced {
 		m.promptFocused = false
 	}
 }

@@ -274,7 +274,7 @@ func warningRow(view string) string {
 }
 
 // A docked approval that loses its controls to the warning's row takes the
-// composer's place and the keyboard, then hands back the composer and its
+// composer's place and all of the keyboard, then hands back the composer and its
 // warning together once the terminal grows or the approval is answered.
 func TestExternalPromptYieldsToAnApproval(t *testing.T) {
 	m := newExternalPromptModel(t, "hello", 80, 11)
@@ -297,6 +297,13 @@ func TestExternalPromptYieldsToAnApproval(t *testing.T) {
 	check("grown", false, focusPrompt)
 	_, _ = m.Update(tea.WindowSizeMsg{Width: 80, Height: 11})
 	check("short again", true, focusPrompt)
+	// The hidden composer takes no text the approval leaves unused.
+	typeText(m, "x")
+	_, _ = m.Update(tea.PasteMsg{Content: "pasted"})
+	check("typed over", true, focusPrompt)
+	if got := m.editor.Value(); got != "hello" {
+		t.Fatalf("editor = %q after typing over the approval, want the draft unchanged", got)
+	}
 	m.syncApprovals(nil)
 	check("answered", false, focusEditor)
 	if got := m.editor.Value(); got != "hello" {
