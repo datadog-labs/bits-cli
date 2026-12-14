@@ -273,82 +273,9 @@ func warningRow(view string) string {
 	return ""
 }
 
-// A docked approval that loses its controls to the warning's row takes the
-// composer's place, then hands back the composer and its warning together once
-// the terminal grows or the approval is answered. It takes the keyboard only
-// when the user moves it there: Enter meant for the draft must not answer an
-// approval that appeared in its place, and keys it leaves unused must not edit
-// the hidden draft.
-func TestExternalPromptYieldsToAnApproval(t *testing.T) {
-	m := newExternalPromptModel(t, "hello", 80, 11)
-	m.syncApprovals([]agent.Block{animToolBlock(agent.ToolAwaitingApproval)})
-	decisions := stubDecisions(m, func(int) bool { return true })
-	check := func(when string, replaced bool, want focus) {
-		t.Helper()
-		m.relayout()
-		view := screen(m)
-		warned := warningRow(view) != ""
-		if m.frame.replaced != replaced || m.frame.tooSmall || warned == replaced || m.focus() != want || !m.externalPrompt.marked {
-			t.Fatalf("%s: replaced = %t, too small = %t, warning = %t, focus = %v, marked = %t; want replaced %t, focus %v:\n%s",
-				when, m.frame.replaced, m.frame.tooSmall, warned, m.focus(), m.externalPrompt.marked, replaced, want, view)
-		}
-		if got := m.editor.Value(); got != "hello" || len(*decisions) != 0 || len(userTexts(m)) != 0 {
-			t.Fatalf("%s: editor = %q, decisions = %v, sent = %q; want the draft untouched and nothing answered", when, got, *decisions, userTexts(m))
-		}
-	}
-	check("short", true, focusEditor)
-	if view := screen(m); !strings.Contains(view, draftingHint) {
-		t.Fatalf("approval in the composer's place does not say how to answer it:\n%s", view)
-	}
-	press(m, tea.KeyEnter)
-	typeText(m, "x")
-	_, _ = m.Update(tea.PasteMsg{Content: "pasted"})
-	check("typed over", true, focusEditor)
-	_, _ = m.Update(tea.WindowSizeMsg{Width: 80, Height: 12})
-	check("grown", false, focusEditor)
-	_, _ = m.Update(tea.WindowSizeMsg{Width: 80, Height: 11})
-	check("short again", true, focusEditor)
-	// Tab moves the keyboard to the approval, as over any draft; text it
-	// leaves unused then stays with it, since the composer is hidden.
-	press(m, tea.KeyTab)
-	typeText(m, "x")
-	_, _ = m.Update(tea.PasteMsg{Content: "pasted"})
-	check("focused", true, focusPrompt)
-	press(m, tea.KeyEnter)
-	if !slices.Equal(*decisions, []agent.ApprovalDecision{agent.ApprovalAllowOnce}) {
-		t.Fatalf("decisions = %v after tab and enter, want allow once", *decisions)
-	}
-	if got := m.editor.Value(); got != "hello" || m.frame.replaced || !m.externalPrompt.marked {
-		t.Fatalf("editor = %q, replaced = %t, marked = %t after answering; want the draft back under its warning", got, m.frame.replaced, m.externalPrompt.marked)
-	}
-}
-
-// An approval that only fits in the composer's place keeps its scrolling
-// across redraws: trying the docked slot first must not reset it.
-func TestExternalPromptKeepsTheYieldedApprovalScrolled(t *testing.T) {
-	m := newExternalPromptModel(t, "hello", 80, 16)
-	m.syncApprovals([]agent.Block{{
-		ID:   agent.BlockID{Scope: agent.ScopeTool, Key: "call-1"},
-		Kind: assistant.KindToolCall,
-		Tool: &agent.ToolBlock{Name: "run", Status: agent.ToolAwaitingApproval, Approval: &agent.ApprovalPrompt{
-			Title: "Run it?", Detail: strings.TrimSpace(strings.Repeat("word ", 300)),
-		}},
-	}})
-	m.relayout()
-	if !m.frame.replaced || !strings.Contains(ansi.Strip(m.frame.promptView), "pgup/pgdown scroll") {
-		t.Fatalf("replaced = %t, want a scrolling approval in the composer's place:\n%s", m.frame.replaced, ansi.Strip(m.frame.promptView))
-	}
-	_, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyPgDown})
-	m.relayout()
-	if offset := m.shown.(*approvalAsk).panel.window.Offset; offset == 0 {
-		t.Fatalf("offset = 0 after pgdown and a redraw, want the page kept:\n%s", ansi.Strip(m.frame.promptView))
-	}
-}
-
-// On the shortest screen the warning's row comes out of the composer's, so
-// every line of a draft scrolls into view and the frame fits the terminal.
-// Attachments shrink to a count rather than push the draft off the screen,
-// for any draft, and are not left selectable while hidden.
+// On the shortest screen the warning takes the gap's row, so a marked draft,
+// attachments and all, lays out as any draft does: every line scrolls into
+// view and the frame fits the terminal.
 func TestExternalPromptReachableOnShortScreen(t *testing.T) {
 	ctrlHome := func(m *Model) { _, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyHome, Mod: tea.ModCtrl}) }
 	attach := func(labels ...string) func(*Model) {
@@ -373,7 +300,7 @@ func TestExternalPromptReachableOnShortScreen(t *testing.T) {
 		counted     bool // the chips show only as a count
 	}{
 		{name: "external draft", external: true},
-		{name: "external draft with attachments", external: true, setup: attach("alpha", "beta", "gamma"), attachments: "3 attachments", counted: true},
+		{name: "external draft with attachments", external: true, setup: attach("alpha", "beta", "gamma"), attachments: "alpha"},
 		{name: "draft with attachments", setup: attach("alpha", "beta", "gamma"), attachments: "alpha"},
 		{name: "draft with many attachments", setup: expand, attachments: "alpha-service"},
 	} {
@@ -512,8 +439,8 @@ func TestExternalPromptWaitsBesideRestoredHistory(t *testing.T) {
 		t.Fatal("history did not restore")
 	}
 	view := screen(m)
-	if got := ansi.Strip(m.frame.warningView); m.frame.warning.Empty() || !strings.Contains(got, externalTooLongShort) || warningRow(view) != externalTooLongShort {
-		t.Fatalf("warning %v = %q, want %q beside the composer:\n%s", m.frame.warning, got, externalTooLongShort, view)
+	if got := ansi.Strip(m.frame.warningView); !strings.Contains(got, externalTooLongShort) || warningRow(view) != externalTooLongShort {
+		t.Fatalf("warning = %q, want %q beside the composer:\n%s", got, externalTooLongShort, view)
 	}
 }
 

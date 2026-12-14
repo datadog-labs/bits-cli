@@ -232,32 +232,30 @@ func (a *approvalPrompt) Layout(slot components.Slot) (string, bool) {
 		TinyMessage: "Resize terminal to approve",
 	}
 	layout := a.panel.Layout(width, slot.Height, content)
+	a.window = layout.Window
 	// Centered by hand so the choices' offset is the one drawn, not a copy of
 	// lipgloss.PlaceHorizontal's rounding.
 	offset := image.Pt((width-lipgloss.Width(layout.View))/2, 0)
-	view := lipgloss.PlaceHorizontal(width, lipgloss.Left, lipgloss.NewStyle().MarginLeft(offset.X).Render(layout.View))
-	// The panel may measure a form it then rejects, so the window and the
-	// choices are committed only for a form that can be answered. The host
-	// shows a resize hint instead of any other, and may try a slot too small
-	// before the one it shows: that try must not scroll the body back.
-	body := layout.Body.Add(offset)
-	if body.Dx() == 0 || width < approvalMinWidth {
-		return view, false
-	}
-	a.window = layout.Window
 	a.dismiss = layout.Dismiss.Add(offset)
-	row := a.fitChoices(body.Dx())
-	a.choices.Selected = row.selected
-	// The choice row and its disclaimer row end the body in both forms
-	// (see actions); a row truncated to fit loses the clicks it hides.
-	origin := image.Pt(body.Min.X, body.Max.Y-2)
-	_, rects := components.JoinButtons(a.choiceChips(row, focused))
-	placed := make([]components.PlacedButton[int], 0, len(rects))
-	for n, rect := range rects {
-		placed = append(placed, components.PlacedButton[int]{Key: row.visible[n], At: rect.Add(origin).Intersect(body)})
+	// The panel may measure a form it then rejects, so the choices are
+	// committed only for the form that showed; the one-line fallback shows
+	// none.
+	body := layout.Body.Add(offset)
+	var placed []components.PlacedButton[int]
+	if body.Dx() > 0 {
+		row := a.fitChoices(body.Dx())
+		a.choices.Selected = row.selected
+		// The choice row and its disclaimer row end the body in both forms
+		// (see actions); a row truncated to fit loses the clicks it hides.
+		origin := image.Pt(body.Min.X, body.Max.Y-2)
+		_, rects := components.JoinButtons(a.choiceChips(row, focused))
+		for n, rect := range rects {
+			placed = append(placed, components.PlacedButton[int]{Key: row.visible[n], At: rect.Add(origin).Intersect(body)})
+		}
 	}
 	a.choices.Place(placed, focused)
-	return view, true
+	view := lipgloss.PlaceHorizontal(width, lipgloss.Left, lipgloss.NewStyle().MarginLeft(offset.X).Render(layout.View))
+	return view, body.Dx() > 0 && width >= approvalMinWidth
 }
 
 // choiceRow is the choice row that fits a width: the visible choices, the

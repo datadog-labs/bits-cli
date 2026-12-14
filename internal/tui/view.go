@@ -84,9 +84,8 @@ func (m *Model) View() tea.View {
 
 // frame is the chat layout built once per update and shared by drawing and hit-testing.
 //
-// Rows stack as transcript, queue, prompt, gap, warning, composer, tray, and
-// footer. A replacing prompt occupies the composer slot, warning included, and
-// dims the transcript.
+// Rows stack as transcript, queue, prompt, gap, composer, tray, and footer. A
+// replacing prompt occupies the composer slot and dims the transcript.
 // The tray shows while background work runs, in every mode.
 type frame struct {
 	transcript  image.Rectangle
@@ -94,9 +93,8 @@ type frame struct {
 	queueView   string
 	prompt      image.Rectangle
 	composerGap image.Rectangle
-	// warning flags an external draft in or waiting for the composer; see
-	// externalPrompt.
-	warning     image.Rectangle
+	// warningView flags an external draft in or waiting for the composer in
+	// the gap's row; see externalPrompt.
 	warningView string
 	composer    image.Rectangle
 	tray        image.Rectangle
@@ -135,7 +133,7 @@ const (
 	regionPrompt
 	regionQueue
 	regionComposer
-	regionChrome // the gap, warning, tray, and footer around the composer
+	regionChrome // the gap, tray, and footer around the composer
 )
 
 // at reports which region of the frame contains p, and p relative to that
@@ -168,8 +166,9 @@ func (f frame) inputTop() int {
 	if f.replaced {
 		return f.prompt.Min.Y
 	}
-	if !f.warning.Empty() {
-		return f.warning.Min.Y
+	// The warning in the gap belongs with the composer it flags.
+	if f.warningView != "" {
+		return f.composerGap.Min.Y
 	}
 	return f.composer.Min.Y
 }
@@ -178,44 +177,21 @@ func (f frame) inputTop() int {
 // bottom-up. The tray sits below the composer but ranks below the prompt: it
 // keeps one row while a prompt is sized and takes what the prompt leaves.
 func (m *Model) layout() frame {
-	p := m.prompt()
-	replaced := p != nil && p.Placement() == components.ReplacesInput
-	f := m.layoutInput(p, replaced)
-	// An external draft's warning row must not cost a docked prompt its
-	// controls: the prompt takes the input slot instead, hiding the composer
-	// and its warning until it is answered or the terminal grows. The
-	// keyboard stays where it was, as for any docked prompt; while it is on
-	// the hidden composer, keys go only to the prompt (see handleEditorKey).
-	if f.tooSmall && p != nil && !replaced && !f.warning.Empty() {
-		if instead := m.layoutInput(p, true); !instead.tooSmall {
-			f = instead
-		}
-	}
-	return f
-}
-
-// layoutInput lays out the frame with p, if any, docked above the composer or
-// replacing it.
-func (m *Model) layoutInput(p components.Prompt, replaced bool) frame {
 	var f frame
-	answerable := true
-	f.replaced = replaced
+	p, answerable := m.prompt(), true
+	f.replaced = p != nil && p.Placement() == components.ReplacesInput
 	tasks := taskLines(m.state.Tasks)
 	// Every surface leaves the transcript at least a row.
 	const minimumTranscriptRows = 1
 
 	free := m.terminal.height - chatFooterHeight - chatComposerGapHeight
 	if !f.replaced {
-		// The warning's row is reserved before the composer is sized, so a
-		// draft scrolls within the rows that are left and every row of it
-		// stays reachable.
-		if label, _, _ := m.externalPromptLabels(); label != "" {
-			free -= warningRows
-		}
 		// A docked prompt sizes around a composer that typing cannot grow.
 		m.editor.SetMaxHeight(free-minimumTranscriptRows, p != nil)
 		free -= m.editor.Height()
-		// The warning counts the rows the composer hides, so it follows it.
+		// The warning takes the gap's row, so it costs the composer and a
+		// docked prompt nothing. It counts the rows the composer hides, so
+		// it follows the composer's sizing.
 		f.warningView = m.externalPromptView()
 	}
 	if p != nil {
@@ -241,9 +217,6 @@ func (m *Model) layoutInput(p components.Prompt, replaced bool) frame {
 	}
 	if !f.replaced {
 		f.composer = take(m.editor.Height())
-		if f.warningView != "" {
-			f.warning = take(warningRows)
-		}
 		f.composerGap = take(chatComposerGapHeight)
 	}
 	if f.promptView != "" {
@@ -312,10 +285,6 @@ func (m *Model) layoutPopup() (string, image.Rectangle) {
 	case focusExitCard:
 		return m.layoutExitCard()
 	case focusEditor:
-		// A docked prompt in the composer's place hides its menu with it.
-		if m.frame.replaced {
-			return "", image.Rectangle{}
-		}
 		return m.aboveInput(m.editor.MenuView(), m.editor.ContentOffset())
 	case focusPrompt, focusPicker, focusStatus:
 	}
@@ -362,10 +331,10 @@ func (m *Model) chatViewBase(transcript string) string {
 	if m.frame.promptView != "" {
 		sections = append(sections, m.frame.promptView)
 	}
-	sections = append(sections, gap...)
 	if m.frame.warningView != "" {
-		sections = append(sections, m.frame.warningView)
+		gap = []string{m.frame.warningView}
 	}
+	sections = append(sections, gap...)
 	sections = append(sections, m.editor.View())
 	sections = append(sections, tray...)
 	sections = append(sections, m.chatFooter())

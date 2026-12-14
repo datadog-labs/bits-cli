@@ -28,9 +28,6 @@ type externalPrompt struct {
 	refusedWidth int
 }
 
-// warningRows is the height of externalPromptView, which truncates to a row.
-const warningRows = 1
-
 // syncExternalPrompt fills the composer with the pending draft once chat
 // shows, which after a startup login is the handoff, and clears the mark once
 // the composer is empty. The draft opens at its start, so it reads from the
