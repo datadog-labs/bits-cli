@@ -88,9 +88,6 @@ func (e *Engine) watch(ctx context.Context, seq uint64, follower TaskBackend, co
 			// Server closes idle streams; re-attach after reconnectBase.
 			failures, delay = 0, reconnectBase
 		default:
-			if live {
-				failures = 0
-			}
 			failures++
 			var retry bool
 			if delay, retry = reconnectDelay(err, failures, replayed, refreshes); !retry {

@@ -199,6 +199,8 @@ func TestReconnectKeepsErrorFromInterruptedReplay(t *testing.T) {
 	client := &assistant.Client{BaseURL: server.URL, HTTPClient: server.Client()}
 	e := New(client, Config{Reconnect: true})
 	defer e.Close()
+	// Isolate the turn's own reconnect from the post-turn idle watcher.
+	e.do(func() { e.watchRefused = true })
 
 	events := drain(t, e, TurnInput{Message: "hi"})
 	end := events[len(events)-1]

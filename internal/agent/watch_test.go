@@ -22,6 +22,7 @@ type watchBackend struct {
 	history      []assistant.Message
 	replays      [][]assistant.Message
 	errs         []error
+	liveErrs     []error
 	gate         <-chan struct{}
 	liveCh       <-chan assistant.Message
 	eofStep      int
@@ -64,6 +65,9 @@ func (b *watchBackend) Subscribe(ctx context.Context, id string, _ assistant.Sub
 	}
 	if err := fn(assistant.AssistantMessage(assistant.ContentReplayComplete, assistant.Content{Type: assistant.ContentReplayComplete})); err != nil || step == b.eofStep {
 		return err
+	}
+	if step <= len(b.liveErrs) && b.liveErrs[step-1] != nil {
+		return b.liveErrs[step-1]
 	}
 	for {
 		select {
@@ -573,7 +577,7 @@ func TestWatchLifecycleRetryAndGating(t *testing.T) {
 	for _, tc := range []struct {
 		name                                        string
 		noReconnect, duplex, refreshes, install, ro bool
-		errs                                        []error
+		errs, liveErrs                              []error
 		hist                                        []assistant.Message
 		wantSubs                                    int32
 		wantWait                                    time.Duration
@@ -585,11 +589,12 @@ func TestWatchLifecycleRetryAndGating(t *testing.T) {
 		{name: "read-only", install: true, ro: true, hist: []assistant.Message{wUser("u1", "hi")}},
 		{name: "empty", install: true},
 		{name: "backoff and Retry-After", errs: []error{errors.New("net"), &assistant.APIError{StatusCode: http.StatusTooManyRequests, RetryAfter: 5 * time.Second}}, wantSubs: 3, wantWait: reconnectBase + 5*time.Second},
+		{name: "post-replay error backs off", liveErrs: []error{errors.New("drop1"), errors.New("drop2"), errors.New("drop3")}, wantSubs: 4, wantWait: reconnectBase + 2*reconnectBase + 4*reconnectBase},
 		{name: "401 with refresher", refreshes: true, errs: []error{&assistant.APIError{StatusCode: http.StatusUnauthorized}}, wantSubs: 2, wantWait: reconnectBase},
 		{name: "403 refuses", errs: []error{&assistant.APIError{StatusCode: http.StatusForbidden}}, wantSubs: 1, wantWait: reconnectMax * 2},
 	} {
 		syncRun(t, tc.name, func(t *testing.T) {
-			b := &watchBackend{rejectErr: tc.rejectErr, history: tc.hist, refreshes: tc.refreshes, errs: tc.errs, replays: [][]assistant.Message{{wUser("u1", "hi")}}}
+			b := &watchBackend{rejectErr: tc.rejectErr, history: tc.hist, refreshes: tc.refreshes, errs: tc.errs, liveErrs: tc.liveErrs, replays: [][]assistant.Message{{wUser("u1", "hi")}}}
 			var backend Backend = b
 			if tc.duplex {
 				backend = &duplexWatchBackend{b}
