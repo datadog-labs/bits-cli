@@ -30,50 +30,53 @@ func (m *Model) submit() (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	}
-	// A draft from outside Bits is sent as text, so a link cannot run a
-	// command, skill or exit for the user.
+	if text == "" {
+		text = " "
+	}
+
+	var skillInvocation *agent.SkillInvocation
+	var library, libraryArguments string
+	var libraryInvocation bool
+	// A draft from outside Bits is sent as text, as reviewed, so a link
+	// cannot run a command, skill or exit for the user, and trimming cannot
+	// strip, say, a code snippet's indentation.
 	//
 	// NOTE: a sent external draft recalled from history is unmarked and parsed
 	// as usual. That takes a deliberate recall, and full access still asks
 	// for confirmation.
 	external := m.externalPrompt.marked
-	if !external && len(attachments) == 0 && isExitWord(raw) {
-		m.openExitCard()
-		return m, nil
-	}
-	switch {
-	case text == "":
-		text = " "
-	case external:
-		// Sent as reviewed: trimming would strip, say, a code snippet's
-		// indentation.
-		text = raw
-	}
-
-	var skillInvocation *agent.SkillInvocation
-	library, libraryArguments, libraryInvocation := parseSkillsLibraryInvocation(raw)
-	libraryInvocation = libraryInvocation && !external
-	if libraryInvocation && library == "" {
-		return m, m.openSkillsLibrary()
-	}
-	if libraryInvocation || external {
-		// Resolved after the busy guard below, or sent as text.
-	} else if name, arguments, ok := parseClientSkillInvocation(raw); ok {
-		skillInvocation = &agent.SkillInvocation{Name: name, Arguments: arguments}
-		text = raw
-	} else if short, arguments, ok := m.skillsLibrary.sentInvocation(raw); ok {
-		library, libraryArguments, libraryInvocation = short, arguments, true
-	} else if name, argument, ok := parseCommand(raw); ok {
-		if definition, known := lookupCommand(name); known && definition.id == commandSkillsLibrary {
-			return m, m.openSkillsLibrary()
-		} else if !known {
-			if wait, ok := m.awaitSkillsLibrary(); ok {
-				return m, wait
-			}
+	if external {
+		if strings.TrimSpace(raw) != "" {
+			text = raw
 		}
-		m.editor.Reset()
-		m.stopEntitySearch()
-		return m.dispatchCommand(name, argument)
+	} else {
+		if len(attachments) == 0 && isExitWord(raw) {
+			m.openExitCard()
+			return m, nil
+		}
+		library, libraryArguments, libraryInvocation = parseSkillsLibraryInvocation(raw)
+		if libraryInvocation && library == "" {
+			return m, m.openSkillsLibrary()
+		}
+		if libraryInvocation {
+			// Resolved after the busy guard below.
+		} else if name, arguments, ok := parseClientSkillInvocation(raw); ok {
+			skillInvocation = &agent.SkillInvocation{Name: name, Arguments: arguments}
+			text = raw
+		} else if short, arguments, ok := m.skillsLibrary.sentInvocation(raw); ok {
+			library, libraryArguments, libraryInvocation = short, arguments, true
+		} else if name, argument, ok := parseCommand(raw); ok {
+			if definition, known := lookupCommand(name); known && definition.id == commandSkillsLibrary {
+				return m, m.openSkillsLibrary()
+			} else if !known {
+				if wait, ok := m.awaitSkillsLibrary(); ok {
+					return m, wait
+				}
+			}
+			m.editor.Reset()
+			m.stopEntitySearch()
+			return m.dispatchCommand(name, argument)
+		}
 	}
 	// Only a turn accepts prompts behind it; other operations and a pending
 	// follow-up keep the draft.

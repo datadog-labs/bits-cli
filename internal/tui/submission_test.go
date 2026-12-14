@@ -267,6 +267,49 @@ func TestEscapeKeepsAQueuedLinkDraftMarked(t *testing.T) {
 	}
 }
 
+// heldBackend holds every turn until the test releases it or stops it.
+type heldBackend struct {
+	started chan struct{}
+	release chan struct{}
+}
+
+func (b *heldBackend) Send(ctx context.Context, _ any, _ assistant.SendOptions, _ func(assistant.AssistantResponse) error) (string, error) {
+	b.started <- struct{}{}
+	select {
+	case <-b.release:
+		return "c", nil
+	case <-ctx.Done():
+		return "c", ctx.Err()
+	}
+}
+
+// A queued link draft that was sent marks nothing a stopped turn later
+// returns to the composer.
+func TestEscapeDoesNotMarkATypedPromptQueuedAfterASentLinkDraft(t *testing.T) {
+	b := &heldBackend{started: make(chan struct{}), release: make(chan struct{})}
+	engine := agent.New(b, agent.Config{})
+	t.Cleanup(engine.Close)
+	m := New(Config{Engine: engine})
+	m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+	enter := tea.KeyPressMsg{Code: tea.KeyEnter}
+	setConversationInput(m, "first")
+	m.Update(enter)
+	waitSignal(t, b.started)
+	setConversationInput(m, "from a link")
+	m.externalPrompt.marked = true
+	m.Update(enter)
+	// The first turn ends and the run sends the link draft.
+	b.release <- struct{}{}
+	waitSignal(t, b.started)
+	setConversationInput(m, "later")
+	m.Update(enter)
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
+	drainConversationRemote(t, m)
+	if got := m.editor.Value(); got != "later" || m.externalPrompt.marked {
+		t.Fatalf("draft = %q, marked = %t; want the typed prompt back unmarked", got, m.externalPrompt.marked)
+	}
+}
+
 // Prompts that one draft cannot carry stay queued and paused, and the draft
 // untouched.
 func TestEscapeKeepsPromptsADraftCannotCarry(t *testing.T) {
