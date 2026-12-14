@@ -1812,17 +1812,41 @@ func TestListKeepsEarlierFileLinksAfterWorkspaceChange(t *testing.T) {
 			reply(agent.ScopeMessage, "c"),
 		}, nil, nil)
 	}
-	// The first attempt failed before the server saw it.
-	first := []agent.Block{prompt(agent.ScopeLocal, "1", "Fix it"), prompt(agent.ScopeLocal, "2", "Fix it"), reply(agent.ScopeMessage, "a")}
+	// "Fix it" got no reply the first time and was repeated. "Test it" failed
+	// before the server saw it, and a background task reported in after it.
+	first := []agent.Block{
+		prompt(agent.ScopeLocal, "1", "Fix it"),
+		prompt(agent.ScopeLocal, "2", "Fix it"),
+		reply(agent.ScopeMessage, "a"),
+		prompt(agent.ScopeLocal, "3", "Test it"),
+		block(agent.ScopeMessage, "t", assistant.RoleAssistant, "Task done."),
+	}
 	tests := []struct {
 		name         string
 		after        func(*List)
 		old, current int
 	}{
 		{"later reply", func(l *List) {
-			l.SetTranscript(append(slices.Clone(first), prompt(agent.ScopeLocal, "3", "Test it"), reply(agent.ScopeMessage, "b")), nil, nil)
+			l.SetTranscript(append(slices.Clone(first), prompt(agent.ScopeLocal, "4", "Test it"), reply(agent.ScopeMessage, "b")), nil, nil)
+		}, 1, 1},
+		{"fork after retrying in the new workspace", func(l *List) {
+			l.SetTranscript(append(slices.Clone(first), prompt(agent.ScopeLocal, "4", "Test it"), reply(agent.ScopeMessage, "b")), nil, nil)
+			l.ReplaceTranscript([]agent.Block{
+				prompt(agent.ScopeCopied, "msg:h1#text", "Fix it"),
+				reply(agent.ScopeCopied, "msg:h2#text"),
+				prompt(agent.ScopeCopied, "msg:h3#text", "Test it"),
+				reply(agent.ScopeCopied, "msg:h4#text"),
+			}, nil, nil)
 		}, 1, 1},
 		{"fork", fork, 1, 1},
+		// The server kept the unanswered attempt.
+		{"fork with a saved unanswered prompt", func(l *List) {
+			l.ReplaceTranscript([]agent.Block{
+				prompt(agent.ScopeCopied, "msg:g1#text", "Fix it"),
+				prompt(agent.ScopeCopied, "msg:g2#text", "Fix it"),
+				reply(agent.ScopeCopied, "msg:g3#text"),
+			}, nil, nil)
+		}, 1, 0},
 		{"fork of the fork", func(l *List) {
 			fork(l)
 			l.ReplaceTranscript([]agent.Block{
