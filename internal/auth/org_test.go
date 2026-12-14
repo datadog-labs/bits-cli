@@ -506,7 +506,7 @@ func TestListCandidateOrgsAndResolveByUUID(t *testing.T) {
 	if err := os.Mkdir(nonRegular, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := loadSessionFile(nonRegular, true); !errors.Is(err, ErrSessionCorrupt) {
-		t.Fatalf("loadSessionFile(dir) = %v, want ErrSessionCorrupt", err)
+	if _, err := loadSessionFile(nonRegular, true); err == nil || errors.Is(err, ErrSessionCorrupt) || !strings.Contains(err.Error(), "not a regular file") {
+		t.Fatalf("loadSessionFile(dir) = %v, want non-corrupt read error", err)
 	}
 }
