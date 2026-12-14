@@ -30,7 +30,14 @@ func (m *Model) submit() (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	}
-	if len(attachments) == 0 && isExitWord(raw) {
+	// A draft from outside Bits is sent as text, so a link cannot run a
+	// command, skill or exit for the user.
+	//
+	// NOTE: a sent external draft recalled from history is unmarked and parsed
+	// as usual. That takes a deliberate recall, and full access still asks
+	// for confirmation.
+	external := m.externalPrompt.marked
+	if !external && len(attachments) == 0 && isExitWord(raw) {
 		m.openExitCard()
 		return m, nil
 	}
@@ -40,11 +47,12 @@ func (m *Model) submit() (tea.Model, tea.Cmd) {
 
 	var skillInvocation *agent.SkillInvocation
 	library, libraryArguments, libraryInvocation := parseSkillsLibraryInvocation(raw)
+	libraryInvocation = libraryInvocation && !external
 	if libraryInvocation && library == "" {
 		return m, m.openSkillsLibrary()
 	}
-	if libraryInvocation {
-		// Resolved after the busy guard below.
+	if libraryInvocation || external {
+		// Resolved after the busy guard below, or sent as text.
 	} else if name, arguments, ok := parseClientSkillInvocation(raw); ok {
 		skillInvocation = &agent.SkillInvocation{Name: name, Arguments: arguments}
 		text = raw

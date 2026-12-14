@@ -79,12 +79,17 @@ func resolveDeepLinkOptions(link deeplink.Link, org string, orgExplicit bool) (C
 		}
 		resolved, matches, err := auth.ResolveOrgByUUID(link.OrgUUID, preferred)
 		if err != nil {
+			// A link with only a draft opens a new conversation.
+			open := "bits --org <name>"
+			if link.Conversation != "" {
+				open += " --conversation " + link.Conversation
+			}
 			switch {
 			case errors.Is(err, auth.ErrAmbiguousOrg):
-				return ChatOptions{}, fmt.Errorf("multiple saved logins match this link (%s); run `bits --org <name> --conversation %s`",
-					strings.Join(matches, ", "), link.Conversation)
+				return ChatOptions{}, fmt.Errorf("multiple saved logins match this link (%s); run `%s`",
+					strings.Join(matches, ", "), open)
 			case errors.Is(err, auth.ErrNoMatchingOrg):
-				manualOpen := fmt.Sprintf("If you already have a login for this org, run `bits --org <name> --conversation %s`.", link.Conversation)
+				manualOpen := fmt.Sprintf("If you already have a login for this org, run `%s`.", open)
 				if link.Site != "" {
 					loginSite := auth.LoginHintSite(link.Site)
 					if loginSite == "" {
@@ -112,6 +117,7 @@ func resolveDeepLinkOptions(link deeplink.Link, org string, orgExplicit bool) (C
 		NoInteractiveLogin: targeted,
 		PermissionsMode:    agent.ModeManual,
 		ConversationID:     link.Conversation,
+		ExternalPrompt:     link.DraftPrompt,
 	}), nil
 }
 

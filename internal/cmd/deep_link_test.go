@@ -26,24 +26,34 @@ func TestDeepLinkStartsInManualPermissions(t *testing.T) {
 	t.Setenv("DD_API_KEY", "")
 	t.Setenv("DD_APP_KEY", "")
 	const id = "0b1c2d3e-4f50-6172-8394-a5b6c7d8e9f0"
-	store := &observedStore{err: errors.New("must not load")}
-	opts, err := deepLinkOptions(deeplink.Link{Conversation: id})
-	if err != nil {
-		t.Fatal(err)
-	}
-	engine, err := newEngine(context.Background(), opts, nil, store)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(engine.Close)
-	if store.loads != 0 {
-		t.Fatalf("store loads = %d, want the fake backend", store.loads)
-	}
-	if got := engine.PermissionsMode(); got != agent.ModeManual {
-		t.Fatalf("permissions mode = %q, want %q", got, agent.ModeManual)
-	}
-	if got := engine.State().ConversationID; got != id {
-		t.Fatalf("conversation ID = %q, want %q", got, id)
+	// A link with only a draft starts a new conversation.
+	for _, link := range []deeplink.Link{
+		{Conversation: id, DraftPrompt: "/permissions skip-permissions"},
+		{DraftPrompt: "/permissions skip-permissions"},
+	} {
+		store := &observedStore{err: errors.New("must not load")}
+		opts, err := deepLinkOptions(link)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The link's prompt is only a draft, never the prompt sent at startup.
+		if opts.InitialPrompt != "" || opts.ExternalPrompt != link.DraftPrompt {
+			t.Fatalf("initial prompt = %q, external prompt = %q; want only the link's draft", opts.InitialPrompt, opts.ExternalPrompt)
+		}
+		engine, err := newEngine(context.Background(), opts, nil, store)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(engine.Close)
+		if store.loads != 0 {
+			t.Fatalf("store loads = %d, want the fake backend", store.loads)
+		}
+		if got := engine.PermissionsMode(); got != agent.ModeManual {
+			t.Fatalf("permissions mode = %q, want %q", got, agent.ModeManual)
+		}
+		if got := engine.State().ConversationID; got != link.Conversation {
+			t.Fatalf("conversation ID = %q, want %q", got, link.Conversation)
+		}
 	}
 }
 
@@ -199,6 +209,15 @@ func TestDeepLinkResolvesOrgTarget(t *testing.T) {
 	if _, err := deepLinkOptions(deeplink.Link{Conversation: convID, OrgUUID: sameOrg, Site: "datadoghq.com"}); err == nil ||
 		!strings.Contains(err.Error(), "admin, readonly") || !strings.Contains(err.Error(), "--conversation "+convID) {
 		t.Fatalf("ambiguous error = %v, want aliases and conversation hint", err)
+	}
+
+	if _, err := deepLinkOptions(deeplink.Link{OrgUUID: sameOrg, DraftPrompt: "hello"}); err == nil ||
+		!strings.Contains(err.Error(), "admin, readonly") || !strings.Contains(err.Error(), "run `bits --org <name>`") {
+		t.Fatalf("ambiguous draft-only error = %v, want aliases and a hint without a conversation", err)
+	}
+	opts, err = deepLinkOptions(deeplink.Link{OrgUUID: us3Org, DraftPrompt: "hello"})
+	if err != nil || opts.Org != "staging" || opts.ConversationID != "" || opts.ExternalPrompt != "hello" {
+		t.Fatalf("resolved draft-only staging = (%+v, %v)", opts, err)
 	}
 
 	if _, err := deepLinkOptions(deeplink.Link{Conversation: convID, OrgUUID: "99999999-9999-9999-9999-999999999999", Site: "datadoghq.eu"}); err == nil ||
