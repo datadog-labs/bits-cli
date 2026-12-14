@@ -76,7 +76,7 @@ func SkillDirs(workspace string, dirs []string) ([]string, error) {
 func UnreadableSkillDirs(dirs []string) []error {
 	var errs []error
 	for _, dir := range dirs {
-		f, err := os.Open(dir)
+		f, err := os.Open(dirOnly(dir))
 		if err == nil {
 			_, err = f.ReadDir(1)
 			if errors.Is(err, io.EOF) {
@@ -156,7 +156,7 @@ func (s *Skills) discover(ctx context.Context) []registeredSkill {
 		if resolveErr != nil {
 			continue
 		}
-		root, openErr := os.OpenRoot(resolvedBoundary)
+		root, openErr := os.OpenRoot(dirOnly(resolvedBoundary))
 		if openErr != nil {
 			continue
 		}
