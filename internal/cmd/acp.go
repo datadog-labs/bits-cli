@@ -26,29 +26,40 @@ const loginFlag = "login"
 // to stderr.
 func newACPCommand(invoked *bool, stdout, stderr io.Writer) *cobra.Command {
 	var login bool
+	var orgFlag string
 	site := auth.DefaultSite
 	command := &cobra.Command{
 		Use:   "acp",
 		Short: "Serve the Agent Client Protocol on stdio, for editors such as Zed",
 		Args:  cobra.NoArgs,
 		RunE: func(command *cobra.Command, _ []string) error {
+			flagChanged := command.Flags().Changed("org")
+			org, orgExplicit, _, err := resolveOrgFlag(orgFlag, flagChanged)
+			if err != nil {
+				return err
+			}
+			store, err := auth.StoreFor(org)
+			if err != nil {
+				return err
+			}
 			*invoked = true
 			if login {
-				return runLogin(command.Context(), LoginOptions{Site: site}, stderr)
+				return runLogin(command.Context(), LoginOptions{Site: site, Org: org}, stderr)
 			}
-			return runACP(command.Context(), auth.DefaultStore(), site, os.Stdin, stdout, stderr)
+			return runACP(command.Context(), store, org, orgExplicit, site, os.Stdin, stdout, stderr)
 		},
 	}
 	command.Flags().BoolVar(&login, loginFlag, false, "sign in to Datadog, then exit")
-	// An editor appends its login arguments to the configured ones, so a
-	// --site in the agent's arguments reaches the login too.
+	// An editor appends its login arguments to the configured ones, so --site
+	// and --org in the agent's arguments reach the login too.
 	command.Flags().StringVar(&site, "site", site, "Datadog site URL or hostname to sign in to")
+	command.Flags().StringVar(&orgFlag, "org", "", orgFlagUsage)
 	return command
 }
 
-func runACP(ctx context.Context, store auth.CredentialStore, site string, in io.Reader, out, stderr io.Writer) error {
+func runACP(ctx context.Context, store auth.CredentialStore, org string, orgExplicit bool, site string, in io.Reader, out, stderr io.Writer) error {
 	log := slog.New(slog.NewTextHandler(stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))
-	opts := ChatOptions{AuthMode: auth.ModeAuto, PermissionsMode: agent.ModeManual}
+	opts := ChatOptions{AuthMode: auth.ModeAuto, Org: org, OrgExplicit: orgExplicit, PermissionsMode: agent.ModeManual}
 	backendFor := func(ctx context.Context) (agent.Backend, error) { return newBackend(ctx, opts, store) }
 	if os.Getenv("BITS_FAKE_BACKEND") == "1" {
 		// One fake for every session, so one loads what another prompted.
@@ -58,8 +69,12 @@ func runACP(ctx context.Context, store auth.CredentialStore, site string, in io.
 		}
 		backendFor = func(context.Context) (agent.Backend, error) { return shared, nil }
 	}
+	targetOrg := org
+	if auth.IsDefaultOrg(targetOrg) {
+		targetOrg = auth.DefaultOrg
+	}
 	config := acp.Config{
-		Log: log, Version: version.Build(), LoginArgs: []string{"--" + loginFlag},
+		Log: log, Version: version.Build(), LoginArgs: []string{"--" + loginFlag, "--org", targetOrg},
 		Open: func(ctx context.Context, conversationID, cwd string, ui *tools.UI) (acp.Env, error) {
 			b, err := backendFor(ctx)
 			if err != nil {
@@ -73,7 +88,7 @@ func runACP(ctx context.Context, store auth.CredentialStore, site string, in io.
 	if executable, err := os.Executable(); err != nil {
 		log.Warn("no login command for clients without terminal auth", "err", err)
 	} else {
-		config.Login = []string{executable, "login", "--site", site}
+		config.Login = []string{executable, "login", "--site", site, "--org", targetOrg}
 	}
 	return acp.NewAgent(config).Serve(ctx, out, in)
 }

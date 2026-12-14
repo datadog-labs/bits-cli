@@ -76,6 +76,33 @@ func TestPickerDistinguishesHistoryLoadingAndSanitizesErrors(t *testing.T) {
 	}
 }
 
+func TestPickerScrollsLongRecoveryErrorInShortTerminal(t *testing.T) {
+	m := New(80, 16)
+	alias := strings.Repeat("a", 64)
+	host := strings.Repeat("s", 50) + "." + strings.Repeat("t", 50) + "." + strings.Repeat("u", 50) + "." + strings.Repeat("v", 50) + "." + strings.Repeat("w", 36) + ".staging.test"
+	if len(host) != 253 {
+		t.Fatalf("host len = %d, want 253", len(host))
+	}
+	msg := fmt.Sprintf("The stored Datadog login is unreadable. Run `bits logout --org %s`, then `bits login --org %s --site %s`.", alias, alias, host)
+	m.SetError(msg, errors.New("corrupt"))
+
+	top := ansi.Strip(m.View())
+	if strings.Contains(top, "Resize terminal to resume") {
+		t.Fatalf("short terminal fell back to tiny message:\n%s", top)
+	}
+	if !strings.Contains(top, "enter retry") || !strings.Contains(top, "bits logout --org") {
+		t.Fatalf("top view missing retry or logout hint:\n%s", top)
+	}
+	// Scroll to the bottom so the tail of the long staging hostname is visible.
+	for range 10 {
+		m, _ = m.Update(pickerKey(tea.KeyDown, ""))
+	}
+	bottom := ansi.Strip(m.View())
+	if !strings.Contains(bottom, "staging.test`") || !strings.Contains(bottom, "enter retry") {
+		t.Fatalf("scrolled view missing staging host tail or retry:\n%s", bottom)
+	}
+}
+
 func TestPickerShowsSearchBarAndMalformedRecordWarning(t *testing.T) {
 	m := New(60, 16)
 	m.SetConversations([]assistant.ConversationSummary{{ConversationID: "one", Title: "One"}})
