@@ -123,16 +123,18 @@ func Parse(raw string) (Link, error) {
 // user cannot see: format characters, default-ignorable marks, variation
 // selectors, whose runs can hide a payload behind one glyph, and line and
 // paragraph separators, which render as nothing. Newlines are the only
-// control characters allowed: the composer turns a tab into spaces and drops
-// the replacement character U+FFFD, which valid UTF-8 may encode, so the draft
-// sent would differ from the link's, or one holding U+FFFD would never load.
+// control characters allowed, and a plain space the only space separator: the
+// composer draws every other space, such as a no-break space, as a plain one,
+// turns a tab into spaces and drops the replacement character U+FFFD, which
+// valid UTF-8 may encode, so the draft sent would differ from the one
+// reviewed, or one holding U+FFFD would never load.
 func validPrompt(prompt string) bool {
 	if !utf8.ValidString(prompt) || utf8.RuneCountInString(prompt) > maxPromptRunes {
 		return false
 	}
 	var previous rune // 0 at the start, where nothing precedes
 	for _, r := range prompt {
-		if (unicode.IsControl(r) && r != '\n') || r == utf8.RuneError {
+		if (unicode.IsControl(r) && r != '\n') || (unicode.Is(unicode.Zs, r) && r != ' ') || r == utf8.RuneError {
 			return false
 		}
 		invisible := unicode.In(r, unicode.Cf, unicode.Other_Default_Ignorable_Code_Point, unicode.Variation_Selector, unicode.Zl, unicode.Zp)
