@@ -202,8 +202,9 @@ func TestDeepLinkResolvesOrgTarget(t *testing.T) {
 	}
 
 	if _, err := deepLinkOptions(deeplink.Link{Conversation: convID, OrgUUID: "99999999-9999-9999-9999-999999999999", Site: "datadoghq.eu"}); err == nil ||
-		!strings.Contains(err.Error(), "bits login --org <name> --site app.datadoghq.eu") {
-		t.Fatalf("missing error = %v, want site login hint", err)
+		!strings.Contains(err.Error(), "bits login --org <name> --site app.datadoghq.eu") ||
+		!strings.Contains(err.Error(), "bits --org <name> --conversation "+convID) {
+		t.Fatalf("missing error = %v, want site login and manual open hints", err)
 	}
 
 	// Staging callback domain uses the configured login host in recovery hints.

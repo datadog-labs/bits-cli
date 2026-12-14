@@ -82,15 +82,16 @@ func resolveDeepLinkOptions(link deeplink.Link, org string, orgExplicit bool) (C
 				return ChatOptions{}, fmt.Errorf("multiple saved logins match this link (%s); run `bits --org <name> --conversation %s`",
 					strings.Join(matches, ", "), link.Conversation)
 			case errors.Is(err, auth.ErrNoMatchingOrg):
+				manualOpen := fmt.Sprintf("If you already have a login for this org, run `bits --org <name> --conversation %s`.", link.Conversation)
 				if link.Site != "" {
 					loginSite := auth.LoginHintSite(link.Site)
 					if loginSite == "" {
 						loginSite = link.Site
 					}
-					return ChatOptions{}, fmt.Errorf("no saved login matches this Datadog org on %s; run `bits login --org <name> --site %s`",
-						link.Site, loginSite)
+					return ChatOptions{}, fmt.Errorf("no saved login matches this Datadog org on %s; run `bits login --org <name> --site %s`. %s",
+						link.Site, loginSite, manualOpen)
 				}
-				return ChatOptions{}, fmt.Errorf("no saved login matches this Datadog org; run `bits login --org <name>`")
+				return ChatOptions{}, fmt.Errorf("no saved login matches this Datadog org; run `bits login --org <name>`. %s", manualOpen)
 			default:
 				return ChatOptions{}, err
 			}
