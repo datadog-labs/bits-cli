@@ -77,6 +77,9 @@ func TestLayoutTilesTheScreen(t *testing.T) {
 		{"task under a replacing tool UI", 80, 24, []func(*Model){tasks(2), toolUI}, false},
 		{"external draft", 80, 24, []func(*Model){external}, false},
 		{"external draft beside an approval", 80, 12, []func(*Model){external, approval}, false},
+		// The warning's row would take the approval's controls, so the
+		// approval takes the composer's place.
+		{"approval over an external draft on a short screen", 80, 11, []func(*Model){external, approval}, false},
 		{"external draft under a replacing tool UI", 80, 24, []func(*Model){external, toolUI}, false},
 		{"tall draft on the shortest screen", 80, minimumChatHeight, []func(*Model){draft}, false},
 		{"external draft on the shortest screen", 80, minimumChatHeight, []func(*Model){externalLines}, false},
@@ -141,6 +144,9 @@ func TestLayoutTilesTheScreen(t *testing.T) {
 				// The prompt takes the composer's place, under the gap, over a blank footer.
 				if !f.composer.Empty() || f.prompt.Min.Y != f.composerGap.Max.Y || strings.TrimSpace(view[f.footer.Min.Y]) != "" {
 					t.Fatalf("prompt %v does not replace the composer: composer=%v gap=%v footer=%q", f.prompt, f.composer, f.composerGap, view[f.footer.Min.Y])
+				}
+				if m.focus() != focusPrompt {
+					t.Fatalf("focus = %v, want the prompt in the composer's place", m.focus())
 				}
 			} else if view[f.composer.Min.Y] != firstRow(m.editor.View()) {
 				t.Fatalf("view row %d = %q, want the editor's first row", f.composer.Min.Y, view[f.composer.Min.Y])

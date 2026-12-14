@@ -178,9 +178,28 @@ func (f frame) inputTop() int {
 // bottom-up. The tray sits below the composer but ranks below the prompt: it
 // keeps one row while a prompt is sized and takes what the prompt leaves.
 func (m *Model) layout() frame {
+	p := m.prompt()
+	replaced := p != nil && p.Placement() == components.ReplacesInput
+	f := m.layoutInput(p, replaced)
+	// An external draft's warning row must not cost a docked prompt its
+	// controls: the prompt takes the input slot instead, hiding the composer
+	// and its warning until it is answered or the terminal grows. With the
+	// composer hidden, the prompt takes the keyboard, and keeps it once the
+	// composer returns, so a resize never moves the keys on its own.
+	if f.tooSmall && p != nil && !replaced && !f.warning.Empty() {
+		if instead := m.layoutInput(p, true); !instead.tooSmall {
+			f, m.promptFocused = instead, true
+		}
+	}
+	return f
+}
+
+// layoutInput lays out the frame with p, if any, docked above the composer or
+// replacing it.
+func (m *Model) layoutInput(p components.Prompt, replaced bool) frame {
 	var f frame
-	p, answerable := m.prompt(), true
-	f.replaced = p != nil && p.Placement() == components.ReplacesInput
+	answerable := true
+	f.replaced = replaced
 	tasks := taskLines(m.state.Tasks)
 	// Every surface leaves the transcript at least a row.
 	const minimumTranscriptRows = 1
@@ -200,7 +219,7 @@ func (m *Model) layout() frame {
 		f.warningView = m.externalPromptView()
 	}
 	if p != nil {
-		slot := components.Slot{Width: m.terminal.width, Height: promptRows(free - min(1, len(tasks))), Waiting: len(m.waitingAsks()), Focused: m.promptHasKeyboard()}
+		slot := components.Slot{Width: m.terminal.width, Height: promptRows(free - min(1, len(tasks))), Waiting: len(m.waitingAsks()), Focused: replaced || m.promptHasKeyboard()}
 		if f.promptView, answerable = p.Layout(slot); f.promptView != "" {
 			free -= lipgloss.Height(f.promptView)
 		}

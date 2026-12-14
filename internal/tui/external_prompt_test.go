@@ -273,6 +273,37 @@ func warningRow(view string) string {
 	return ""
 }
 
+// A docked approval that loses its controls to the warning's row takes the
+// composer's place and the keyboard, then hands back the composer and its
+// warning together once the terminal grows or the approval is answered.
+func TestExternalPromptYieldsToAnApproval(t *testing.T) {
+	m := newExternalPromptModel(t, "hello", 80, 11)
+	m.syncApprovals([]agent.Block{animToolBlock(agent.ToolAwaitingApproval)})
+	if m.focus() != focusEditor {
+		t.Fatalf("focus = %v, want the draft's", m.focus())
+	}
+	check := func(when string, replaced bool, want focus) {
+		t.Helper()
+		m.relayout()
+		view := screen(m)
+		warned := warningRow(view) != ""
+		if m.frame.replaced != replaced || m.frame.tooSmall || warned == replaced || m.focus() != want || !m.externalPrompt.marked {
+			t.Fatalf("%s: replaced = %t, too small = %t, warning = %t, focus = %v, marked = %t; want replaced %t, focus %v:\n%s",
+				when, m.frame.replaced, m.frame.tooSmall, warned, m.focus(), m.externalPrompt.marked, replaced, want, view)
+		}
+	}
+	check("short", true, focusPrompt)
+	_, _ = m.Update(tea.WindowSizeMsg{Width: 80, Height: 12})
+	check("grown", false, focusPrompt)
+	_, _ = m.Update(tea.WindowSizeMsg{Width: 80, Height: 11})
+	check("short again", true, focusPrompt)
+	m.syncApprovals(nil)
+	check("answered", false, focusEditor)
+	if got := m.editor.Value(); got != "hello" {
+		t.Fatalf("editor = %q, want the draft kept", got)
+	}
+}
+
 // On the shortest screen the warning's row comes out of the composer's, so
 // every line of a draft scrolls into view and the frame fits the terminal.
 // Attachments shrink to a count rather than push the draft off the screen,
