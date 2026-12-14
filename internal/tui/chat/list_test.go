@@ -1790,25 +1790,76 @@ func TestListLinkAtReportsEntityTags(t *testing.T) {
 }
 
 // A workspace change keeps earlier replies' file links on the workspace they
-// were written in; later replies resolve in the new one.
+// were written in, also when a fork copies them or a resume reloads them;
+// later replies resolve in the new one.
 func TestListKeepsEarlierFileLinksAfterWorkspaceChange(t *testing.T) {
-	before, after := t.TempDir(), t.TempDir()
-	reply := func(key string) agent.Block {
-		return agent.Block{ID: agent.BlockID{Scope: agent.ScopeLocal, Key: key}, Rev: 1, Role: assistant.RoleAssistant, Kind: assistant.KindText, Markdown: &assistant.MarkdownPayload{Content: "See [main](main.go)."}}
+	block := func(scope agent.BlockScope, key string, role assistant.Role, text string) agent.Block {
+		return agent.Block{ID: agent.BlockID{Scope: scope, Key: key, Kind: assistant.KindText}, Rev: 1, Role: role, Kind: assistant.KindText, Markdown: &assistant.MarkdownPayload{Content: text}}
 	}
-	list := NewList()
-	list.SetStyles(StylesFor(styles.Default(true)))
-	list.SetWidth(60)
-	list.SetHeight(20)
-	list.SetLinks(browser.Links{Workspace: before})
-	first := reply("first")
-	list.SetTranscript([]agent.Block{first}, nil, nil)
-	list.SetLinks(browser.Links{Workspace: after})
-	list.SetTranscript([]agent.Block{first, reply("second")}, nil, nil)
+	prompt := func(scope agent.BlockScope, key, text string) agent.Block {
+		return block(scope, key, assistant.RoleUser, text)
+	}
+	reply := func(scope agent.BlockScope, key string) agent.Block {
+		return block(scope, key, assistant.RoleAssistant, "See [main](main.go).")
+	}
+	// The server copies messages under new IDs, and each transcript mints
+	// local prompt IDs from 1 again.
+	fork := func(l *List) {
+		l.ReplaceTranscript([]agent.Block{
+			prompt(agent.ScopeCopied, "msg:c1#text", "Fix it"),
+			reply(agent.ScopeCopied, "msg:c2#text"),
+			prompt(agent.ScopeLocal, "1", "Test it"),
+			reply(agent.ScopeMessage, "c"),
+		}, nil, nil)
+	}
+	first := []agent.Block{prompt(agent.ScopeLocal, "1", "Fix it"), reply(agent.ScopeMessage, "a")}
+	tests := []struct {
+		name         string
+		after        func(*List)
+		old, current int
+	}{
+		{"later reply", func(l *List) {
+			l.SetTranscript(append(slices.Clone(first), prompt(agent.ScopeLocal, "2", "Test it"), reply(agent.ScopeMessage, "b")), nil, nil)
+		}, 1, 1},
+		{"fork", fork, 1, 1},
+		{"fork of the fork", func(l *List) {
+			fork(l)
+			l.ReplaceTranscript([]agent.Block{
+				prompt(agent.ScopeCopied, "msg:d1#text", "Fix it"),
+				reply(agent.ScopeCopied, "msg:d2#text"),
+				prompt(agent.ScopeCopied, "msg:d3#text", "Test it"),
+				reply(agent.ScopeCopied, "msg:d4#text"),
+			}, nil, nil)
+		}, 1, 1},
+		// History keys the answer by the message ID it streamed with.
+		{"resume", func(l *List) {
+			l.Reset()
+			l.SetTranscript([]agent.Block{prompt(agent.ScopeMessage, "p", "Fix it"), first[1], prompt(agent.ScopeLocal, "1", "Test it"), reply(agent.ScopeMessage, "d")}, nil, nil)
+		}, 1, 1},
+		// The same prompt in another conversation is not the one /cd pinned.
+		{"fork of a new conversation", func(l *List) {
+			l.Reset()
+			l.SetTranscript([]agent.Block{prompt(agent.ScopeLocal, "1", "Fix it"), reply(agent.ScopeMessage, "e")}, nil, nil)
+			l.ReplaceTranscript([]agent.Block{prompt(agent.ScopeCopied, "msg:e1#text", "Fix it"), reply(agent.ScopeCopied, "msg:e2#text")}, nil, nil)
+		}, 0, 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			before, after := t.TempDir(), t.TempDir()
+			list := NewList()
+			list.SetStyles(StylesFor(styles.Default(true)))
+			list.SetWidth(60)
+			list.SetHeight(40)
+			list.SetLinks(browser.Links{Workspace: before})
+			list.SetTranscript(first, nil, nil)
+			list.SetLinks(browser.Links{Workspace: after})
+			tt.after(list)
 
-	out := list.Render()
-	old, current := browser.Links{Workspace: before}.Resolve("main.go"), browser.Links{Workspace: after}.Resolve("main.go")
-	if strings.Count(out, ";"+old+"\a") != 1 || strings.Count(out, ";"+current+"\a") != 1 {
-		t.Fatalf("want one link to %q and one to %q, got %q", old, current, out)
+			out := list.Render()
+			old, current := browser.Links{Workspace: before}.Resolve("main.go"), browser.Links{Workspace: after}.Resolve("main.go")
+			if got, want := [2]int{strings.Count(out, ";"+old+"\a"), strings.Count(out, ";"+current+"\a")}, [2]int{tt.old, tt.current}; got != want {
+				t.Fatalf("links to %q and %q = %v, want %v", old, current, got, want)
+			}
+		})
 	}
 }
