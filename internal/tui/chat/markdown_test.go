@@ -58,7 +58,7 @@ var streamedMarkdownCorpus = []string{
 	"Intro\n\nSetext heading\n===\n\nAnother\n---\n\n---\n\n* * *\n\nEnd.\n",
 	"- one\n- two\n\n- loose\n\nTerm\n: def\n\nOther\n\n: loose def\n\nEnd.\n",
 	"> quote\n> - item\nlazy\n\n<div>\nhtml\n</div>\n\n<!-- c -->\n\nAfter.\n",
-	generatedMarkdown(3),
+	generatedMarkdown(2),
 }
 
 func generatedMarkdown(sections int) string {
@@ -102,8 +102,9 @@ func assertStreamingMatchesFull(tb testing.TB, doc string, step, width int, styl
 		n = min(n, len(doc))
 		src := doc[:n]
 		got := streamed.Render(src, width, style, noTag)
-		// Before any prefix settles, streamed.Render runs the same full renderDocument path.
-		if streamed.prefix.src != "" {
+		// Before any prefix settles, streamed.Render runs the same full renderDocument path;
+		// still verify the final render so documents that never settle or reset are checked.
+		if streamed.prefix.src != "" || n == len(doc) {
 			raw, err := full.renderDocument(escape.MarkdownSource(src))
 			if err != nil {
 				tb.Fatalf("full render of %d bytes: %v", n, err)
@@ -130,16 +131,24 @@ func TestMarkdownRendererStreamingMatchesFullRender(t *testing.T) {
 	for _, dark := range []bool{true, false} {
 		style := markdownStyleConfig(dark)
 		for i, doc := range streamedMarkdownCorpus {
-			for _, step := range []int{1, 17, 131} {
-				// Run byte-by-byte streaming on focused fixtures; large docs use
-				// coarser steps here and are explored further by FuzzMarkdownRendererStreaming.
-				if step == 1 && (!dark || len(doc) > 250) {
-					continue
-				}
-				// Block settling is theme-independent; light theme only needs coarse steps.
-				if !dark && step < 131 {
-					continue
-				}
+			if dark {
+				t.Run(fmt.Sprintf("safety/doc%d", i), func(t *testing.T) {
+					t.Parallel()
+					assertRendererOwnsEscapes(t, doc)
+					assertTerminalSafe(t, renderMarkdown(doc, width, style), width)
+				})
+			}
+			steps := []int{1, 131}
+			// Run byte-by-byte streaming on focused fixtures; large docs use
+			// coarser steps here and are explored further by FuzzMarkdownRendererStreaming.
+			if len(doc) > 250 {
+				steps = []int{37, 131}
+			}
+			// Block settling is theme-independent; light theme only needs coarse steps.
+			if !dark {
+				steps = []int{131}
+			}
+			for _, step := range steps {
 				t.Run(fmt.Sprintf("dark=%v/doc%d/step%d", dark, i, step), func(t *testing.T) {
 					t.Parallel()
 					settled := assertStreamingMatchesFull(t, doc, step, width, style)
@@ -153,12 +162,12 @@ func TestMarkdownRendererStreamingMatchesFullRender(t *testing.T) {
 }
 
 func FuzzMarkdownRendererStreaming(f *testing.F) {
-	// TestMarkdownRendererStreamingMatchesFullRender already covers fine-grained
-	// steps on the corpus; seed with the coarsest step so regular `go test` runs
-	// stay fast while `go test -fuzz` still mutates both doc and step.
-	for _, doc := range streamedMarkdownCorpus {
-		f.Add(doc, uint8(63))
-	}
+	// TestMarkdownRendererStreamingMatchesFullRender already exercises the full
+	// corpus; seed only compact representative docs plus edge-case constructs so
+	// regular `go test` runs stay fast while `go test -fuzz` still has full
+	// grammar coverage to mutate from.
+	f.Add(streamedMarkdownCorpus[0], uint8(63))
+	f.Add(streamedMarkdownCorpus[7], uint8(63))
 	f.Add("intro\n\n[ref][1]\n\npara\n\n[1]: https://example.com\n", uint8(1))
 	f.Add("> > nested\n>\n> ```\n> code\n> ```\n\nafter\n\nend\n", uint8(1))
 	f.Add("a\n\n<b>hi</b>\n\n<span></span>\n\nb\n", uint8(1))

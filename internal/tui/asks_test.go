@@ -144,10 +144,10 @@ func TestApprovalIsHiddenWhenItCannotBeShownWhole(t *testing.T) {
 		Kind: assistant.KindToolCall,
 		Tool: &agent.ToolBlock{Name: spec.ExecCommand, Input: string(input), Status: agent.ToolAwaitingApproval, IsClientSide: true},
 	}
+	m := newBareModel(t)
+	m.syncApprovals([]agent.Block{command})
 	for height := minimumChatHeight; height <= 40; height++ {
-		m := newBareModel(t)
 		m.Update(tea.WindowSizeMsg{Width: 80, Height: height})
-		m.syncApprovals([]agent.Block{command})
 		m.relayout()
 		if m.frame.tooSmall {
 			continue
