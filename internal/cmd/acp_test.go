@@ -110,7 +110,11 @@ func TestACPServesSessionsAtTheirCwd(t *testing.T) {
 	t.Setenv("BITS_FAKE_BACKEND", "1")
 	// Before the server, so its cleanup runs after the server stops:
 	// Windows can't remove a directory the session still uses.
-	dir := t.TempDir()
+	// The session runs in a GitHub clone, which only an interactive chat
+	// records.
+	dir := makeGitHubClone(t, t.TempDir(), "git@github.com:acme/widgets.git")
+	config := t.TempDir()
+	t.Setenv("BITS_CONFIG_DIR", config)
 	conn, client, _ := serveACP(t, nil, auth.DefaultSite, acpsdk.ClientCapabilities{})
 	// The file is only in the session's cwd, not the test's.
 	if err := os.WriteFile(filepath.Join(dir, "only-here.txt"), []byte("x\n"), 0o600); err != nil {
@@ -133,6 +137,9 @@ func TestACPServesSessionsAtTheirCwd(t *testing.T) {
 	}
 	if got := client.text.String(); got != "read successread success" {
 		t.Fatalf("text = %q, want the turn, then its replay", got)
+	}
+	if _, err := os.Stat(filepath.Join(config, "repos.json")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("index stat = %v, want no index from bits acp", err)
 	}
 }
 

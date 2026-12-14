@@ -8,6 +8,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
@@ -16,6 +17,7 @@ import (
 	"github.com/datadog-labs/bits-cli/internal/assistant"
 	"github.com/datadog-labs/bits-cli/internal/auth"
 	"github.com/datadog-labs/bits-cli/internal/deeplink"
+	"github.com/datadog-labs/bits-cli/internal/repos"
 	"github.com/datadog-labs/bits-cli/internal/tools"
 	"github.com/datadog-labs/bits-cli/internal/tui"
 	"github.com/datadog-labs/bits-cli/internal/tui/cards"
@@ -64,6 +66,7 @@ func runChat(parent context.Context, opts ChatOptions, stdout, stderr io.Writer)
 		return err
 	}
 	defer root.Detach()
+	recorded := recordRepo(local.workspace)
 
 	// Login hands off to chat within one Bubble Tea program. Keeping the same
 	// renderer alive prevents an alt-screen teardown flash after OAuth succeeds.
@@ -75,6 +78,19 @@ func runChat(parent context.Context, opts ChatOptions, stdout, stderr io.Writer)
 	// recorded as reported without being printed.
 	if links != nil {
 		err = errors.Join(err, links.report(stderr))
+	}
+	// Every exit after the TUI prints here, before the resume hint and the
+	// installer so neither is pushed up. Joined causes, such as a failure
+	// and the failure to keep it reported, print on one line.
+	//
+	// NOTE: a record still running when the wait ends may keep a failure as
+	// reported without it being printed; it is reported again only once a
+	// record in a checkout works and it comes back.
+	if recordErr := awaitRecord(recorded, time.After(recordWait)); recordErr != nil {
+		reason := strings.ReplaceAll(recordErr.Error(), "\n", "; ")
+		if _, printErr := fmt.Fprintf(stderr, "Could not update the repository index: %s\n", reason); printErr != nil {
+			err = errors.Join(err, printErr)
+		}
 	}
 	if err != nil {
 		return err
@@ -110,6 +126,36 @@ func runChat(parent context.Context, opts ChatOptions, stdout, stderr io.Writer)
 		return err
 	}
 	return upgradeErr
+}
+
+// recordWait bounds how long exit waits for recordRepo. An abandoned record
+// leaves the previous index, since the index is replaced atomically.
+const recordWait = 500 * time.Millisecond
+
+// recordRepo records the GitHub checkout of the chat's workspace in the
+// background, so a slow disk never holds up the chat. It returns nil without
+// a workspace, when local access is disabled.
+func recordRepo(ws *workspace.Workspace) <-chan error {
+	if ws == nil {
+		return nil
+	}
+	done := make(chan error, 1)
+	go func() { done <- repos.Record(ws.Path(), time.Now()) }()
+	return done
+}
+
+// awaitRecord returns the record's error, or nil once timeout fires first: a
+// slow disk must not hold up exit.
+func awaitRecord(done <-chan error, timeout <-chan time.Time) error {
+	if done == nil {
+		return nil
+	}
+	select {
+	case err := <-done:
+		return err
+	case <-timeout:
+		return nil
+	}
 }
 
 // printResumeHint prints the command that resumes opts.ConversationID, only for

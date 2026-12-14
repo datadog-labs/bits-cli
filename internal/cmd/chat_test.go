@@ -3,6 +3,7 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -542,4 +543,126 @@ func TestStartupModelExplicitMissingNamedOrgFailsFast(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), `no saved login named "typo"`) || !strings.Contains(err.Error(), "bits login --org typo") {
 		t.Fatalf("startupModelWithStore missing explicit org err = %v", err)
 	}
+}
+
+func TestRecordRepo(t *testing.T) {
+	cases := []struct {
+		name string
+		// folder is the workspace, relative to base; empty means none, as
+		// with local access disabled.
+		folder string
+		// want are the checkouts of acme/widgets recorded, relative to base;
+		// nil means no index.
+		want []string
+	}{
+		{name: "no workspace"},
+		// The test runs elsewhere, so this also checks that the workspace's
+		// folder is recorded, not the process's.
+		{name: "clone", folder: "widgets", want: []string{"widgets"}},
+		{name: "not a clone", folder: "plain"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			base, err := filepath.EvalSymlinks(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			config := filepath.Join(base, "config")
+			t.Setenv("BITS_CONFIG_DIR", config)
+			makeGitHubClone(t, filepath.Join(base, "widgets"), "git@github.com:acme/widgets.git")
+			if err := os.Mkdir(filepath.Join(base, "plain"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			var ws *workspace.Workspace
+			if tc.folder != "" {
+				ws, err = workspace.Open(filepath.Join(base, tc.folder))
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() {
+					if err := ws.Close(); err != nil {
+						t.Error(err)
+					}
+				})
+			}
+
+			// A nil timeout never fires, so this hangs, not fails, if the
+			// record never ends.
+			if err := awaitRecord(recordRepo(ws), nil); err != nil {
+				t.Fatal(err)
+			}
+			raw, err := os.ReadFile(filepath.Join(config, "repos.json"))
+			if tc.want == nil {
+				if !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("index read = %v, want no index", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			var index struct {
+				Repos map[string][]struct{ Path string }
+			}
+			if err := json.Unmarshal(raw, &index); err != nil {
+				t.Fatal(err)
+			}
+			var got, want []string
+			for _, c := range index.Repos["acme/widgets"] {
+				got = append(got, c.Path)
+			}
+			for _, rel := range tc.want {
+				want = append(want, filepath.Join(base, rel))
+			}
+			if !slices.Equal(got, want) {
+				t.Fatalf("checkouts = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+func TestAwaitRecord(t *testing.T) {
+	failed := errors.New("disk full")
+	expired := make(chan time.Time)
+	close(expired)
+	ready := func(err error) <-chan error {
+		done := make(chan error, 1)
+		done <- err
+		return done
+	}
+	cases := []struct {
+		name    string
+		done    <-chan error
+		timeout <-chan time.Time
+		want    error
+	}{
+		// A nil timeout never fires, so these rows hang, not fail, if
+		// awaitRecord stops returning on its own.
+		{name: "nothing recorded", done: nil, timeout: nil, want: nil},
+		{name: "recorded", done: ready(nil), timeout: nil, want: nil},
+		{name: "failed", done: ready(failed), timeout: nil, want: failed},
+		{name: "abandoned after the timeout", done: make(chan error), timeout: expired, want: nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := awaitRecord(tc.done, tc.timeout); !errors.Is(got, tc.want) || (got == nil) != (tc.want == nil) {
+				t.Fatalf("awaitRecord = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// makeGitHubClone writes the files of a clone at path whose only remote
+// fetches from url, and returns path. Tests build checkouts from files so
+// they never run git.
+func makeGitHubClone(t *testing.T, path, url string) string {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Join(path, ".git"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	config := "[remote \"origin\"]\n\turl = " + url + "\n"
+	if err := os.WriteFile(filepath.Join(path, ".git", "config"), []byte(config), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
 }
