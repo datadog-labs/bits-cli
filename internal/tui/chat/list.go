@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"encoding/binary"
 	"hash/fnv"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -69,8 +70,9 @@ type List struct {
 	cache    map[agent.BlockID]*listLineEntry
 	renderer blockRenderer
 	// links is how root-relative links resolve; pinned keeps, for the blocks
-	// already listed when the workspace changed, the links they had, so a
-	// reply's file links still open the files the agent worked on.
+	// already listed when the workspace changed and for their fork copies,
+	// the links they had, so a reply's file links still open the files the
+	// agent worked on.
 	links   browser.Links
 	pinned  map[agent.BlockID]browser.Links
 	linkBuf uv.ScreenBuffer
@@ -361,8 +363,54 @@ func (l *List) Reset() {
 	l.follow = true
 	l.expandAll = false
 	clear(l.toggled)
-	clear(l.pinned)
+	l.forgetLocalPins()
 	l.invalidateAll()
+}
+
+// forgetLocalPins drops the pins of client-minted blocks, whose IDs restart
+// with each transcript. Server-keyed blocks keep theirs, so resuming the
+// conversation in this session still opens the files its replies named.
+func (l *List) forgetLocalPins() {
+	maps.DeleteFunc(l.pinned, func(id agent.BlockID, _ browser.Links) bool { return id.Scope == agent.ScopeLocal })
+}
+
+// pinCopies pins each copied turn of a fork to the links of the listed turn
+// it copies. The server gives the copies new message IDs, so turns are matched
+// in order by their prompt; a prompt edited on the way to the server matches
+// nothing and resolves in the current workspace.
+func (l *List) pinCopies(blocks []agent.Block) {
+	listed := l.items
+	var links *browser.Links // of the copied turn being walked; nil if unpinned
+	for _, block := range blocks {
+		if block.ID.Scope != agent.ScopeCopied {
+			continue
+		}
+		if prompt, ok := promptText(block); ok {
+			links = nil
+			i := slices.IndexFunc(listed, func(b agent.Block) bool {
+				text, ok := promptText(b)
+				return ok && text == prompt
+			})
+			if i >= 0 {
+				if pinned, ok := l.pinned[listed[i].ID]; ok {
+					links = &pinned
+				}
+				listed = listed[i+1:]
+			}
+		}
+		if links != nil {
+			l.pinned[block.ID] = *links
+		}
+	}
+}
+
+// promptText returns the text of a user prompt, trimmed as the server
+// stores it.
+func promptText(b agent.Block) (string, bool) {
+	if b.Role != assistant.RoleUser || b.Kind != assistant.KindText || b.Markdown == nil {
+		return "", false
+	}
+	return strings.TrimSpace(b.Markdown.Content), true
 }
 
 // clampOffset pulls the offset back so the view never scrolls past the last
@@ -1479,6 +1527,8 @@ func (l *List) ReplaceTranscript(blocks []agent.Block, tasks []agent.Task, notic
 	l.invalidateAll()
 	clear(l.toggled)
 	clear(l.widgets)
+	l.pinCopies(blocks) // first: it reads the listed prompts' local pins
+	l.forgetLocalPins()
 	l.SetTranscript(blocks, tasks, notices)
 }
 
