@@ -244,6 +244,29 @@ func TestEscapeKeepsMentionsAcceptedInQueuedPrompts(t *testing.T) {
 	}
 }
 
+// A link draft queued behind a turn comes back from a stopped turn still
+// marked, so it keeps its warning and is sent as reviewed, indentation and all.
+func TestEscapeKeepsAQueuedLinkDraftMarked(t *testing.T) {
+	const draft = "    if ok {\n        run()\n    }"
+	m, _ := newModelInTurn(t, nil)
+	setConversationInput(m, draft)
+	m.externalPrompt.marked = true
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if len(m.state.Queued) != 1 || m.externalPrompt.marked {
+		t.Fatalf("queue = %+v, marked = %t; want the draft queued and the composer cleared", m.state.Queued, m.externalPrompt.marked)
+	}
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
+	drainConversationRemote(t, m)
+	if got := m.editor.Value(); got != draft || !m.externalPrompt.marked || m.externalPromptView() == "" {
+		t.Fatalf("draft = %q, marked = %t, warning = %q; want the link draft back under its warning", got, m.externalPrompt.marked, m.externalPromptView())
+	}
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	drainConversationRemote(t, m)
+	if prompts := m.state.UserPrompts(); len(prompts) != 2 || prompts[1].Text != draft {
+		t.Fatalf("prompts = %+v, want the draft sent as shown", prompts)
+	}
+}
+
 // Prompts that one draft cannot carry stay queued and paused, and the draft
 // untouched.
 func TestEscapeKeepsPromptsADraftCannotCarry(t *testing.T) {

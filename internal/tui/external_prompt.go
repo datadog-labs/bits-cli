@@ -8,6 +8,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 
+	"github.com/datadog-labs/bits-cli/internal/agent"
 	"github.com/datadog-labs/bits-cli/internal/tui/editor"
 )
 
@@ -19,6 +20,9 @@ import (
 type externalPrompt struct {
 	pending string // the draft, until the composer can show it
 	marked  bool
+	// queued are the queued prompts sent from a marked draft, which mark the
+	// draft again if a stopped turn returns them to the composer.
+	queued []agent.QueueID
 	// refusedWidth is the terminal width at which the composer last could not
 	// hold the pending draft, or 0.
 	refusedWidth int
@@ -52,7 +56,7 @@ func (m *Model) syncExternalPrompt() tea.Cmd {
 			return nil
 		}
 		cmd := m.editor.LoadDraft(editor.HistoryEntry{Text: p.pending, Caret: &textarea.Position{}})
-		*p = externalPrompt{marked: true}
+		p.pending, p.refusedWidth, p.marked = "", 0, true
 		return cmd
 	}
 	if m.editor.Value() == "" {
