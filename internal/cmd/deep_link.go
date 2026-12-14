@@ -90,8 +90,12 @@ func resolveDeepLinkOptions(link deeplink.Link, org string, orgExplicit bool) (C
 					if loginSite == "" {
 						loginSite = link.Site
 					}
-					return ChatOptions{}, fmt.Errorf("no saved login matches this Datadog org on %s; run `bits login --org <name> --site %s`. %s",
-						link.Site, loginSite, manualOpen)
+					loginCommand := fmt.Sprintf("bits login --org <name> --site %s", loginSite)
+					if _, cfgErr := auth.ConfigForSite(loginSite, ""); cfgErr != nil {
+						loginCommand += " --client-id <id>"
+					}
+					return ChatOptions{}, fmt.Errorf("no saved login matches this Datadog org on %s; run `%s`. %s",
+						link.Site, loginCommand, manualOpen)
 				}
 				return ChatOptions{}, fmt.Errorf("no saved login matches this Datadog org; run `bits login --org <name>`. %s", manualOpen)
 			default:
