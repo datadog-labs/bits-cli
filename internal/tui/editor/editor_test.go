@@ -1360,72 +1360,92 @@ func TestMenuSide(t *testing.T) {
 	}
 }
 
-// A draft loaded past the rows typing may reach is never cut by a later edit
-// or resize: neither text set over it nor typing over a selection loses any
-// of it.
+// A draft loaded past the row cap takes every edit whole, including those
+// that replace a selection, which the capped textarea deletes before it
+// checks the cap. Once the text fits under the cap again, the cap is back.
 func TestEditsKeepADraftPastTheRowCap(t *testing.T) {
-	draft := strings.Repeat("界", 5000)
-	load := func(t *testing.T) *Editor {
-		t.Helper()
-		e := New()
-		e.Focus()
-		e.SetWidth(20)
-		e.LoadDraft(HistoryEntry{Text: draft})
-		if e.Value() != draft || e.wrappedRows(draft) <= maxContentHeight {
-			t.Fatalf("loaded %d runes in %d rows, want the whole draft past the cap", len([]rune(e.Value())), e.wrappedRows(draft))
-		}
-		return e
+	// Ten lines that wrap to more rows than the cap at 20 columns.
+	line := strings.Repeat("界", 490)
+	draft := strings.Repeat(line+"\n", 9) + line
+	path := "go/" + strings.Repeat("deep/", 8) + "go.mod" // wraps to new rows
+	selectLast := func(e *Editor) {
+		row := e.ta.Height() - 1
+		e.ta.BeginSelection(2, row)
+		e.ta.ExtendSelection(4, row)
 	}
-	t.Run("set over it", func(t *testing.T) {
-		e := load(t)
-		e.SetValue(draft + "z")
-		if got := e.Value(); got != draft+"z" {
-			t.Fatalf("value = %d runes, want %d", len([]rune(got)), len([]rune(draft))+1)
-		}
-	})
-	t.Run("narrowed, then set over it", func(t *testing.T) {
-		e := load(t)
-		e.SetWidth(16)
-		e.SetValue(draft + "z")
-		if got := e.Value(); got != draft+"z" {
-			t.Fatalf("value = %d runes, want %d", len([]rune(got)), len([]rune(draft))+1)
-		}
-	})
-	t.Run("mention accepted at its end", func(t *testing.T) {
-		e := New()
-		e.Focus()
-		e.SetWidth(20)
-		e.LoadDraft(HistoryEntry{Text: draft[:len(draft)-len("界")*10] + "\n@g"})
-		e.Update(tea.KeyPressMsg{Code: 'o', Text: "o"})
-		// The path wraps to rows the draft did not have.
-		path := "go/" + strings.Repeat("deep/", 8) + "go.mod"
-		setTestFileResults(e, "go", path)
-		e.Update(tea.KeyPressMsg{Code: tea.KeyTab})
-		if got, want := e.Value(), draft[:len(draft)-len("界")*10]+"\n@"+path+" "; got != want {
-			t.Fatalf("value = %d runes ending %q, want %d", utf8.RuneCountInString(got), got[max(0, len(got)-12):], utf8.RuneCountInString(want))
-		}
-	})
-	t.Run("replacement past the cap", func(t *testing.T) {
-		e := load(t)
-		row := e.ta.Height() - 1
-		e.ta.BeginSelection(2, row)
-		e.ta.ExtendSelection(4, row)
-		// The paste wraps to rows the cap cannot hold, so none of it lands
-		// and the selection stays.
-		e.Update(tea.PasteMsg{Content: strings.Repeat("x", 200)})
-		if got := e.Value(); got != draft || !e.ta.HasSelection() {
-			t.Fatalf("value = %d runes, selection kept = %t; want the draft and its selection untouched", utf8.RuneCountInString(got), e.ta.HasSelection())
-		}
-	})
-	t.Run("typed over a selection", func(t *testing.T) {
-		e := load(t)
-		// Select one rune on the last row shown, then type over it.
-		row := e.ta.Height() - 1
-		e.ta.BeginSelection(2, row)
-		e.ta.ExtendSelection(4, row)
-		e.Update(tea.KeyPressMsg{Code: 'z', Text: "z"})
-		if got := e.Value(); utf8.RuneCountInString(got) != 5000 || strings.Count(got, "z") != 1 || strings.Count(got, "界") != 4999 {
-			t.Fatalf("value = %d runes with %d z; want one rune replaced by z", utf8.RuneCountInString(got), strings.Count(got, "z"))
-		}
-	})
+	for _, tc := range []struct {
+		name    string
+		text    string // the draft loaded; draft if empty
+		compact bool   // a docked prompt shows one input row
+		edit    func(*Editor)
+		check   func(got string) bool
+		capped  bool // the row cap is back
+	}{
+		{
+			name: "typed over a selection",
+			edit: func(e *Editor) { selectLast(e); e.Update(tea.KeyPressMsg{Code: 'z', Text: "z"}) },
+			check: func(got string) bool {
+				return utf8.RuneCountInString(got) == utf8.RuneCountInString(draft) && strings.Count(got, "z") == 1
+			},
+		},
+		{
+			name: "pasted over a selection",
+			edit: func(e *Editor) { selectLast(e); e.Update(tea.PasteMsg{Content: strings.Repeat("x", 200)}) },
+			check: func(got string) bool {
+				return utf8.RuneCountInString(got) == utf8.RuneCountInString(draft)-1+200 && strings.Count(got, "x") == 200
+			},
+		},
+		{
+			name: "new line over a selection",
+			edit: func(e *Editor) { selectLast(e); e.Update(tea.KeyPressMsg{Code: tea.KeyEnter, Mod: tea.ModShift}) },
+			check: func(got string) bool {
+				return utf8.RuneCountInString(got) == utf8.RuneCountInString(draft) && strings.Count(got, "\n") == 10
+			},
+		},
+		{
+			name: "new line over a selection in a compact composer", compact: true,
+			edit: func(e *Editor) { selectLast(e); e.Update(tea.KeyPressMsg{Code: tea.KeyEnter, Mod: tea.ModShift}) },
+			check: func(got string) bool {
+				return utf8.RuneCountInString(got) == utf8.RuneCountInString(draft) && strings.Count(got, "\n") == 10
+			},
+		},
+		{
+			name: "mention accepted", text: draft + "\n@g",
+			edit: func(e *Editor) {
+				e.Update(tea.KeyPressMsg{Code: 'o', Text: "o"})
+				setTestFileResults(e, "go", path)
+				e.Update(tea.KeyPressMsg{Code: tea.KeyTab})
+			},
+			check: func(got string) bool { return got == draft+"\n@"+path+" " },
+		},
+		{
+			name: "shrunk under the cap", capped: true,
+			edit:  func(e *Editor) { e.ta.SelectAll(); e.Update(tea.KeyPressMsg{Code: 'z', Text: "z"}) },
+			check: func(got string) bool { return got == "z" },
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			text := tc.text
+			if text == "" {
+				text = draft
+			}
+			e := New()
+			e.Focus()
+			e.SetWidth(20)
+			if tc.compact {
+				e.SetMaxHeight(1)
+			}
+			e.LoadDraft(HistoryEntry{Text: text})
+			if e.Value() != text || e.wrappedRows(text) <= maxContentHeight {
+				t.Fatalf("loaded %d runes in %d rows, want the whole draft past the cap", utf8.RuneCountInString(e.Value()), e.wrappedRows(text))
+			}
+			tc.edit(e)
+			if got := e.Value(); !tc.check(got) {
+				t.Fatalf("value = %d runes ending %q; the edit did not apply whole", utf8.RuneCountInString(got), got[max(0, len(got)-16):])
+			}
+			if capped := e.ta.MaxContentHeight == maxContentHeight; capped != tc.capped {
+				t.Fatalf("row cap = %d, want it back %t", e.ta.MaxContentHeight, tc.capped)
+			}
+		})
+	}
 }

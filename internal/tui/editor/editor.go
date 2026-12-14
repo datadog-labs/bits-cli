@@ -4,6 +4,7 @@ package editor
 
 import (
 	"image"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -327,7 +328,7 @@ func (e *Editor) SetWidth(w int) {
 // resizeTextarea sizes the textarea to the width left inside the block frame.
 func (e *Editor) resizeTextarea() {
 	e.ta.SetWidth(max(1, e.width-e.inputStyle.Block.GetHorizontalFrameSize()))
-	e.holdRows(e.ta.Value()) // narrowing can wrap the text past the cap
+	e.fitRowCap(e.ta.Value()) // a width change can wrap the text past the cap
 	e.sweepCached = false
 	e.invalidateBody()
 }
@@ -364,49 +365,17 @@ func (e *Editor) RowsBelow() int {
 	return max(0, e.wrappedRows(e.ta.Value())-e.ta.ScrollYOffset()-e.ta.Height())
 }
 
-// holdRows raises the row cap to hold text at the composer's width, so no
-// edit or resize cuts what the composer holds, as a draft loaded past the
-// cap; typing still stops at the cap. An empty composer drops it back.
-func (e *Editor) holdRows(text string) {
-	e.ta.MaxContentHeight = max(maxContentHeight, e.wrappedRows(text))
-}
-
-// replacementOverflows reports whether msg would replace the selection with
-// text the row cap cannot hold. The textarea deletes the selection before it
-// checks the cap, so such an edit would lose the selection and keep none of
-// the replacement; it is refused whole instead.
-func (e *Editor) replacementOverflows(msg tea.Msg) bool {
-	start, end, ok := e.ta.Selection()
-	if !ok {
-		return false
+// fitRowCap lifts the row cap while text wraps past it, as a loaded link
+// draft can: the textarea deletes a selection before it checks the cap, so
+// an edit that replaced one could lose text. The cap is back once text fits
+// under it, so typing alone never grows a draft past it.
+func (e *Editor) fitRowCap(text string) {
+	e.ta.MaxContentHeight = maxContentHeight
+	// Each row holds at least a byte, so a short text cannot need the probe.
+	if len(text) > maxContentHeight && e.wrappedRows(text) > maxContentHeight {
+		// Not 0: bubbles then falls back to blocking at MaxHeight lines.
+		e.ta.MaxContentHeight = math.MaxInt
 	}
-	var text string
-	switch msg := msg.(type) {
-	case tea.PasteMsg:
-		text = msg.Content
-	case tea.KeyPressMsg:
-		switch {
-		case key.Matches(msg, e.ta.KeyMap.InsertNewline):
-			text = "\n"
-		case msg.Text != "":
-			text = msg.Text
-		default:
-			return false
-		}
-	default:
-		return false
-	}
-	lines := strings.Split(e.ta.Value(), "\n")
-	head := strings.Join(lines[:start.Row], "\n")
-	if start.Row > 0 {
-		head += "\n"
-	}
-	head += string([]rune(lines[start.Row])[:start.Col])
-	tail := string([]rune(lines[end.Row])[end.Col:])
-	if end.Row+1 < len(lines) {
-		tail += "\n" + strings.Join(lines[end.Row+1:], "\n")
-	}
-	return e.wrappedRows(head+text+tail) > e.ta.MaxContentHeight
 }
 
 // wrappedRows is the number of rows text wraps to at the composer's width,
@@ -474,7 +443,7 @@ func (e *Editor) Empty() bool { return e.ta.Value() == "" && len(e.attachments) 
 // SetValue replaces the prompt text and leaves history mode.
 func (e *Editor) SetValue(s string) {
 	e.history.end()
-	e.holdRows(s)
+	e.fitRowCap(s)
 	e.ta.SetValue(s)
 }
 
@@ -491,7 +460,7 @@ func (e *Editor) Reset() {
 // attachments.
 func (e *Editor) resetText() {
 	e.ta.Reset()
-	e.ta.MaxContentHeight = maxContentHeight
+	e.fitRowCap("")
 	e.fileQuery = ""
 	e.fileItems = nil
 	e.fileState = FileIdle
@@ -599,9 +568,6 @@ func (e *Editor) Update(msg tea.Msg) tea.Cmd {
 			return cmd
 		}
 	}
-	if e.replacementOverflows(msg) {
-		return nil
-	}
 	e.invalidateBody()
 	before := e.ta.Value()
 	beforeCursor := e.cursorOffset()
@@ -614,6 +580,7 @@ func (e *Editor) Update(msg tea.Msg) tea.Cmd {
 	if start, oldEnd, newEnd, changed := textEditRange(before, after, beforeCursor, e.cursorOffset()); changed {
 		e.applyMentionEdit(start, oldEnd, newEnd, after)
 	}
+	e.fitRowCap(after)
 	e.syncHistory()
 	e.recompute()
 	return cmd
@@ -1026,7 +993,7 @@ func (e *Editor) acceptCandidate(trailingSpace bool) {
 	repl := []rune(replacement)
 	lines[row] = string(runes[:start]) + string(repl) + string(runes[end:])
 	value := strings.Join(lines, "\n")
-	e.holdRows(value)
+	e.fitRowCap(value)
 	e.ta.SetValue(value)
 	// Completion is an edit like typing or pasting. Move or remove existing
 	// mention spans before registering this completion.
