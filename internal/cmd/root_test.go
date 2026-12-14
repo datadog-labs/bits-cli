@@ -32,6 +32,7 @@ func TestMain(m *testing.M) {
 		"BITS_FAKE_BACKEND":              "1",
 		"BITS_NO_DEEP_LINK_REGISTRATION": "1",
 		"BITS_NO_UPDATE_CHECK":           "1",
+		"BITS_ORG":                       "",
 		"BROWSER":                        "/bin/false",
 		"DD_API_KEY":                     "",
 		"DD_APP_KEY":                     "",
@@ -194,14 +195,14 @@ func TestWithEnvironmentNoDeepLinkRegistration(t *testing.T) {
 
 func TestResolveSiteSelectionNormalizesAPIKeySite(t *testing.T) {
 	clearStagingEnv(t)
-	got, err := resolveSiteSelection(auth.ModeAPIKey, "\tapi.datadoghq.eu\n", true)
+	got, err := resolveSiteSelection(auth.ModeAPIKey, "\tapi.datadoghq.eu\n", true, auth.DefaultOrg)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got != "https://api.datadoghq.eu" {
 		t.Fatalf("site = %q, want %q", got, "https://api.datadoghq.eu")
 	}
-	got, err = resolveSiteSelection(auth.ModeAuto, "", false)
+	got, err = resolveSiteSelection(auth.ModeAuto, "", false, auth.DefaultOrg)
 	if err != nil || got != "" {
 		t.Fatalf("auto site = %q, %v; want empty", got, err)
 	}

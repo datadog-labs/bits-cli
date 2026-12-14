@@ -97,6 +97,21 @@ func TestStoreLockSerializesProcesses(t *testing.T) {
 	}
 }
 
+func TestStoreLocksAreIndependentPerOrg(t *testing.T) {
+	dir := t.TempDir()
+	defStore := Store{org: DefaultOrg, configDir: dir}
+	stgStore := Store{org: "staging", configDir: dir}
+
+	err := defStore.WithSessionLock(context.Background(), func() error {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		return stgStore.WithSessionLock(ctx, func() error { return nil })
+	})
+	if err != nil {
+		t.Fatalf("acquiring staging lock while holding default lock failed: %v", err)
+	}
+}
+
 // newTestStore returns a Store isolated to a temp directory with a mocked,
 // empty keyring and a fixed availability answer, so the keyring/file
 // reconciliation can be exercised deterministically on any host.
@@ -339,5 +354,17 @@ func TestSessionLoginMetadataJSON(t *testing.T) {
 	}
 	if old.WebOrigin != "" || old.LoginID != "" {
 		t.Fatalf("old origin = %q", old.WebOrigin)
+	}
+}
+
+func TestDarwinKeyringCommandTooBig(t *testing.T) {
+	// overhead = 55, service = 8 ("bits-cli"), account = 13 ("oauth-session") -> 76 bytes.
+	// Remaining budget = 4020 base64 bytes = 3015 raw bytes.
+	const service, account = "bits-cli", "oauth-session"
+	if darwinKeyringCommandTooBig(service, account, 3015) {
+		t.Fatal("3015-byte payload unexpectedly exceeded 4096-byte darwin command limit")
+	}
+	if !darwinKeyringCommandTooBig(service, account, 3016) {
+		t.Fatal("3016-byte payload did not exceed 4096-byte darwin command limit")
 	}
 }
