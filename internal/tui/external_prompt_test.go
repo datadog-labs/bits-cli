@@ -274,14 +274,15 @@ func warningRow(view string) string {
 }
 
 // A docked approval that loses its controls to the warning's row takes the
-// composer's place and all of the keyboard, then hands back the composer and its
-// warning together once the terminal grows or the approval is answered.
+// composer's place, then hands back the composer and its warning together once
+// the terminal grows or the approval is answered. It takes the keyboard only
+// when the user moves it there: Enter meant for the draft must not answer an
+// approval that appeared in its place, and keys it leaves unused must not edit
+// the hidden draft.
 func TestExternalPromptYieldsToAnApproval(t *testing.T) {
 	m := newExternalPromptModel(t, "hello", 80, 11)
 	m.syncApprovals([]agent.Block{animToolBlock(agent.ToolAwaitingApproval)})
-	if m.focus() != focusEditor {
-		t.Fatalf("focus = %v, want the draft's", m.focus())
-	}
+	decisions := stubDecisions(m, func(int) bool { return true })
 	check := func(when string, replaced bool, want focus) {
 		t.Helper()
 		m.relayout()
@@ -291,23 +292,34 @@ func TestExternalPromptYieldsToAnApproval(t *testing.T) {
 			t.Fatalf("%s: replaced = %t, too small = %t, warning = %t, focus = %v, marked = %t; want replaced %t, focus %v:\n%s",
 				when, m.frame.replaced, m.frame.tooSmall, warned, m.focus(), m.externalPrompt.marked, replaced, want, view)
 		}
+		if got := m.editor.Value(); got != "hello" || len(*decisions) != 0 || len(userTexts(m)) != 0 {
+			t.Fatalf("%s: editor = %q, decisions = %v, sent = %q; want the draft untouched and nothing answered", when, got, *decisions, userTexts(m))
+		}
 	}
-	check("short", true, focusPrompt)
-	_, _ = m.Update(tea.WindowSizeMsg{Width: 80, Height: 12})
-	check("grown", false, focusPrompt)
-	_, _ = m.Update(tea.WindowSizeMsg{Width: 80, Height: 11})
-	check("short again", true, focusPrompt)
-	// The hidden composer takes no text the approval leaves unused.
+	check("short", true, focusEditor)
+	if view := screen(m); !strings.Contains(view, draftingHint) {
+		t.Fatalf("approval in the composer's place does not say how to answer it:\n%s", view)
+	}
+	press(m, tea.KeyEnter)
 	typeText(m, "x")
 	_, _ = m.Update(tea.PasteMsg{Content: "pasted"})
-	check("typed over", true, focusPrompt)
-	if got := m.editor.Value(); got != "hello" {
-		t.Fatalf("editor = %q after typing over the approval, want the draft unchanged", got)
+	check("typed over", true, focusEditor)
+	_, _ = m.Update(tea.WindowSizeMsg{Width: 80, Height: 12})
+	check("grown", false, focusEditor)
+	_, _ = m.Update(tea.WindowSizeMsg{Width: 80, Height: 11})
+	check("short again", true, focusEditor)
+	// Tab moves the keyboard to the approval, as over any draft; text it
+	// leaves unused then stays with it, since the composer is hidden.
+	press(m, tea.KeyTab)
+	typeText(m, "x")
+	_, _ = m.Update(tea.PasteMsg{Content: "pasted"})
+	check("focused", true, focusPrompt)
+	press(m, tea.KeyEnter)
+	if !slices.Equal(*decisions, []agent.ApprovalDecision{agent.ApprovalAllowOnce}) {
+		t.Fatalf("decisions = %v after tab and enter, want allow once", *decisions)
 	}
-	m.syncApprovals(nil)
-	check("answered", false, focusEditor)
-	if got := m.editor.Value(); got != "hello" {
-		t.Fatalf("editor = %q, want the draft kept", got)
+	if got := m.editor.Value(); got != "hello" || m.frame.replaced || !m.externalPrompt.marked {
+		t.Fatalf("editor = %q, replaced = %t, marked = %t after answering; want the draft back under its warning", got, m.frame.replaced, m.externalPrompt.marked)
 	}
 }
 

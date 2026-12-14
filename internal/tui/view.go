@@ -183,12 +183,12 @@ func (m *Model) layout() frame {
 	f := m.layoutInput(p, replaced)
 	// An external draft's warning row must not cost a docked prompt its
 	// controls: the prompt takes the input slot instead, hiding the composer
-	// and its warning until it is answered or the terminal grows. With the
-	// composer hidden, the prompt takes the keyboard, and keeps it once the
-	// composer returns, so a resize never moves the keys on its own.
+	// and its warning until it is answered or the terminal grows. The
+	// keyboard stays where it was, as for any docked prompt; while it is on
+	// the hidden composer, keys go only to the prompt (see handleEditorKey).
 	if f.tooSmall && p != nil && !replaced && !f.warning.Empty() {
 		if instead := m.layoutInput(p, true); !instead.tooSmall {
-			f, m.promptFocused = instead, true
+			f = instead
 		}
 	}
 	return f
@@ -219,7 +219,7 @@ func (m *Model) layoutInput(p components.Prompt, replaced bool) frame {
 		f.warningView = m.externalPromptView()
 	}
 	if p != nil {
-		slot := components.Slot{Width: m.terminal.width, Height: promptRows(free - min(1, len(tasks))), Waiting: len(m.waitingAsks()), Focused: replaced || m.promptHasKeyboard()}
+		slot := components.Slot{Width: m.terminal.width, Height: promptRows(free - min(1, len(tasks))), Waiting: len(m.waitingAsks()), Focused: m.promptHasKeyboard()}
 		if f.promptView, answerable = p.Layout(slot); f.promptView != "" {
 			free -= lipgloss.Height(f.promptView)
 		}
@@ -312,6 +312,10 @@ func (m *Model) layoutPopup() (string, image.Rectangle) {
 	case focusExitCard:
 		return m.layoutExitCard()
 	case focusEditor:
+		// A docked prompt in the composer's place hides its menu with it.
+		if m.frame.replaced {
+			return "", image.Rectangle{}
+		}
 		return m.aboveInput(m.editor.MenuView(), m.editor.ContentOffset())
 	case focusPrompt, focusPicker, focusStatus:
 	}

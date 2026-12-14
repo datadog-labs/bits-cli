@@ -145,9 +145,6 @@ func TestLayoutTilesTheScreen(t *testing.T) {
 				if !f.composer.Empty() || f.prompt.Min.Y != f.composerGap.Max.Y || strings.TrimSpace(view[f.footer.Min.Y]) != "" {
 					t.Fatalf("prompt %v does not replace the composer: composer=%v gap=%v footer=%q", f.prompt, f.composer, f.composerGap, view[f.footer.Min.Y])
 				}
-				if m.focus() != focusPrompt {
-					t.Fatalf("focus = %v, want the prompt in the composer's place", m.focus())
-				}
 			} else if view[f.composer.Min.Y] != firstRow(m.editor.View()) {
 				t.Fatalf("view row %d = %q, want the editor's first row", f.composer.Min.Y, view[f.composer.Min.Y])
 			}

@@ -469,6 +469,10 @@ func (m *Model) dispatch(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if m.focus() == focusStatus {
 		return m, m.updateStatus(msg)
 	}
+	// A paste never reaches a composer hidden behind a docked prompt.
+	if _, paste := msg.(tea.PasteMsg); paste && m.frame.replaced {
+		return m, nil
+	}
 	return m, m.updateEditorInput(msg)
 }
 
@@ -870,6 +874,17 @@ func (m *Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 // handleEditorKey handles keys while the editor owns input. The completion menu,
 // when open, is a sub-state of the editor and intercepts navigation keys.
 func (m *Model) handleEditorKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	// A docked prompt shown in the hidden composer's place gets the keys it
+	// uses while the user drafts, Tab among them to take the keyboard, and
+	// no other key reaches the composer: neither Enter, which was meant for
+	// a draft the user can no longer see, nor text.
+	if m.frame.replaced {
+		if key := msg.String(); key == "tab" || key == "shift+tab" {
+			m.promptFocused = true
+		}
+		cmd, _ := m.updatePrompt(msg)
+		return m, cmd
+	}
 	// While the completion menu is open it owns navigation keys (arrows, tab,
 	// enter to accept, esc to close). Enter dispatches the selected registered
 	// slash command directly, including a partial command completion.
