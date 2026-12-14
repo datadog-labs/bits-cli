@@ -365,58 +365,28 @@ func (l *List) Reset() {
 	l.invalidateAll()
 }
 
-// pinCopies pins each copied turn of a fork to the links of the listed turn
-// it copies. The server gives the copies new message IDs, so turns are matched
-// in order by their prompt, among the listed turns the server answered; a
-// prompt edited on the way to the server matches nothing and resolves in the
-// current workspace. /cd runs only between turns, so any pinned reply carries
-// its turn's workspace.
+// pinCopies pins each copied text block of a fork to the links of the listed
+// block it copies. The server gives the copies new message IDs but keeps
+// their text, so copies are matched in order to listed blocks with the same
+// text. Matching the replies themselves, not the turns around them, holds
+// however prompts failed, were retried, or were interleaved with task updates.
 func (l *List) pinCopies(blocks []agent.Block) {
-	type turn struct {
-		prompt   string
-		answered bool           // the server sent a block, so it holds the prompt
-		links    *browser.Links // nil when the turn is not pinned
-	}
-	var turns []turn
-	for _, block := range l.items {
-		if prompt, ok := promptText(block); ok {
-			turns = append(turns, turn{prompt: prompt})
-			continue
-		}
-		if len(turns) == 0 || block.ID.Scope == agent.ScopeLocal {
-			continue
-		}
-		t := &turns[len(turns)-1]
-		t.answered = true
-		if links, ok := l.pinned[block.ID]; ok && t.links == nil {
-			t.links = &links
-		}
-	}
-	turns = slices.DeleteFunc(turns, func(t turn) bool { return !t.answered })
-	var links *browser.Links // of the copied turn being walked
+	listed := l.items
 	for _, block := range blocks {
-		if block.ID.Scope != agent.ScopeCopied {
+		if block.ID.Scope != agent.ScopeCopied || block.Markdown == nil {
 			continue
 		}
-		if prompt, ok := promptText(block); ok {
-			links = nil
-			if i := slices.IndexFunc(turns, func(t turn) bool { return t.prompt == prompt }); i >= 0 {
-				links, turns = turns[i].links, turns[i+1:]
-			}
+		i := slices.IndexFunc(listed, func(b agent.Block) bool {
+			return b.Role == block.Role && b.Kind == block.Kind && b.Markdown != nil && b.Markdown.Content == block.Markdown.Content
+		})
+		if i < 0 {
+			continue
 		}
-		if links != nil {
-			l.pinned[block.ID] = *links
+		if links, ok := l.pinned[listed[i].ID]; ok {
+			l.pinned[block.ID] = links
 		}
+		listed = listed[i+1:]
 	}
-}
-
-// promptText returns the text of a user prompt, trimmed as the server
-// stores it.
-func promptText(b agent.Block) (string, bool) {
-	if b.Role != assistant.RoleUser || b.Kind != assistant.KindText || b.Markdown == nil {
-		return "", false
-	}
-	return strings.TrimSpace(b.Markdown.Content), true
 }
 
 // clampOffset pulls the offset back so the view never scrolls past the last
