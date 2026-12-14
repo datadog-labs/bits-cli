@@ -327,6 +327,7 @@ func (e *Editor) SetWidth(w int) {
 // resizeTextarea sizes the textarea to the width left inside the block frame.
 func (e *Editor) resizeTextarea() {
 	e.ta.SetWidth(max(1, e.width-e.inputStyle.Block.GetHorizontalFrameSize()))
+	e.holdRows(e.ta.Value()) // narrowing can wrap the text past the cap
 	e.sweepCached = false
 	e.invalidateBody()
 }
@@ -358,29 +359,37 @@ func (e *Editor) RowsBelow() int {
 	if e.ta.Height() < e.ta.MaxHeight {
 		return 0 // all of it shows
 	}
-	// Only a probe can count the wrapped rows, and probing a long draft takes
-	// milliseconds, so the count is kept until the text or width changes. The
-	// probe is uncapped: a loaded draft can wrap past the rows typing may
+	// The count is uncapped: a loaded draft can wrap past the rows typing may
 	// reach, and the live textarea keeps them all.
-	value, width := e.ta.Value(), e.ta.Width()
-	if c := &e.rowCount; c.value != value || c.width != width {
-		*c = rowCount{value: value, width: width, rows: e.wrappedRows(value)}
-	}
-	return max(0, e.rowCount.rows-e.ta.ScrollYOffset()-e.ta.Height())
+	return max(0, e.wrappedRows(e.ta.Value())-e.ta.ScrollYOffset()-e.ta.Height())
+}
+
+// holdRows raises the row cap to hold text at the composer's width, so no
+// edit or resize cuts what the composer holds, as a draft loaded past the
+// cap; typing still stops at the cap. An empty composer drops it back.
+func (e *Editor) holdRows(text string) {
+	e.ta.MaxContentHeight = max(maxContentHeight, e.wrappedRows(text))
 }
 
 // wrappedRows is the number of rows text wraps to at the composer's width,
-// counted on a throwaway textarea with no row cap.
+// counted on a throwaway textarea with no row cap. Counting a long draft
+// takes milliseconds, so the last count is kept until the text or width
+// changes.
 func (e *Editor) wrappedRows(text string) int {
+	width := e.ta.Width()
+	if c := e.rowCount; c.value == text && c.width == width {
+		return c.rows
+	}
 	probe := textarea.New()
 	probe.ShowLineNumbers = false
 	probe.Prompt = ""
 	probe.CharLimit = e.ta.CharLimit
 	probe.MaxHeight, probe.MaxContentHeight = 0, 0
 	probe.DynamicHeight = true
-	probe.SetWidth(e.ta.Width())
+	probe.SetWidth(width)
 	probe.SetValue(text)
-	return probe.Height()
+	e.rowCount = rowCount{value: text, width: width, rows: probe.Height()}
+	return e.rowCount.rows
 }
 
 // SetPlaceholder sets the hint shown while the input is empty.
@@ -427,6 +436,7 @@ func (e *Editor) Empty() bool { return e.ta.Value() == "" && len(e.attachments) 
 // SetValue replaces the prompt text and leaves history mode.
 func (e *Editor) SetValue(s string) {
 	e.history.end()
+	e.holdRows(s)
 	e.ta.SetValue(s)
 }
 
@@ -443,6 +453,7 @@ func (e *Editor) Reset() {
 // attachments.
 func (e *Editor) resetText() {
 	e.ta.Reset()
+	e.ta.MaxContentHeight = maxContentHeight
 	e.fileQuery = ""
 	e.fileItems = nil
 	e.fileState = FileIdle
@@ -974,6 +985,7 @@ func (e *Editor) acceptCandidate(trailingSpace bool) {
 	repl := []rune(replacement)
 	lines[row] = string(runes[:start]) + string(repl) + string(runes[end:])
 	value := strings.Join(lines, "\n")
+	e.holdRows(value)
 	e.ta.SetValue(value)
 	// Completion is an edit like typing or pasting. Move or remove existing
 	// mention spans before registering this completion.

@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
@@ -1357,4 +1358,62 @@ func TestMenuSide(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A draft loaded past the rows typing may reach is never cut by a later edit
+// or resize: neither text set over it nor typing over a selection loses any
+// of it.
+func TestEditsKeepADraftPastTheRowCap(t *testing.T) {
+	draft := strings.Repeat("界", 5000)
+	load := func(t *testing.T) *Editor {
+		t.Helper()
+		e := New()
+		e.Focus()
+		e.SetWidth(20)
+		e.LoadDraft(HistoryEntry{Text: draft})
+		if e.Value() != draft || e.wrappedRows(draft) <= maxContentHeight {
+			t.Fatalf("loaded %d runes in %d rows, want the whole draft past the cap", len([]rune(e.Value())), e.wrappedRows(draft))
+		}
+		return e
+	}
+	t.Run("set over it", func(t *testing.T) {
+		e := load(t)
+		e.SetValue(draft + "z")
+		if got := e.Value(); got != draft+"z" {
+			t.Fatalf("value = %d runes, want %d", len([]rune(got)), len([]rune(draft))+1)
+		}
+	})
+	t.Run("narrowed, then set over it", func(t *testing.T) {
+		e := load(t)
+		e.SetWidth(16)
+		e.SetValue(draft + "z")
+		if got := e.Value(); got != draft+"z" {
+			t.Fatalf("value = %d runes, want %d", len([]rune(got)), len([]rune(draft))+1)
+		}
+	})
+	t.Run("mention accepted at its end", func(t *testing.T) {
+		e := New()
+		e.Focus()
+		e.SetWidth(20)
+		e.LoadDraft(HistoryEntry{Text: draft[:len(draft)-len("界")*10] + "\n@g"})
+		e.Update(tea.KeyPressMsg{Code: 'o', Text: "o"})
+		// The path wraps to rows the draft did not have.
+		path := "go/" + strings.Repeat("deep/", 8) + "go.mod"
+		setTestFileResults(e, "go", path)
+		e.Update(tea.KeyPressMsg{Code: tea.KeyTab})
+		if got, want := e.Value(), draft[:len(draft)-len("界")*10]+"\n@"+path+" "; got != want {
+			t.Fatalf("value = %d runes ending %q, want %d", utf8.RuneCountInString(got), got[max(0, len(got)-12):], utf8.RuneCountInString(want))
+		}
+	})
+	t.Run("typed over a selection", func(t *testing.T) {
+		e := load(t)
+		// Select one rune on the last row shown, then type over it.
+		row := e.ta.Height() - 1
+		e.ta.BeginSelection(2, row)
+		e.ta.ExtendSelection(4, row)
+		e.Update(tea.KeyPressMsg{Code: 'z', Text: "z"})
+		if got := e.Value(); utf8.RuneCountInString(got) != 5000 || strings.Count(got, "z") != 1 || strings.Count(got, "界") != 4999 {
+			t.Fatalf("value = %d runes with %d z; want one rune replaced by z", utf8.RuneCountInString(got), strings.Count(got, "z"))
+		}
+	})
 }

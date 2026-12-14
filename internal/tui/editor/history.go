@@ -91,12 +91,9 @@ func (e *Editor) recall(entry HistoryEntry) tea.Cmd {
 		e.attachments = slices.Clone(entry.Attachments)
 		e.chips = chipRow{pointer: e.chips.pointer}
 	})
-	// A loaded draft is kept whole, however tall: the row cap only stops
-	// typing from growing it further.
-	limit := e.ta.MaxContentHeight
-	e.ta.MaxContentHeight = 0
+	// A loaded draft is kept whole, however tall.
+	e.holdRows(entry.Text)
 	e.ta.SetValue(entry.Text)
-	e.ta.MaxContentHeight = limit
 	// The textarea sanitizes input (tabs, CR, control characters), so the
 	// value may differ from text: track what it holds. Offsets apply only to
 	// the value they were taken from.
