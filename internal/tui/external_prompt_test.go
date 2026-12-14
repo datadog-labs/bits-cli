@@ -187,6 +187,22 @@ func TestExternalPromptWarning(t *testing.T) {
 			sent: []string{"/logout"},
 		},
 		{
+			// The Skills Library picker's Enter would otherwise complete the
+			// highlighted skill's name.
+			name: "skills library argument is text", prompt: "/skills-library dep",
+			keys: func(m *Model) {
+				m.skillsLibrary.entries = []skillsLibraryEntry{{short: "deploy", canonical: "skills-library/deploy"}}
+				m.pushSkillsLibrary()
+				press(m, tea.KeyEnd)
+				typeText(m, "l")
+				if !m.editor.MenuOpen() || !m.editor.MenuHasCandidates() {
+					t.Fatal("editing the argument did not offer the skill")
+				}
+				press(m, tea.KeyEnter)
+			},
+			sent: []string{"/skills-library depl"},
+		},
+		{
 			name: "mention completes on enter", prompt: "ask",
 			keys: func(m *Model) {
 				press(m, tea.KeyEnd)

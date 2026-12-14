@@ -876,8 +876,10 @@ func (m *Model) handleEditorKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	if m.editor.MenuOpen() {
 		if msg.String() == "enter" {
 			name, selected := m.editor.SelectedCommand()
-			// A marked draft is sent as typed, never as the selected command.
-			if !m.editor.MenuHasCandidates() || (selected && m.externalPrompt.marked) {
+			// A marked draft is sent as typed, never completing a command or
+			// a command's argument.
+			command := selected || m.editor.CommandPickerActive()
+			if !m.editor.MenuHasCandidates() || (command && m.externalPrompt.marked) {
 				m.editor.CloseMenu()
 				return m.submit()
 			}
