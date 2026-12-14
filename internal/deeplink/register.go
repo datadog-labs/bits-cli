@@ -13,7 +13,6 @@ import (
 
 	"github.com/datadog-labs/bits-cli/internal/config"
 	"github.com/datadog-labs/bits-cli/internal/update"
-	"github.com/gofrs/flock"
 )
 
 const (
@@ -168,24 +167,12 @@ func ensure(ctx context.Context, dir, launched, executable, terminal string, h h
 // withLock runs f with the stamp's path in dir unless another chat holds the
 // registration lock. That chat does the work; this one never waits for it and
 // checks again next time.
-func withLock(dir string, f func(path string) error) (err error) {
+func withLock(dir string, f func(path string) error) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	lock := flock.New(filepath.Join(dir, stampFile+".lock"))
-	locked, err := lock.TryLock()
-	if err != nil {
-		return fmt.Errorf("lock link registration: %w", err)
-	}
-	if !locked {
-		return nil
-	}
-	defer func() {
-		if unlockErr := lock.Unlock(); unlockErr != nil {
-			err = errors.Join(err, fmt.Errorf("unlock link registration: %w", unlockErr))
-		}
-	}()
-	return f(filepath.Join(dir, stampFile))
+	path := filepath.Join(dir, stampFile)
+	return config.TryLocked(path+".lock", func() error { return f(path) })
 }
 
 // reportOnce returns err unless the stamp at path shows it was already
