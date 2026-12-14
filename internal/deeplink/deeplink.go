@@ -138,7 +138,8 @@ func validPrompt(prompt string) bool {
 	}
 	var previous rune // 0 at the start, where nothing precedes
 	for _, r := range prompt {
-		if (unicode.IsControl(r) && r != '\n') || (unicode.Is(unicode.Zs, r) && r != ' ') || r == utf8.RuneError {
+		// A Braille blank is a symbol, not a space, but can draw as one.
+		if (unicode.IsControl(r) && r != '\n') || (unicode.Is(unicode.Zs, r) && r != ' ') || r == '\u2800' || r == utf8.RuneError {
 			return false
 		}
 		invisible := unicode.In(r, unicode.Cf, unicode.Other_Default_Ignorable_Code_Point, unicode.Variation_Selector, unicode.Zl, unicode.Zp)

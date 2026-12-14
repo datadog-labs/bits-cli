@@ -112,6 +112,7 @@ var parseCases = []struct {
 	{"no-break space in prompt", "datadog-bits-cli://open?conversation=" + id + "&q=a%C2%A0b", Link{}, errInvalidPrompt},
 	{"figure space in prompt", "datadog-bits-cli://open?conversation=" + id + "&q=a%E2%80%87b", Link{}, errInvalidPrompt},
 	{"ideographic space in prompt", "datadog-bits-cli://open?conversation=" + id + "&q=a%E3%80%80b", Link{}, errInvalidPrompt},
+	{"braille blank in prompt", "datadog-bits-cli://open?conversation=" + id + "&q=a%E2%A0%80b", Link{}, errInvalidPrompt},
 	{"tag character in prompt", "datadog-bits-cli://open?conversation=" + id + "&q=hi%F3%A0%81%B2%F3%A0%81%AD", Link{}, errInvalidPrompt},
 	{"duplicate prompt", "datadog-bits-cli://open?conversation=" + id + "&q=a&q=b", Link{}, errInvalidPrompt},
 	{"missing conversation, empty prompt", "datadog-bits-cli://open?q=", Link{}, errInvalidLink},
