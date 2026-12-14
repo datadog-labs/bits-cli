@@ -11,6 +11,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/datadog-labs/bits-cli/internal/config"
 )
 
 const (
@@ -46,10 +48,10 @@ func prepareHandler(executable, _ string) (string, []byte, string, error) {
 // sessions without a desktop environment.
 //
 // NOTE: chats with different config directories may install at once, but
-// unlike the macOS bundle the entry needs no lock: writeFile replaces it
+// unlike the macOS bundle the entry needs no lock: config.WriteFile replaces it
 // atomically, and each writes a valid entry.
 func installHandler(ctx context.Context, target string, entry []byte) (bool, error) {
-	if err := writeFile(target, entry); err != nil {
+	if err := config.WriteFile(target, entry); err != nil {
 		return false, err
 	}
 	mime := "x-scheme-handler/" + scheme

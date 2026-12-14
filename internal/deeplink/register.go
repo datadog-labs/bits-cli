@@ -272,48 +272,5 @@ func saveStamp(path string, s stamp) error {
 	if err != nil {
 		return err
 	}
-	return writeFile(path, raw)
-}
-
-// writeFile replaces path atomically so readers never see a partial file. The
-// temporary name has no .desktop suffix, so launchers ignore it.
-//
-// NOTE: a process that exits mid-write leaves its temporary file behind, which
-// is harmless for the same reason.
-func writeFile(path string, data []byte) (err error) {
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
-	}
-	f, err := os.CreateTemp(dir, ".deeplink-*.tmp")
-	if err != nil {
-		return replaceError(path, err)
-	}
-	defer func() {
-		if err == nil {
-			return
-		}
-		if removeErr := os.Remove(f.Name()); removeErr != nil {
-			err = errors.Join(err, removeErr)
-		}
-	}()
-	if _, err := f.Write(data); err != nil {
-		return errors.Join(replaceError(path, err), f.Close())
-	}
-	if err := f.Close(); err != nil {
-		return replaceError(path, err)
-	}
-	if err := os.Rename(f.Name(), path); err != nil {
-		return replaceError(path, err)
-	}
-	return nil
-}
-
-// replaceError names path instead of the random temporary file, so a failure
-// that repeats reads the same and is reported once.
-func replaceError(path string, err error) error {
-	if inner := errors.Unwrap(err); inner != nil {
-		err = inner
-	}
-	return fmt.Errorf("replace %s: %w", path, err)
+	return config.WriteFile(path, raw)
 }
