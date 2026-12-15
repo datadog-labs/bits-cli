@@ -30,40 +30,56 @@ func (m *Model) submit() (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	}
-	if len(attachments) == 0 && isExitWord(raw) {
-		m.openExitCard()
-		return m, nil
-	}
 	if text == "" {
 		text = " "
 	}
 
 	var skillInvocation *agent.SkillInvocation
-	library, libraryArguments, libraryInvocation := parseSkillsLibraryInvocation(raw)
-	if libraryInvocation && library == "" {
-		return m, m.openSkillsLibrary()
-	}
-	if libraryInvocation {
-		// Resolved after the busy guard below.
-	} else if name, arguments, ok := parseClientSkillInvocation(raw); ok {
-		skillInvocation = &agent.SkillInvocation{Name: name, Arguments: arguments}
-		text = raw
-	} else if short, arguments, ok := m.skillsLibrary.sentInvocation(raw); ok {
-		library, libraryArguments, libraryInvocation = short, arguments, true
-	} else if name, argument, ok := parseCommand(raw); ok {
-		if definition, known := lookupCommand(name); known && definition.id == commandSkillsLibrary {
+	var library, libraryArguments string
+	var libraryInvocation bool
+	// A draft from outside Bits is sent as text, as reviewed, so a link
+	// cannot run a command, skill or exit for the user, and trimming cannot
+	// strip, say, a code snippet's indentation.
+	//
+	// NOTE: a sent external draft recalled from history is unmarked and parsed
+	// as usual. That takes a deliberate recall, and full access still asks
+	// for confirmation.
+	external := m.externalPrompt.marked
+	if external {
+		if strings.TrimSpace(raw) != "" {
+			text = raw
+		}
+	} else {
+		if len(attachments) == 0 && isExitWord(raw) {
+			m.openExitCard()
+			return m, nil
+		}
+		library, libraryArguments, libraryInvocation = parseSkillsLibraryInvocation(raw)
+		if libraryInvocation && library == "" {
 			return m, m.openSkillsLibrary()
-		} else if !known {
-			if wait, ok := m.awaitSkillsLibrary(); ok {
-				return m, wait
+		}
+		if libraryInvocation {
+			// Resolved after the busy guard below.
+		} else if name, arguments, ok := parseClientSkillInvocation(raw); ok {
+			skillInvocation = &agent.SkillInvocation{Name: name, Arguments: arguments}
+			text = raw
+		} else if short, arguments, ok := m.skillsLibrary.sentInvocation(raw); ok {
+			library, libraryArguments, libraryInvocation = short, arguments, true
+		} else if name, argument, ok := parseCommand(raw); ok {
+			if definition, known := lookupCommand(name); known && definition.id == commandSkillsLibrary {
+				return m, m.openSkillsLibrary()
+			} else if !known {
+				if wait, ok := m.awaitSkillsLibrary(); ok {
+					return m, wait
+				}
 			}
+			if definition, known := lookupCommand(name); known && definition.id == commandCd {
+				argument = commandRemainder(raw) // a path keeps its runs of spaces
+			}
+			m.editor.Reset()
+			m.stopEntitySearch()
+			return m.dispatchCommand(name, argument)
 		}
-		if definition, known := lookupCommand(name); known && definition.id == commandCd {
-			argument = commandRemainder(raw) // a path keeps its runs of spaces
-		}
-		m.editor.Reset()
-		m.stopEntitySearch()
-		return m.dispatchCommand(name, argument)
 	}
 	// Only a turn accepts prompts behind it; other operations and a pending
 	// follow-up keep the draft.
@@ -97,6 +113,9 @@ func (m *Model) submit() (tea.Model, tea.Cmd) {
 			return m, m.postNotice(noticeForError("", err))
 		}
 		m.editor.RememberQueuedMentions(uint64(id), in.Message)
+		if external {
+			m.externalPrompt.queued = append(m.externalPrompt.queued, id)
+		}
 		m.editor.Reset()
 		closeFileSearch := m.stopCompletionSearches()
 		m.state = m.engine.State() // the event that publishes it follows
@@ -116,6 +135,13 @@ func (m *Model) submit() (tea.Model, tea.Cmd) {
 // there. Otherwise they stay paused and send first on the next Enter.
 func (m *Model) recoverQueue() tea.Cmd {
 	queued := m.engine.State().Queued
+	ids := make([]agent.QueueID, len(queued))
+	for i, q := range queued {
+		ids[i] = q.ID
+	}
+	// A link draft that was sent is no longer queued to return.
+	external := &m.externalPrompt.queued
+	*external = slices.DeleteFunc(*external, func(id agent.QueueID) bool { return !slices.Contains(ids, id) })
 	if len(queued) == 0 {
 		return nil
 	}
@@ -123,14 +149,14 @@ func (m *Model) recoverQueue() tea.Cmd {
 	if !ok {
 		return nil
 	}
-	ids := make([]agent.QueueID, len(queued))
-	for i, q := range queued {
-		ids[i] = q.ID
-	}
 	if err := m.engine.Unqueue(ids...); err != nil {
 		return m.postNotice(noticeForError("", err))
 	}
 	m.state = m.engine.State() // the event that publishes it follows
+	// A link draft among them keeps the whole draft marked, so it is still
+	// sent as reviewed and runs nothing.
+	m.externalPrompt.marked = m.externalPrompt.marked || len(*external) > 0
+	*external = nil
 	return tea.Batch(m.editor.LoadDraft(draft), m.stopCompletionSearches())
 }
 

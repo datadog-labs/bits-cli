@@ -38,6 +38,7 @@ func TestMain(m *testing.M) {
 }
 
 func TestEnvironmentSnapshotCapturesGitSummaryWithoutFilenames(t *testing.T) {
+	t.Parallel()
 	repo := t.TempDir()
 	runGit(t, repo, "init", "-b", "main")
 	writeSnapshotTestFile(t, repo, "committed.txt", "one\n")
@@ -71,7 +72,9 @@ func TestEnvironmentSnapshotCapturesGitSummaryWithoutFilenames(t *testing.T) {
 }
 
 func TestSnapshotHandlesNonGitAndDetachedRepositories(t *testing.T) {
+	t.Parallel()
 	t.Run("non git", func(t *testing.T) {
+		t.Parallel()
 		ws := openSnapshotTestWorkspace(t, t.TempDir())
 		snapshot := ws.Snapshot(context.Background())
 		if snapshot.Repository.State != RepositoryAbsent || snapshot.Path != ws.Path() {
@@ -80,6 +83,7 @@ func TestSnapshotHandlesNonGitAndDetachedRepositories(t *testing.T) {
 	})
 
 	t.Run("detached", func(t *testing.T) {
+		t.Parallel()
 		repo := t.TempDir()
 		runGit(t, repo, "init", "-b", "main")
 		writeSnapshotTestFile(t, repo, "file.txt", "one\n")
@@ -95,6 +99,7 @@ func TestSnapshotHandlesNonGitAndDetachedRepositories(t *testing.T) {
 }
 
 func TestSnapshotMarksUnbornRepositoryExplicitly(t *testing.T) {
+	t.Parallel()
 	repo := t.TempDir()
 	runGit(t, repo, "init", "-b", "future")
 	snapshot := openSnapshotTestWorkspace(t, repo).Snapshot(context.Background())

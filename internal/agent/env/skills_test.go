@@ -114,8 +114,6 @@ func writeSkillFile(t *testing.T, root, path, content string) {
 }
 
 func TestClientSkillDisableModelInvocation(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
 	active := t.TempDir()
 	writeSkill(t, active, ".agents/skills/visible", "visible", "shown to the model")
 	writeSkillFile(t, active, ".agents/skills/hidden", "---\nname: hidden\ndescription: user only\ndisable-model-invocation: true\n---\n")
@@ -213,7 +211,7 @@ func TestSkillDirs(t *testing.T) {
 }
 
 func TestClientSkillLimits(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	t.Parallel()
 	dir := t.TempDir()
 	writeSkill(t, dir, ".agents/skills/oversize", "oversize", "too large")
 	path := filepath.Join(dir, ".agents/skills/oversize/SKILL.md")
@@ -262,7 +260,7 @@ func TestClientSkillLimits(t *testing.T) {
 }
 
 func TestSkillsLinkedWorktree(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	t.Parallel()
 	repo := t.TempDir()
 	runInstructionsGit(t, repo, "init", "-b", "main")
 	writeInstructionTestFile(t, repo, "README.md", "initial")
@@ -283,7 +281,7 @@ func TestSkillsLinkedWorktree(t *testing.T) {
 }
 
 func TestClientSkillFileSymlinksAndDepth(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	t.Parallel()
 	dir := t.TempDir()
 	outside := t.TempDir()
 	writeSkill(t, outside, "external", "external", "outside boundary")
@@ -313,7 +311,6 @@ func TestClientSkillFileSymlinksAndDepth(t *testing.T) {
 }
 
 func TestClientSkillSymlinkTargetVisitedFirst(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
 	dir := t.TempDir()
 	skillDir := filepath.Join(dir, ".agents", "skills", "example")
 	if err := os.MkdirAll(skillDir, 0o755); err != nil {
@@ -360,7 +357,6 @@ func TestClientSkillDescriptionNormalization(t *testing.T) {
 }
 
 func TestClientSkillCatalogWithFallbackAndLongDescription(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
 	dir := t.TempDir()
 	description := strings.Repeat("word ", 300) + "end"
 	writeSkillFile(t, dir, ".agents/skills/directory-name", "---\ndescription: |\n  "+description+"\n---\nbody")
@@ -380,7 +376,6 @@ func TestClientSkillCatalogSkipsEntriesThatDoNotFit(t *testing.T) {
 		{"larger than remaining budget", strings.Repeat("&", 8000), true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Setenv("HOME", t.TempDir())
 			dir := t.TempDir()
 			writeSkill(t, dir, ".agents/skills/a-first", "a-first", "'"+tc.firstDescription+"'")
 			writeSkill(t, dir, ".agents/skills/b-large", "b-large", "'"+strings.Repeat("&", 8000)+"'")
@@ -470,7 +465,6 @@ func TestClientSkillVisibilityFlags(t *testing.T) {
 		"model-invocable: false\ndisable-model-invocation: false\n",
 	} {
 		t.Run(strings.TrimSpace(flags), func(t *testing.T) {
-			t.Setenv("HOME", t.TempDir())
 			root := t.TempDir()
 			writeSkillFile(t, root, ".agents/skills/review", "---\ndescription: User only\n"+flags+"---\nInstructions")
 			writeSkill(t, root, "extra/review", "review", "shadowed automatic version")
@@ -514,7 +508,7 @@ func TestRegistryCanceledDiscoveryIsNotCached(t *testing.T) {
 }
 
 func TestSkillsConcurrentConsumersAndReset(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	t.Parallel()
 	root := t.TempDir()
 	writeSkill(t, root, ".agents/skills/review", "review", "Review")
 	skills := NewSkills(root, nil)

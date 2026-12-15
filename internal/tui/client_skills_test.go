@@ -77,6 +77,7 @@ func TestClientSkillSlashInvocation(t *testing.T) {
 			}
 			backend := &skillRecordingBackend{}
 			m := New(Config{Engine: agent.New(backend, agent.Config{ClientSkills: env.NewSkills(root, nil)})})
+			t.Cleanup(m.engine.Close)
 			if tc.completion {
 				m.applyClientSkills(m.loadClientSkillMenu()().(clientSkillsResultMsg))
 			}
@@ -157,6 +158,7 @@ func TestClientSkillMenuRejectsStaleResults(t *testing.T) {
 	root := t.TempDir()
 	path := installTestSkill(t, root, "review", true)
 	m := New(Config{Engine: agent.New(&spyBackend{t: t}, agent.Config{ClientSkills: env.NewSkills(root, nil)})})
+	t.Cleanup(m.engine.Close)
 	old := m.loadClientSkillMenu()().(clientSkillsResultMsg)
 	m.applyClientSkills(old)
 	if _, ok := m.skillMenu.skills["review"]; !ok {
@@ -206,6 +208,7 @@ func TestClientSkillInvocationPreservesAttachments(t *testing.T) {
 	installTestSkill(t, root, "review", true)
 	backend := &skillRecordingBackend{}
 	m := New(Config{Engine: agent.New(backend, agent.Config{ClientSkills: env.NewSkills(root, nil)})})
+	t.Cleanup(m.engine.Close)
 	m.applyClientSkills(m.loadClientSkillMenu()().(clientSkillsResultMsg))
 	m.editor.Focus()
 	m.editor.Update(tea.PasteMsg{Content: "/skill:review @check"})
@@ -253,6 +256,7 @@ func TestNewConversationRefreshesClientSkillMenu(t *testing.T) {
 	root := t.TempDir()
 	path := installTestSkill(t, root, "review", true)
 	m := New(Config{Engine: agent.New(&spyBackend{t: t}, agent.Config{ClientSkills: env.NewSkills(root, nil)})})
+	t.Cleanup(m.engine.Close)
 	m.applyClientSkills(m.loadClientSkillMenu()().(clientSkillsResultMsg))
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
@@ -347,6 +351,7 @@ func TestClientSkillReadFailureFailsTurnLikeBackendError(t *testing.T) {
 	root := t.TempDir()
 	path := installTestSkill(t, root, "review", true)
 	m := New(Config{Engine: agent.New(&spyBackend{t: t}, agent.Config{ClientSkills: env.NewSkills(root, nil)})})
+	t.Cleanup(m.engine.Close)
 	m.applyClientSkills(m.loadClientSkillMenu()().(clientSkillsResultMsg))
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)

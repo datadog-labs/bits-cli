@@ -71,17 +71,34 @@ func TestMultiAgentToolResultsPreserveSmallPayload(t *testing.T) {
 }
 
 func TestMultiAgentToolResultsBoundTransportWithoutChangingLocalResults(t *testing.T) {
-	for _, text := range []string{strings.Repeat("é", 1_100_000), strings.Repeat("\x00<", 600_000)} {
+	wantDefaults := multiAgentToolResultLimits{
+		maxOutputChars:  1_000_000,
+		maxTitleChars:   512,
+		maxContentChars: 1_000_000,
+		maxTextBytes:    3_500_000,
+		maxBodyBytes:    4_000_000,
+	}
+	if defaultMultiAgentToolResultLimits != wantDefaults {
+		t.Fatalf("defaultMultiAgentToolResultLimits = %+v, want %+v", defaultMultiAgentToolResultLimits, wantDefaults)
+	}
+	limits := multiAgentToolResultLimits{
+		maxOutputChars:  512,
+		maxTitleChars:   64,
+		maxContentChars: 512,
+		maxTextBytes:    1_500,
+		maxBodyBytes:    2_000,
+	}
+	for _, text := range []string{strings.Repeat("é", 600), strings.Repeat("\x00<", 300)} {
 		results := []multiAgentToolResult{
-			{RunID: "run", AgentID: "root", Generation: 1, ToolCallID: "call-a", Status: "success", Output: text, Title: strings.Repeat("é", 600), Content: text},
+			{RunID: "run", AgentID: "root", Generation: 1, ToolCallID: "call-a", Status: "success", Output: text, Title: strings.Repeat("é", 100), Content: text},
 			{RunID: "run", AgentID: "child", Generation: 2, ToolCallID: "call-b", Status: "error", Output: text, Title: "Failure", Content: text},
 		}
 		before := append([]multiAgentToolResult(nil), results...)
-		body, err := encodeMultiAgentToolResults(results)
+		body, err := encodeMultiAgentToolResultsWithLimits(results, limits)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(body) > 4_000_000 {
+		if len(body) > limits.maxBodyBytes {
 			t.Fatalf("encoded body has %d bytes", len(body))
 		}
 		var decoded multiAgentToolResultsRequest
@@ -93,7 +110,7 @@ func TestMultiAgentToolResultsBoundTransportWithoutChangingLocalResults(t *testi
 			if result.RunID != before[i].RunID || result.AgentID != before[i].AgentID || result.Generation != before[i].Generation || result.ToolCallID != before[i].ToolCallID || result.Status != before[i].Status {
 				t.Fatalf("result correlation changed: %#v", result)
 			}
-			if utf8.RuneCountInString(result.Output) > 1_000_000 || utf8.RuneCountInString(result.Content) > 1_000_000 || utf8.RuneCountInString(result.Title) > 512 {
+			if utf8.RuneCountInString(result.Output) > limits.maxOutputChars || utf8.RuneCountInString(result.Content) > limits.maxContentChars || utf8.RuneCountInString(result.Title) > limits.maxTitleChars {
 				t.Fatal("field exceeds server character limit")
 			}
 			for _, value := range []string{result.Output, result.Title, result.Content} {
@@ -109,7 +126,7 @@ func TestMultiAgentToolResultsBoundTransportWithoutChangingLocalResults(t *testi
 				t.Fatalf("short title changed to %q", result.Title)
 			}
 		}
-		if total > 3_500_000 {
+		if total > limits.maxTextBytes {
 			t.Fatalf("combined text has %d UTF-8 bytes", total)
 		}
 		if !reflect.DeepEqual(results, before) {

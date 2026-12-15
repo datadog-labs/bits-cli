@@ -61,7 +61,11 @@ environment, or user identity in the same org), pass `--org <name>` to
 (`--org default` overrides `BITS_ORG`). Use `bits auth status [--org <name>]`
 and `bits logout [--org <name>]` to inspect or remove a saved login; when the
 OAuth callback included Datadog org metadata, `bits auth status` also prints a
-`Datadog org:` line alongside the local `Org:` alias.
+`Datadog org:` line alongside the local `Org:` alias. Deep links with an
+optional `org_uuid` query parameter resolve the matching saved alias (breaking
+ties with `BITS_ORG`, then `default`, and failing fast instead of opening the
+sign-in picker when re-authentication is required); an optional `site`
+parameter is used in the login hint when no saved login matches.
 
 For API-key authentication, set both `DD_API_KEY` and `DD_APP_KEY`, then select
 the mode and API site explicitly:

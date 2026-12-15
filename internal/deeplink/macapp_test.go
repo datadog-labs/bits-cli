@@ -195,6 +195,7 @@ func quotedForm(s string) string {
 // exactly -l -i -c and the inner command, and each shell must run bits with
 // deep-link -- and the link.
 func TestITermCommand(t *testing.T) {
+	t.Parallel()
 	link := Build(Link{Conversation: id}) + "&q=a+b%27%24%28id%29"
 	dirs := []string{"plain", "My Tools", `"q"`, "$(touch x)", "`id`", "a;b", "é", "~", "$HOME", "a$", "¬ «x»"}
 	for _, dir := range dirs {
@@ -250,53 +251,61 @@ func TestITermCommand(t *testing.T) {
 	// command then execs a stand-in for the login shell, since a real one
 	// would run this machine's startup files.
 	ran := 0
+	root := t.TempDir()
+	login := filepath.Join(root, "login-shell")
+	if err := os.WriteFile(login, []byte("#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$BITS_LOGIN_LOG\"\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	exes := make([]string, len(dirs))
+	for i, dir := range dirs {
+		exe := filepath.Join(root, dir, "bits")
+		if err := os.MkdirAll(filepath.Dir(exe), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(exe, []byte("#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$BITS_ARGV_LOG\"\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		exes[i] = exe
+	}
 	for _, name := range loginShells {
 		shell, err := exec.LookPath(name)
 		if err != nil {
 			continue
 		}
 		ran++
-		root := t.TempDir()
-		login := filepath.Join(root, "login-shell")
-		loginLog := filepath.Join(root, "login.log")
-		if err := os.WriteFile(login, []byte("#!/bin/sh\nprintf '%s\\n' \"$@\" > '"+loginLog+"'\n"), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		for _, dir := range dirs {
-			exe := filepath.Join(root, dir, "bits")
-			if err := os.MkdirAll(filepath.Dir(exe), 0o700); err != nil {
-				t.Fatal(err)
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			for i, dir := range dirs {
+				exe := exes[i]
+				t.Run(dir, func(t *testing.T) {
+					t.Parallel()
+					outDir := t.TempDir()
+					log := filepath.Join(outDir, "argv.log")
+					loginLog := filepath.Join(outDir, "login.log")
+					_, inner, suffix, err := itermParts(exe, login)
+					if err != nil {
+						t.Fatal(err)
+					}
+					cmd := exec.Command(shell, "-c", inner+quotedForm(link)+suffix)
+					cmd.Env = append(os.Environ(), "HOME="+root, "BITS_ARGV_LOG="+log, "BITS_LOGIN_LOG="+loginLog)
+					if out, err := cmd.CombinedOutput(); err != nil {
+						t.Fatalf("%s: %v: %s", cmd, err, out)
+					}
+					for _, tc := range []struct {
+						log  string
+						want []string
+					}{{log, []string{"deep-link", "--", link}}, {loginLog, []string{"-l"}}} {
+						got, err := os.ReadFile(tc.log)
+						if err != nil {
+							t.Fatal(err)
+						}
+						if args := strings.Split(strings.TrimSuffix(string(got), "\n"), "\n"); !slices.Equal(args, tc.want) {
+							t.Errorf("%s in %s: %s got %q, want %q", name, dir, filepath.Base(tc.log), args, tc.want)
+						}
+					}
+				})
 			}
-			log := filepath.Join(root, "argv.log")
-			script := "#!/bin/sh\nprintf '%s\\n' \"$@\" > '" + log + "'\n"
-			if err := os.WriteFile(exe, []byte(script), 0o700); err != nil {
-				t.Fatal(err)
-			}
-			_, inner, suffix, err := itermParts(exe, login)
-			if err != nil {
-				t.Fatal(err)
-			}
-			cmd := exec.Command(shell, "-c", inner+quotedForm(link)+suffix)
-			cmd.Env = append(os.Environ(), "HOME="+root)
-			if out, err := cmd.CombinedOutput(); err != nil {
-				t.Fatalf("%s: %v: %s", cmd, err, out)
-			}
-			for _, tc := range []struct {
-				log  string
-				want []string
-			}{{log, []string{"deep-link", "--", link}}, {loginLog, []string{"-l"}}} {
-				got, err := os.ReadFile(tc.log)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if args := strings.Split(strings.TrimSuffix(string(got), "\n"), "\n"); !slices.Equal(args, tc.want) {
-					t.Errorf("%s in %s: %s got %q, want %q", name, dir, filepath.Base(tc.log), args, tc.want)
-				}
-				if err := os.Remove(tc.log); err != nil {
-					t.Fatal(err)
-				}
-			}
-		}
+		})
 	}
 	t.Logf("ran the inner command in %d shells", ran)
 }

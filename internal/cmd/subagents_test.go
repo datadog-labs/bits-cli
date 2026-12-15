@@ -86,7 +86,7 @@ func TestSubagentOrganizationAndEnvironmentSelectEndpoint(t *testing.T) {
 			}
 			defer transport.CloseIdleConnections()
 			http.DefaultTransport = transport
-			args := []string{"run", "--prompt", "question", "--delivery", "adeep", "--auth", "api-key", "--site", "api.datadoghq.com"}
+			args := []string{"run", "--prompt", "question", "--delivery", "adeep", "--auth", "api-key", "--site", "api.datadoghq.com", "--disable-local-access"}
 			out, _, err := executeForTest(t, args)
 			if identityRequests != 0 {
 				t.Fatalf("identity requests = %d, want 0", identityRequests)

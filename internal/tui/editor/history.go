@@ -12,7 +12,7 @@ import (
 type HistoryEntry struct {
 	Text        string
 	Attachments []Attachment
-	caret       *textarea.Position // nil puts the caret at the end
+	Caret       *textarea.Position // nil puts the caret at the end
 	mentions    []trackedMention
 }
 
@@ -91,18 +91,21 @@ func (e *Editor) recall(entry HistoryEntry) tea.Cmd {
 		e.attachments = slices.Clone(entry.Attachments)
 		e.chips = chipRow{pointer: e.chips.pointer}
 	})
+	// A loaded draft is kept whole, however tall.
+	e.fitRowCap(entry.Text)
 	e.ta.SetValue(entry.Text)
-	// The textarea sanitizes input (tabs, CR, control characters) and caps
-	// its content, so the value may differ from text: track what it holds.
-	// Offsets apply only to the value they were taken from.
+	// The textarea sanitizes input (tabs, CR, control characters), so the
+	// value may differ from text: track what it holds. Offsets apply only to
+	// the value they were taken from.
 	value := e.ta.Value()
 	e.completedMentions = nil
 	if value == entry.Text {
 		e.completedMentions = slices.Clone(entry.mentions)
-		if caret := entry.caret; caret != nil {
+		if caret := entry.Caret; caret != nil {
 			// SetValue leaves the cursor at the end. CursorUp moves by wrapped
-			// row, so a logical row can take several steps.
-			for range e.ta.MaxContentHeight {
+			// row, so a logical row can take several steps; no text wraps to
+			// more rows than it has bytes.
+			for range len(value) {
 				if e.ta.Line() <= caret.Row {
 					break
 				}

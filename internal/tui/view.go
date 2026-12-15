@@ -93,6 +93,9 @@ type frame struct {
 	queueView   string
 	prompt      image.Rectangle
 	composerGap image.Rectangle
+	// warningView flags an external draft in or waiting for the composer in
+	// the gap's row; see externalPrompt.
+	warningView string
 	composer    image.Rectangle
 	tray        image.Rectangle
 	trayView    string
@@ -163,6 +166,10 @@ func (f frame) inputTop() int {
 	if f.replaced {
 		return f.prompt.Min.Y
 	}
+	// The warning in the gap belongs with the composer it flags.
+	if f.warningView != "" {
+		return f.composerGap.Min.Y
+	}
 	return f.composer.Min.Y
 }
 
@@ -179,9 +186,18 @@ func (m *Model) layout() frame {
 
 	free := m.terminal.height - chatFooterHeight - chatComposerGapHeight
 	if !f.replaced {
-		// A docked prompt sizes around a composer that typing cannot grow.
-		m.editor.SetCompact(p != nil)
+		// A docked prompt sizes around a composer that typing cannot grow:
+		// the most compact one, at a single input row.
+		limit := 1
+		if p == nil {
+			limit = free - minimumTranscriptRows
+		}
+		m.editor.SetMaxHeight(limit)
 		free -= m.editor.Height()
+		// The warning takes the gap's row, so it costs the composer and a
+		// docked prompt nothing. It counts the rows the composer hides, so
+		// it follows the composer's sizing.
+		f.warningView = m.externalPromptView()
 	}
 	if p != nil {
 		slot := components.Slot{Width: m.terminal.width, Height: promptRows(free - min(1, len(tasks))), Waiting: len(m.waitingAsks()), Focused: m.promptHasKeyboard()}
@@ -319,6 +335,9 @@ func (m *Model) chatViewBase(transcript string) string {
 	sections := append([]string{transcript}, queue...)
 	if m.frame.promptView != "" {
 		sections = append(sections, m.frame.promptView)
+	}
+	if m.frame.warningView != "" {
+		gap = []string{m.frame.warningView}
 	}
 	sections = append(sections, gap...)
 	sections = append(sections, m.editor.View())
