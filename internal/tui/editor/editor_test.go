@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
@@ -1356,5 +1357,108 @@ func TestMenuSide(t *testing.T) {
 				t.Errorf("first row = %q, want the side %q", row, tc.drawn)
 			}
 		})
+	}
+}
+
+// A draft loaded past the row cap takes every edit whole, including those
+// that replace a selection, which the capped textarea deletes before it
+// checks the cap. Once the text fits under the cap again, the cap is back.
+func TestEditsKeepADraftPastTheRowCap(t *testing.T) {
+	// Ten lines that wrap to more rows than the cap at 20 columns.
+	line := strings.Repeat("界", 490)
+	draft := strings.Repeat(line+"\n", 9) + line
+	path := "go/" + strings.Repeat("deep/", 8) + "go.mod" // wraps to new rows
+	selectLast := func(e *Editor) {
+		row := e.ta.Height() - 1
+		e.ta.BeginSelection(2, row)
+		e.ta.ExtendSelection(4, row)
+	}
+	for _, tc := range []struct {
+		name    string
+		text    string // the draft loaded; draft if empty
+		compact bool   // a docked prompt shows one input row
+		edit    func(*Editor)
+		check   func(got string) bool
+		capped  bool // the row cap is back
+	}{
+		{
+			name: "typed over a selection",
+			edit: func(e *Editor) { selectLast(e); e.Update(tea.KeyPressMsg{Code: 'z', Text: "z"}) },
+			check: func(got string) bool {
+				return utf8.RuneCountInString(got) == utf8.RuneCountInString(draft) && strings.Count(got, "z") == 1
+			},
+		},
+		{
+			name: "pasted over a selection",
+			edit: func(e *Editor) { selectLast(e); e.Update(tea.PasteMsg{Content: strings.Repeat("x", 200)}) },
+			check: func(got string) bool {
+				return utf8.RuneCountInString(got) == utf8.RuneCountInString(draft)-1+200 && strings.Count(got, "x") == 200
+			},
+		},
+		{
+			name: "new line over a selection",
+			edit: func(e *Editor) { selectLast(e); e.Update(tea.KeyPressMsg{Code: tea.KeyEnter, Mod: tea.ModShift}) },
+			check: func(got string) bool {
+				return utf8.RuneCountInString(got) == utf8.RuneCountInString(draft) && strings.Count(got, "\n") == 10
+			},
+		},
+		{
+			name: "new line over a selection in a compact composer", compact: true,
+			edit: func(e *Editor) { selectLast(e); e.Update(tea.KeyPressMsg{Code: tea.KeyEnter, Mod: tea.ModShift}) },
+			check: func(got string) bool {
+				return utf8.RuneCountInString(got) == utf8.RuneCountInString(draft) && strings.Count(got, "\n") == 10
+			},
+		},
+		{
+			name: "mention accepted", text: draft + "\n@g",
+			edit: func(e *Editor) {
+				e.Update(tea.KeyPressMsg{Code: 'o', Text: "o"})
+				setTestFileResults(e, "go", path)
+				e.Update(tea.KeyPressMsg{Code: tea.KeyTab})
+			},
+			check: func(got string) bool { return got == draft+"\n@"+path+" " },
+		},
+		{
+			name: "shrunk under the cap", capped: true,
+			edit:  func(e *Editor) { e.ta.SelectAll(); e.Update(tea.KeyPressMsg{Code: 'z', Text: "z"}) },
+			check: func(got string) bool { return got == "z" },
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			text := tc.text
+			if text == "" {
+				text = draft
+			}
+			e := New()
+			e.Focus()
+			e.SetWidth(20)
+			if tc.compact {
+				e.SetMaxHeight(1)
+			}
+			e.LoadDraft(HistoryEntry{Text: text})
+			if e.Value() != text || e.wrappedRows(text) <= maxContentHeight {
+				t.Fatalf("loaded %d runes in %d rows, want the whole draft past the cap", utf8.RuneCountInString(e.Value()), e.wrappedRows(text))
+			}
+			tc.edit(e)
+			if got := e.Value(); !tc.check(got) {
+				t.Fatalf("value = %d runes ending %q; the edit did not apply whole", utf8.RuneCountInString(got), got[max(0, len(got)-16):])
+			}
+			if capped := e.ta.MaxContentHeight == maxContentHeight; capped != tc.capped {
+				t.Fatalf("row cap = %d, want it back %t", e.ta.MaxContentHeight, tc.capped)
+			}
+		})
+	}
+}
+
+// A draft that fits the cap in bytes can still wrap past it: at one column a
+// line that fills its row adds one for the cursor.
+func TestLoadDraftKeepsAShortDraftPastTheRowCap(t *testing.T) {
+	draft := strings.Repeat("\n", maxContentHeight-1) + "a"
+	e := New()
+	e.Focus()
+	e.SetWidth(e.inputStyle.Block.GetHorizontalFrameSize() + 1)
+	e.LoadDraft(HistoryEntry{Text: draft})
+	if got := e.Value(); got != draft {
+		t.Fatalf("value = %d bytes, want the %d-byte draft whole", len(got), len(draft))
 	}
 }

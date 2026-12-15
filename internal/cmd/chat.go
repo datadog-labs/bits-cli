@@ -338,6 +338,7 @@ func startupModelWithStore(ctx context.Context, opts ChatOptions, store auth.Cre
 		Logout: func(logoutCtx context.Context) (bool, error, error) {
 			return auth.Logout(logoutCtx, store, nil)
 		},
+		ExternalPrompt: opts.ExternalPrompt,
 	}
 	opts.reconnect = true
 	if os.Getenv(ansi.ProgramResumeTokenEnv) != "" {
@@ -391,6 +392,9 @@ func startupModelWithStore(ctx context.Context, opts ChatOptions, store auth.Cre
 		return chat, nil
 	}
 	if !errors.Is(err, ErrLoginRequired) {
+		return nil, err
+	}
+	if opts.NoInteractiveLogin {
 		return nil, err
 	}
 	// An explicitly named org that has never been logged in fails fast rather

@@ -197,37 +197,116 @@ func TestEscapeReturnsQueuedPromptsToTheDraft(t *testing.T) {
 }
 
 // A mention accepted in a queued prompt stays accepted once recovered, past a
-// multibyte prompt before it and the whitespace trimmed from its own.
+// multibyte prompt before it and the whitespace trimmed from its own, or kept
+// in it when it came from a link and was sent as reviewed.
 func TestEscapeKeepsMentionsAcceptedInQueuedPrompts(t *testing.T) {
-	m, _ := newModelInTurn(t, nil)
-	enter := tea.KeyPressMsg{Code: tea.KeyEnter}
-	setConversationInput(m, "Préface")
-	m.Update(enter)
-	m.editor.AddAttachment(editor.Attachment{Type: "service", ID: "web"})
-	m.Update(enter)
-	setConversationInput(m, "  @dash")
-	m.editor.SetEntityResults("dash", editor.RemoteReady, []editor.Candidate{{
-		Kind: editor.CandidateEntity, ID: "latency", Label: "Latency", Insert: `@dashboard:"Latency"`,
-		Attachment: &editor.Attachment{Type: "dashboard", ID: "latency", Label: "Latency"},
-	}})
-	m.Update(tea.KeyPressMsg{Code: tea.KeyTab})
-	if got := m.editor.Attachments(); len(got) != 1 || got[0].ID != "latency" {
-		t.Fatalf("did not accept the mention: %+v", got)
+	for _, tc := range []struct {
+		name     string
+		external bool
+		draft    string // the recovered draft
+	}{
+		{name: "typed", draft: "Préface\n\n" + `@dashboard:"Latency"`},
+		{name: "from a link", external: true, draft: "Préface\n\n" + `  @dashboard:"Latency" `},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m, _ := newModelInTurn(t, nil)
+			enter := tea.KeyPressMsg{Code: tea.KeyEnter}
+			setConversationInput(m, "Préface")
+			m.Update(enter)
+			m.editor.AddAttachment(editor.Attachment{Type: "service", ID: "web"})
+			m.Update(enter)
+			setConversationInput(m, "  @dash")
+			m.externalPrompt.marked = tc.external
+			m.editor.SetEntityResults("dash", editor.RemoteReady, []editor.Candidate{{
+				Kind: editor.CandidateEntity, ID: "latency", Label: "Latency", Insert: `@dashboard:"Latency"`,
+				Attachment: &editor.Attachment{Type: "dashboard", ID: "latency", Label: "Latency"},
+			}})
+			m.Update(tea.KeyPressMsg{Code: tea.KeyTab})
+			if got := m.editor.Attachments(); len(got) != 1 || got[0].ID != "latency" {
+				t.Fatalf("did not accept the mention: %+v", got)
+			}
+			m.Update(enter)
+			m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
+			drainConversationRemote(t, m)
+			if got := m.editor.Value(); got != tc.draft {
+				t.Fatalf("draft = %q, want %q", got, tc.draft)
+			}
+			m.Update(tea.PasteMsg{Content: " look for errors"})
+			if query, active := m.editor.ActiveEntityQuery(); active || m.editor.MenuOpen() {
+				t.Fatalf("editing the recovered draft restarted its accepted mention: %q", query)
+			}
+			m.Update(enter)
+			drainConversationRemote(t, m)
+			if prompts := m.state.UserPrompts(); len(prompts) != 2 || len(prompts[1].Context) != 2 || prompts[1].Context[0].ID != "web" || prompts[1].Context[1].ID != "latency" {
+				t.Fatalf("recovered prompt and context were not sent: %+v", prompts)
+			}
+		})
 	}
+}
+
+// A link draft queued behind a turn comes back from a stopped turn still
+// marked, so it keeps its warning and is sent as reviewed, indentation and all.
+func TestEscapeKeepsAQueuedLinkDraftMarked(t *testing.T) {
+	const draft = "    if ok {\n        run()\n    }"
+	m, _ := newModelInTurn(t, nil)
+	setConversationInput(m, draft)
+	m.externalPrompt.marked = true
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if len(m.state.Queued) != 1 || m.externalPrompt.marked {
+		t.Fatalf("queue = %+v, marked = %t; want the draft queued and the composer cleared", m.state.Queued, m.externalPrompt.marked)
+	}
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
+	drainConversationRemote(t, m)
+	if got := m.editor.Value(); got != draft || !m.externalPrompt.marked || m.externalPromptView() == "" {
+		t.Fatalf("draft = %q, marked = %t, warning = %q; want the link draft back under its warning", got, m.externalPrompt.marked, m.externalPromptView())
+	}
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	drainConversationRemote(t, m)
+	if prompts := m.state.UserPrompts(); len(prompts) != 2 || prompts[1].Text != draft {
+		t.Fatalf("prompts = %+v, want the draft sent as shown", prompts)
+	}
+}
+
+// heldBackend holds every turn until the test releases it or stops it.
+type heldBackend struct {
+	started chan struct{}
+	release chan struct{}
+}
+
+func (b *heldBackend) Send(ctx context.Context, _ any, _ assistant.SendOptions, _ func(assistant.AssistantResponse) error) (string, error) {
+	b.started <- struct{}{}
+	select {
+	case <-b.release:
+		return "c", nil
+	case <-ctx.Done():
+		return "c", ctx.Err()
+	}
+}
+
+// A queued link draft that was sent marks nothing a stopped turn later
+// returns to the composer.
+func TestEscapeDoesNotMarkATypedPromptQueuedAfterASentLinkDraft(t *testing.T) {
+	b := &heldBackend{started: make(chan struct{}), release: make(chan struct{})}
+	engine := agent.New(b, agent.Config{})
+	t.Cleanup(engine.Close)
+	m := New(Config{Engine: engine})
+	m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+	enter := tea.KeyPressMsg{Code: tea.KeyEnter}
+	setConversationInput(m, "first")
+	m.Update(enter)
+	waitSignal(t, b.started)
+	setConversationInput(m, "from a link")
+	m.externalPrompt.marked = true
+	m.Update(enter)
+	// The first turn ends and the run sends the link draft.
+	b.release <- struct{}{}
+	waitSignal(t, b.started)
+	setConversationInput(m, "later")
 	m.Update(enter)
 	m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
 	drainConversationRemote(t, m)
-	if got, want := m.editor.Value(), "Préface\n\n"+`@dashboard:"Latency"`; got != want {
-		t.Fatalf("draft = %q, want %q", got, want)
-	}
-	m.Update(tea.PasteMsg{Content: " look for errors"})
-	if query, active := m.editor.ActiveEntityQuery(); active || m.editor.MenuOpen() {
-		t.Fatalf("editing the recovered draft restarted its accepted mention: %q", query)
-	}
-	m.Update(enter)
-	drainConversationRemote(t, m)
-	if prompts := m.state.UserPrompts(); len(prompts) != 2 || len(prompts[1].Context) != 2 || prompts[1].Context[0].ID != "web" || prompts[1].Context[1].ID != "latency" {
-		t.Fatalf("recovered prompt and context were not sent: %+v", prompts)
+	if got := m.editor.Value(); got != "later" || m.externalPrompt.marked {
+		t.Fatalf("draft = %q, marked = %t; want the typed prompt back unmarked", got, m.externalPrompt.marked)
 	}
 }
 
@@ -416,6 +495,7 @@ func TestRenameKeepsPausedPromptsAndTurnAdmission(t *testing.T) {
 
 // The startup prompt is sent verbatim, after any history, and only when the
 // restore it waits for ends unless interrupted; a stopped restore parks it.
+// An external prompt is only a draft, so neither path sends it.
 func TestInitialPrompt(t *testing.T) {
 	const prompt = `say("initial reply")`
 	const earlier = `say("earlier reply")`
@@ -425,6 +505,7 @@ func TestInitialPrompt(t *testing.T) {
 	cases := []struct {
 		name       string
 		prompt     string
+		external   string
 		restore    bool
 		logout     LogoutFunc
 		interrupt  func(*Model)
@@ -433,6 +514,8 @@ func TestInitialPrompt(t *testing.T) {
 	}{
 		{name: "fresh chat sends a slash command as text", prompt: "/resume", wantSent: []string{"/resume"}},
 		{name: "restore sends it after the history", prompt: prompt, restore: true, wantSent: []string{prompt}},
+		{name: "fresh chat never sends an external prompt", external: prompt},
+		{name: "restore never sends an external prompt", external: prompt, restore: true},
 		{
 			name: "stopped restore parks it", prompt: prompt, restore: true,
 			interrupt: (*Model).cancelOperation, wantQueued: []string{prompt},
@@ -458,7 +541,7 @@ func TestInitialPrompt(t *testing.T) {
 				}
 				config.ConversationID = id
 			}
-			m := New(Config{Engine: agent.New(f, config), InitialPrompt: tc.prompt, Logout: tc.logout})
+			m := New(Config{Engine: agent.New(f, config), InitialPrompt: tc.prompt, ExternalPrompt: tc.external, Logout: tc.logout})
 			_, _ = m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
 			_ = m.initChat()
 			m.editor.SetValue("draft")
@@ -486,8 +569,8 @@ func TestInitialPrompt(t *testing.T) {
 			}
 			// The history may load before a stop lands, and always precedes the prompt.
 			got := slices.DeleteFunc(userTexts(m), func(text string) bool { return text == earlier })
-			if !slices.Equal(got, tc.wantSent) || !slices.Equal(queued, tc.wantQueued) {
-				t.Fatalf("sent = %q, queued = %q; want %q, %q", got, queued, tc.wantSent, tc.wantQueued)
+			if !slices.Equal(got, tc.wantSent) || !slices.Equal(queued, tc.wantQueued) || m.initialPrompt != "" {
+				t.Fatalf("sent = %q, queued = %q, left = %q; want %q, %q, none", got, queued, m.initialPrompt, tc.wantSent, tc.wantQueued)
 			}
 			if m.picker != nil || m.editor.Value() != "draft" {
 				t.Fatalf("picker open = %t, editor = %q; want no command run and the draft kept", m.picker != nil, m.editor.Value())

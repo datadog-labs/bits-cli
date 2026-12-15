@@ -52,17 +52,37 @@ func multiAgentDashboardPayload(raw json.RawMessage) (*DashboardPayload, error) 
 
 const multiAgentTransportTruncation = "\n[Truncated for transport.]"
 
+type multiAgentToolResultLimits struct {
+	maxOutputChars  int
+	maxTitleChars   int
+	maxContentChars int
+	maxTextBytes    int
+	maxBodyBytes    int
+}
+
+var defaultMultiAgentToolResultLimits = multiAgentToolResultLimits{
+	maxOutputChars:  1_000_000,
+	maxTitleChars:   512,
+	maxContentChars: 1_000_000,
+	maxTextBytes:    3_500_000,
+	maxBodyBytes:    4_000_000,
+}
+
 // encodeMultiAgentToolResults bounds a transport copy against the server's
 // character, UTF-8 text, and encoded request limits. Local results stay complete.
 func encodeMultiAgentToolResults(results []multiAgentToolResult) ([]byte, error) {
+	return encodeMultiAgentToolResultsWithLimits(results, defaultMultiAgentToolResultLimits)
+}
+
+func encodeMultiAgentToolResultsWithLimits(results []multiAgentToolResult, limits multiAgentToolResultLimits) ([]byte, error) {
 	if len(results) == 0 || len(results) > 32 {
 		return nil, fmt.Errorf("multi-agent tool results must contain between 1 and 32 results")
 	}
 	bounded := append([]multiAgentToolResult(nil), results...)
 	for i := range bounded {
-		bounded[i].Output = boundMultiAgentText(bounded[i].Output, 1_000_000, len(bounded[i].Output))
-		bounded[i].Title = boundMultiAgentText(bounded[i].Title, 512, len(bounded[i].Title))
-		bounded[i].Content = boundMultiAgentText(bounded[i].Content, 1_000_000, len(bounded[i].Content))
+		bounded[i].Output = boundMultiAgentText(bounded[i].Output, limits.maxOutputChars, len(bounded[i].Output))
+		bounded[i].Title = boundMultiAgentText(bounded[i].Title, limits.maxTitleChars, len(bounded[i].Title))
+		bounded[i].Content = boundMultiAgentText(bounded[i].Content, limits.maxContentChars, len(bounded[i].Content))
 	}
 	for {
 		body, err := json.Marshal(multiAgentToolResultsRequest{Results: bounded})
@@ -73,19 +93,26 @@ func encodeMultiAgentToolResults(results []multiAgentToolResult) ([]byte, error)
 		for _, result := range bounded {
 			textBytes += len(result.Output) + len(result.Title) + len(result.Content)
 		}
-		if textBytes <= 3_500_000 && len(body) <= 4_000_000 {
+		if textBytes <= limits.maxTextBytes && len(body) <= limits.maxBodyBytes {
 			return body, nil
 		}
-		ratio := min(1.0, 3_500_000/float64(max(1, textBytes)), 4_000_000/float64(len(body))) * 0.98
+		ratio := min(1.0, float64(limits.maxTextBytes)/float64(max(1, textBytes)), float64(limits.maxBodyBytes)/float64(len(body))) * 0.98
 		changed := false
 		for i := range bounded {
-			for _, field := range []*string{&bounded[i].Output, &bounded[i].Title, &bounded[i].Content} {
-				if len(*field) <= len(multiAgentTransportTruncation) {
+			for _, field := range []struct {
+				value    *string
+				maxChars int
+			}{
+				{&bounded[i].Output, limits.maxOutputChars},
+				{&bounded[i].Title, limits.maxTitleChars},
+				{&bounded[i].Content, limits.maxContentChars},
+			} {
+				if len(*field.value) <= len(multiAgentTransportTruncation) {
 					continue
 				}
-				next := boundMultiAgentText(*field, 1_000_000, int(float64(len(*field))*ratio))
-				changed = changed || next != *field
-				*field = next
+				next := boundMultiAgentText(*field.value, field.maxChars, int(float64(len(*field.value))*ratio))
+				changed = changed || next != *field.value
+				*field.value = next
 			}
 		}
 		if !changed {

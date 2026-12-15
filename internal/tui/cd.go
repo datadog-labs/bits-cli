@@ -83,6 +83,7 @@ func (m *Model) applyDirectory(msg directoryPreparedMsg) tea.Cmd {
 	}
 	closeSearch, left := m.stopCompletionSearches(), m.workspace
 	m.workspace, m.workspaceDisplayPath, m.tools = dir.Workspace, dir.Workspace.DisplayPath(), dir.Tools
+	m.workspacesLeft = append(m.workspacesLeft, left.Path())
 	m.list.SetLinks(m.links())
 	m.postNotice(notice(chat.NoticeInfo, nil, "Changed directory to %s.", escape.Inline(m.workspaceDisplayPath)))
 	for _, skipped := range dir.SkippedSkillDirs {

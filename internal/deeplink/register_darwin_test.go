@@ -3,6 +3,7 @@ package deeplink
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -29,7 +30,58 @@ func callApplet(app, call string, args ...string) (string, error) {
 	return strings.TrimSuffix(string(out), "\n"), err
 }
 
+type appletResult struct {
+	out string
+	err error
+}
+
+// callAppletBatch loads the compiled applet once and evaluates each handler
+// call in order, returning one result per call. Batching avoids paying
+// osascript startup for every test case.
+func callAppletBatch(app string, calls []string, args ...string) ([]appletResult, error) {
+	var script strings.Builder
+	script.WriteString("on run argv\n")
+	script.WriteString("set theScript to load script (POSIX file (item 1 of argv))\n")
+	script.WriteString("set out to {}\n")
+	for _, call := range calls {
+		script.WriteString("try\n")
+		script.WriteString("tell theScript to set r to " + call + "\n")
+		script.WriteString("set end of out to \"OK:\" & (r as text)\n")
+		script.WriteString("on error errMsg\n")
+		script.WriteString("set end of out to \"ERR:\" & errMsg\n")
+		script.WriteString("end try\n")
+	}
+	script.WriteString("set AppleScript's text item delimiters to (character id 30)\n")
+	script.WriteString("return out as text\n")
+	script.WriteString("end run\n")
+
+	cmdArgs := make([]string, 0, 3+len(args))
+	cmdArgs = append(cmdArgs, "-e", script.String(), filepath.Join(app, "Contents", "Resources", "Scripts", "main.scpt"))
+	cmdArgs = append(cmdArgs, args...)
+	raw, err := runTool(context.Background(), osascript, cmdArgs...)
+	if err != nil {
+		return nil, err
+	}
+	parts := strings.Split(strings.TrimSuffix(string(raw), "\n"), "\x1e")
+	if len(parts) != len(calls) {
+		return nil, fmt.Errorf("got %d results for %d calls: %q", len(parts), len(calls), raw)
+	}
+	results := make([]appletResult, len(calls))
+	for i, part := range parts {
+		switch {
+		case strings.HasPrefix(part, "OK:"):
+			results[i] = appletResult{out: strings.TrimPrefix(part, "OK:")}
+		case strings.HasPrefix(part, "ERR:"):
+			results[i] = appletResult{err: errors.New(strings.TrimPrefix(part, "ERR:"))}
+		default:
+			return nil, fmt.Errorf("unexpected result %d: %q", i, part)
+		}
+	}
+	return results, nil
+}
+
 func TestBuildApp(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	// Quotes, guillemets and ¬ mean something to AppleScript.
 	dir := filepath.Join(root, `it's "é" “q” ¬ «x»`)
@@ -37,8 +89,7 @@ func TestBuildApp(t *testing.T) {
 		t.Fatal(err)
 	}
 	exe := filepath.Join(dir, "bits")
-	log := exe + ".log"
-	if err := os.WriteFile(exe, []byte("#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$0.log\"\n"), 0o700); err != nil {
+	if err := os.WriteFile(exe, []byte("#!/bin/sh\nprintf '%s\\n' \"$@\" > \"${BITS_TEST_LOG:-$0.log}\"\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	// NOTE: Launch Services may record this app on its own; it stays
@@ -77,32 +128,12 @@ func TestBuildApp(t *testing.T) {
 	t.Logf("spctl --assess: %v: %s", err, out)
 
 	link := Build(Link{Conversation: id})
-	for _, accepted := range []string{
+	acceptedLinks := []string{
 		link,
 		"DATADOG-BITS-CLI://OPEN?conversation=" + id,
 		link + "&q=a%0Ab+c%27%24%28id%29",
-	} {
-		command, err := callApplet(app, "commandFor(item 2 of argv)", accepted)
-		if err != nil {
-			t.Fatalf("commandFor(%q): %v", accepted, err)
-		}
-		for _, shell := range []string{"/bin/sh", "/bin/bash", "/bin/zsh"} {
-			if err := os.Remove(log); err != nil && !errors.Is(err, fs.ErrNotExist) {
-				t.Fatal(err)
-			}
-			if out, err := exec.Command(shell, "-c", command).CombinedOutput(); err != nil {
-				t.Fatalf("%s -c %q: %v: %s", shell, command, err, out)
-			}
-			got, err := os.ReadFile(log)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if args := strings.Split(strings.TrimSuffix(string(got), "\n"), "\n"); !slices.Equal(args, []string{"deep-link", "--", accepted}) {
-				t.Errorf("%s ran bits with %q, want deep-link -- %q", shell, args, accepted)
-			}
-		}
 	}
-	for _, rejected := range []string{
+	rejectedLinks := []string{
 		link + "&q=$(touch canary)",
 		link + "&q=`id`",
 		link + "&q='",
@@ -113,13 +144,9 @@ func TestBuildApp(t *testing.T) {
 		link + "&q=é",
 		"https://open?conversation=" + id,
 		"datadog-bits-cli:open?conversation=" + id,
-	} {
-		if command, err := callApplet(app, "commandFor(item 2 of argv)", rejected); err == nil {
-			t.Errorf("commandFor(%q) = %q, want an error", rejected, command)
-		}
 	}
 	// A Terminal launch window is reused only for a fresh local shell.
-	for _, tc := range []struct {
+	idleCases := []struct {
 		procs string // an AppleScript list
 		want  string
 	}{
@@ -136,15 +163,82 @@ func TestBuildApp(t *testing.T) {
 		{`{"login", "-bash", "sh"}`, "false"},
 		{`{"-zsh"}`, "false"},
 		{`{"login", "login", "-zsh"}`, "false"},
-	} {
-		if got, err := callApplet(app, "idleShell("+tc.procs+")"); err != nil || got != tc.want {
-			t.Errorf("idleShell(%s) = %q, %v; want %s", tc.procs, got, err, tc.want)
+	}
+
+	calls := make([]string, 0, len(acceptedLinks)+len(rejectedLinks)+len(idleCases)+1)
+	args := make([]string, 0, len(acceptedLinks)+len(rejectedLinks))
+	for _, accepted := range acceptedLinks {
+		args = append(args, accepted)
+		calls = append(calls, fmt.Sprintf("commandFor(item %d of argv)", len(args)+1))
+	}
+	for _, rejected := range rejectedLinks {
+		args = append(args, rejected)
+		calls = append(calls, fmt.Sprintf("commandFor(item %d of argv)", len(args)+1))
+	}
+	for _, tc := range idleCases {
+		calls = append(calls, "idleShell("+tc.procs+")")
+	}
+	calls = append(calls, "bitsInstalled()")
+
+	results, err := callAppletBatch(app, calls, args...)
+	if err != nil {
+		t.Fatalf("callAppletBatch: %v", err)
+	}
+
+	idx := 0
+	commands := make([]string, len(acceptedLinks))
+	for i, accepted := range acceptedLinks {
+		res := results[idx]
+		idx++
+		if res.err != nil {
+			t.Fatalf("commandFor(%q): %v", accepted, res.err)
+		}
+		commands[i] = res.out
+	}
+	for _, rejected := range rejectedLinks {
+		res := results[idx]
+		idx++
+		if res.err == nil {
+			t.Errorf("commandFor(%q) = %q, want an error", rejected, res.out)
+		}
+	}
+	for _, tc := range idleCases {
+		res := results[idx]
+		idx++
+		if res.err != nil || res.out != tc.want {
+			t.Errorf("idleShell(%s) = %q, %v; want %s", tc.procs, res.out, res.err, tc.want)
 		}
 	}
 	// Once bits is gone, the applet opens no terminal.
-	if got, err := callApplet(app, "bitsInstalled()"); err != nil || got != "true" {
-		t.Fatalf("bitsInstalled() = %q, %v; want true", got, err)
+	if res := results[idx]; res.err != nil || res.out != "true" {
+		t.Fatalf("bitsInstalled() = %q, %v; want true", res.out, res.err)
 	}
+
+	// Non-parallel group ensures all shell subtests finish before exe is removed.
+	t.Run("shells", func(t *testing.T) {
+		for i, accepted := range acceptedLinks {
+			command := commands[i]
+			for _, shell := range []string{"/bin/sh", "/bin/bash", "/bin/zsh"} {
+				t.Run(fmt.Sprintf("%d_%s", i, filepath.Base(shell)), func(t *testing.T) {
+					t.Parallel()
+					log := filepath.Join(t.TempDir(), "argv.log")
+					cmd := exec.Command(shell, "-c", command)
+					cmd.Env = append(os.Environ(), "BITS_TEST_LOG="+log)
+					if out, err := cmd.CombinedOutput(); err != nil {
+						t.Fatalf("%s -c %q: %v: %s", shell, command, err, out)
+					}
+					got, err := os.ReadFile(log)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if gotArgs := strings.Split(strings.TrimSuffix(string(got), "\n"), "\n"); !slices.Equal(gotArgs, []string{"deep-link", "--", accepted}) {
+						t.Errorf("%s ran bits with %q, want deep-link -- %q", shell, gotArgs, accepted)
+					}
+				})
+			}
+		}
+	})
+
 	if err := os.Remove(exe); err != nil {
 		t.Fatal(err)
 	}

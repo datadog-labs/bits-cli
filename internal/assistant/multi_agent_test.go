@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -352,19 +354,32 @@ func TestMultiAgentClientNamespacesToolCallsByAgentAndGeneration(t *testing.T) {
 }
 
 func TestMultiAgentClientIdleTimeout(t *testing.T) {
-	c := testClient(t, func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasSuffix(r.URL.Path, "/cancel") {
-			w.WriteHeader(http.StatusNoContent)
-			return
+	synctest.Test(t, func(t *testing.T) {
+		done := make(chan struct{})
+		defer close(done)
+		c := synctestClient(20*time.Millisecond, func(req *http.Request) (*http.Response, error) {
+			if strings.HasSuffix(req.URL.Path, "/cancel") {
+				return &http.Response{StatusCode: http.StatusNoContent, Header: http.Header{}, Body: http.NoBody}, nil
+			}
+			pr, pw := io.Pipe()
+			go func() {
+				defer func() { _ = pw.Close() }()
+				_, _ = fmt.Fprintf(pw, "data: %s\n\n", fmt.Sprintf(`{"conversation_id":%q,"run_id":%q,"agent_id":"root","sequence":1,"type":"content.fragment_received","event":{"fragment":"first"}}`, multiAgentRunID, multiAgentRunID))
+				select {
+				case <-req.Context().Done():
+				case <-done:
+				}
+			}()
+			header := http.Header{}
+			header.Set("Content-Type", "text/event-stream")
+			header.Set(multiAgentConversationIDHeader, multiAgentRunID)
+			header.Set(multiAgentRunIDHeader, multiAgentRunID)
+			header.Set(multiAgentRootIDHeader, "root")
+			return &http.Response{StatusCode: http.StatusOK, Header: header, Body: pr}, nil
+		})
+		err := NewMultiAgentClient(c).Stream(context.Background(), "question", SendOptions{}, nil)
+		if !errors.Is(err, ErrStreamIdleTimeout) || errors.Is(err, ErrServer) {
+			t.Fatalf("idle timeout must be a local stream error, got %v", err)
 		}
-		w.Header().Set(multiAgentRunIDHeader, multiAgentRunID)
-		w.Header().Set(multiAgentRootIDHeader, "root")
-		writeSSEEvent(t, w, fmt.Sprintf(`{"conversation_id":%q,"run_id":%q,"agent_id":"root","sequence":1,"type":"content.fragment_received","event":{"fragment":"first"}}`, multiAgentRunID, multiAgentRunID))
-		<-r.Context().Done()
 	})
-	c.StreamIdleTimeout = 20 * time.Millisecond
-	err := NewMultiAgentClient(c).Stream(context.Background(), "question", SendOptions{}, nil)
-	if !errors.Is(err, ErrStreamIdleTimeout) || errors.Is(err, ErrServer) {
-		t.Fatalf("idle timeout must be a local stream error, got %v", err)
-	}
 }

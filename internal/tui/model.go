@@ -88,6 +88,10 @@ type Config struct {
 	InitialPrompt string
 	// ResumeCommand constructs a terminal restart command for the active conversation.
 	ResumeCommand func(string) *tea.ProgramResume
+	// ExternalPrompt was written outside Bits, such as by a deep link. The user
+	// did not write it, so it only fills the composer, under a warning, and is
+	// sent as text when they press Enter.
+	ExternalPrompt string
 }
 
 // Model is the root Bubble Tea model. All state lives here and is mutated only
@@ -106,7 +110,8 @@ type Model struct {
 	workspace            *workspace.Workspace
 	workspaceDisplayPath string
 	prepareDirectory     func(string) (func(*agent.Engine) (Directory, error), error)
-	changingDirectory    bool // a /cd target is being prepared
+	changingDirectory    bool     // a /cd target is being prepared
+	workspacesLeft       []string // workspaces /cd moved away from, for file links
 	fileSearchSession    *workspace.FileSearchSession
 	fileSearchQuery      string
 	fileSearchGeneration uint64
@@ -235,6 +240,8 @@ type Model struct {
 	resume resume
 	// tray lists the background work running apart from the turn.
 	tray tray
+	// externalPrompt is a draft from outside Bits, shown under a warning.
+	externalPrompt externalPrompt
 
 	// attention lists live incidents and recently alerting monitors below the
 	// resume offer, read alongside it.
@@ -277,6 +284,7 @@ func (m *Model) links() browser.Links {
 	if m.workspace != nil {
 		links.Workspace = m.workspace.Path()
 	}
+	links.Left = m.workspacesLeft
 	return links
 }
 
@@ -314,6 +322,7 @@ func (m *Model) configure(c Config) {
 	m.upgrade = newUpgradePrompt(c.Upgrade)
 	m.initialPrompt = c.InitialPrompt
 	m.resumeCommand = c.ResumeCommand
+	m.externalPrompt.pending = c.ExternalPrompt
 	if m.openURL == nil {
 		m.openURL = browser.Open
 	}
