@@ -274,6 +274,9 @@ func (m *Model) dispatchCommand(name, argument string) (tea.Model, tea.Cmd) {
 	case commandSkillsLibrary:
 		return m, m.openSkillsLibrary()
 	case commandResume:
+		if m.changingDirectory {
+			return m, m.postNotice(resumeDuringCdNotice())
+		}
 		return m, tea.Batch(m.stopCompletionSearches(), m.openConversationPicker())
 	case commandStatus:
 		return m, tea.Batch(m.stopCompletionSearches(), m.openStatus())

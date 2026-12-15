@@ -121,7 +121,7 @@ func (s *Skills) Invoke(ctx context.Context, name, arguments string) (string, er
 
 // load rereads a registered file through its discovery boundary.
 func (s registeredSkill) load() (loadedSkill, error) {
-	root, err := os.OpenRoot(s.boundary)
+	root, err := os.OpenRoot(dirOnly(s.boundary))
 	if err != nil {
 		return loadedSkill{}, fmt.Errorf("open client skill %q root: %w", s.Name, err)
 	}
