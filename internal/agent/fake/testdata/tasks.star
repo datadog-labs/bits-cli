@@ -10,8 +10,11 @@ investigation's do.
 
 STEPS = ["Analyzing errors", "Tracing failure", "Inspecting code", "Verifying failure paths"]
 
-def updates(service):
-    out = ["I'm launching an **investigation** into %s and will share updates here." % service]
+def updates(service, investigation_id = ""):
+    label = "investigation"
+    if investigation_id != "":
+        label = "[investigation](/bits-ai/investigations/%s)" % investigation_id
+    out = ["I'm launching an **%s** into %s and will share updates here." % (label, service)]
     for step in STEPS:
         out.append("### Findings\n- `%s` returns 500 for ~64%% of `GET /ads` calls\n\n_%s_" % (service, step))
     out.append("### Root Cause\n`GET /ads` in `%s` fails when the parameters call times out." % service)
@@ -27,7 +30,7 @@ def investigation(every = "3s"):
     if not gate.ok:
         say("Not started.")
         return
-    task("Investigate ad-server error rate on GET /ads", updates("ad-server"), every = every)
+    task("Investigate ad-server error rate on GET /ads", updates("ad-server", "33333333-3333-4333-8333-333333333333"), every = every)
     say("I started an investigation; its findings will show here.")
 
 def several(n = 5, every = "4s"):

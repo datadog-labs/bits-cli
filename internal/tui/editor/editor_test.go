@@ -1358,3 +1358,78 @@ func TestMenuSide(t *testing.T) {
 		})
 	}
 }
+
+func TestSetValueRefreshesCachedView(t *testing.T) {
+	e := New()
+	e.SetWidth(40)
+	e.SetInputStyles(styles.Default(true).Input)
+	e.Focus()
+
+	before := ansi.Strip(e.View())
+	e.SetValue("first line\nsecond line\nthird line")
+	after := ansi.Strip(e.View())
+	if after == before {
+		t.Fatalf("View stayed cached after SetValue:\n%s", after)
+	}
+	for _, want := range []string{"first line", "second line", "third line"} {
+		if !strings.Contains(after, want) {
+			t.Errorf("View missing %q after SetValue:\n%s", want, after)
+		}
+	}
+}
+
+func TestAppendDraftPreservesMentionsAndRejectsOverflow(t *testing.T) {
+	e := New()
+	e.SetWidth(40)
+	e.SetInputStyles(styles.Default(true).Input)
+	e.Focus()
+
+	// Accept an @ entity mention, then append a drafted direction on a new line.
+	setEditorText(e, "check @checkout")
+	e.SetEntityResults("checkout", RemoteReady, []Candidate{{
+		Kind:       CandidateEntity,
+		ID:         "service:checkout-api",
+		Label:      "checkout-api",
+		Insert:     "@checkout-api",
+		Attachment: &Attachment{Type: "service", ID: "checkout-api", Label: "checkout-api"},
+	}})
+	e.Update(tea.KeyPressMsg{Code: tea.KeyTab})
+	if len(e.completedMentions) != 1 {
+		t.Fatalf("completedMentions = %+v, want 1 accepted mention", e.completedMentions)
+	}
+
+	inv := Attachment{Type: "investigation", ID: "22222222-2222-4222-8222-222222222222", Label: "Checkout errors"}
+	if !e.AppendDraft("Compare canary vs baseline.\r\nCheck \uFFFD timeouts.", inv) {
+		t.Fatal("AppendDraft returned false for a short draft")
+	}
+	wantText := "check @checkout-api \nCompare canary vs baseline.\nCheck ? timeouts."
+	if got := e.Value(); got != wantText {
+		t.Fatalf("Value() = %q, want %q", got, wantText)
+	}
+	if len(e.Attachments()) != 2 {
+		t.Fatalf("Attachments() = %+v, want 2 attachments", e.Attachments())
+	}
+	// Moving the cursor back to the accepted mention must not reopen completion
+	// even once dismissedValue is cleared by a subsequent edit.
+	e.dismissedValue = ""
+	e.ta.CursorUp()
+	e.ta.CursorUp()
+	e.ta.SetCursorColumn(len("check @checkout-api"))
+	if span, ok := e.activeEntitySpan(); ok {
+		t.Fatalf("accepted mention reopened completion after AppendDraft: %+v", span)
+	}
+
+	// Appending text that exceeds the composer's row limit leaves text and
+	// attachments untouched.
+	extra := Attachment{Type: "investigation", ID: "33333333-3333-4333-8333-333333333333", Label: "Overflow"}
+	tooTall := strings.Repeat("row\n", maxContentHeight)
+	if e.AppendDraft(tooTall, extra) {
+		t.Fatal("AppendDraft accepted text exceeding MaxContentHeight")
+	}
+	if got := e.Value(); got != wantText {
+		t.Fatalf("Value() changed on rejected AppendDraft: %q", got)
+	}
+	if len(e.Attachments()) != 2 {
+		t.Fatalf("Attachments() changed on rejected AppendDraft: %+v", e.Attachments())
+	}
+}

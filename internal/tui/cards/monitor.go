@@ -9,11 +9,16 @@ import (
 )
 
 func lookupMonitor(ctx context.Context, catalog Catalog, r Ref) (Card, error) {
+	inv := startLinkedInvestigation(ctx, optionalInvestigationTimeout, func(ctx context.Context) (*LinkedInvestigation, error) {
+		invs, total, err := catalog.MonitorInvestigations(ctx, r.Key, 1)
+		return linkedInvestigation(invs, total), err
+	})
+	defer inv.cancel()
 	m, err := catalog.LookupMonitor(ctx, r.Key)
 	if err != nil {
 		return Card{}, err
 	}
-	return monitorCard(m, time.Now()), nil
+	return monitorCard(m, inv.wait(), time.Now()), nil
 }
 
 // monitorTones maps the monitor states that need a color; any other state,
@@ -22,7 +27,7 @@ var monitorTones = map[string]Tone{"OK": OK, "Warn": Warn, "Alert": Alert}
 
 // monitorCard builds the card of m as of now.
 // NOTE: "for 14m" is as of the lookup; the card does not tick.
-func monitorCard(m assistant.Monitor, now time.Time) Card {
+func monitorCard(m assistant.Monitor, inv *LinkedInvestigation, now time.Time) Card {
 	ref := Ref{Kind: Monitor, Key: strconv.FormatInt(m.ID, 10)}
 	c := Card{Ref: ref, Name: m.Name, Page: ref.Page(), About: m.Query}
 	if m.State != "" {
@@ -47,13 +52,14 @@ func monitorCard(m assistant.Monitor, now time.Time) Card {
 			c.Context = append(c.Context, Span{Ref: r})
 		}
 	}
+	c.Investigation = inv
 	switch m.State {
 	case "Alert":
-		c.Prompts = append(c.Prompts, "Why is this monitor alerting?")
+		c.Prompts = append(c.Prompts, Prompt{Text: "Why is this monitor alerting?"})
 	case "Warn":
-		c.Prompts = append(c.Prompts, "Why is this monitor warning?")
+		c.Prompts = append(c.Prompts, Prompt{Text: "Why is this monitor warning?"})
 	}
-	c.Prompts = append(c.Prompts, "When did this monitor trigger recently?")
+	c.Prompts = append(c.Prompts, Prompt{Text: "When did this monitor trigger recently?"})
 	return c
 }
 

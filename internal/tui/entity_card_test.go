@@ -602,3 +602,173 @@ func TestEntityCardPointerShape(t *testing.T) {
 		}
 	}
 }
+
+// Clicking an investigation link in the transcript opens its card, Add to
+// prompt attaches {type: "investigation", id: uuid}, and incident/monitor
+// cards drill into their linked investigation.
+func TestEntityCardInvestigationLinkAndCrossLinks(t *testing.T) {
+	const (
+		origin = "https://acme.datadoghq.com"
+		invID  = "11111111-1111-4111-8111-111111111111"
+	)
+	script := `say("Check [the investigation](` + origin + `/bits-ai/investigations/` + invID + `?bits_ref=chat), [incident 42](/incidents/42), and [monitor 12345](/monitors/12345), now.")`
+	opened := make(chan string, 1)
+	backend := originFake{Fake: &fake.Fake{ContinueDir: t.TempDir(), BundledFixtures: true}, origin: origin}
+	m := New(Config{
+		Engine: agent.New(backend, agent.Config{}), Catalog: backend,
+		OpenURL: func(_ context.Context, url string) error { opened <- url; return nil },
+	})
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 60})
+	setConversationInput(m, script)
+	_, _ = m.submit()
+	drainConversationRemote(t, m)
+	m.View()
+
+	click := func(label string) tea.Cmd {
+		t.Helper()
+		m.selection.clicks.reset()
+		p := labelAt(t, m, label+",")
+		m.Update(clickAt(p))
+		_, cmd := m.Update(tea.MouseReleaseMsg(tea.Mouse{X: p.X, Y: p.Y, Button: tea.MouseLeft}))
+		return cmd
+	}
+
+	// Open directly from the transcript link.
+	m.Update(msgOf[entityCardMsg](t, click("the investigation")))
+	text := viewText(m)
+	if !strings.Contains(text, "Checkout 500s after deploy investigation  ● conclusive") ||
+		!strings.Contains(text, "Connection pool exhaustion") ||
+		!strings.Contains(text, "incident:42 ›") {
+		t.Fatalf("unexpected investigation card:\n%s", text)
+	}
+	// Open in browser preserves the original link's query string.
+	_, cmd := m.Update(clickAt(labelAt(t, m, "Open in browser")))
+	msgOf[browserOpenResultMsg](t, cmd)
+	if got, want := <-opened, origin+"/bits-ai/investigations/"+invID+"?bits_ref=chat"; got != want {
+		t.Errorf("opened %q, want %q", got, want)
+	}
+	// Add to prompt attaches the investigation entity and closes the card.
+	m.Update(clickAt(labelAt(t, m, "Add to prompt")))
+	if m.entityCard.open() {
+		t.Fatal("card stayed open after Add to prompt")
+	}
+	ctx := contextFromAttachments(m.editor.Attachments())
+	wantCtx := []assistant.ContextEntity{{Type: assistant.EntityInvestigation, ID: invID, Label: "Checkout 500s after deploy"}}
+	if ctx == nil || !reflect.DeepEqual(ctx.Entities, wantCtx) {
+		t.Fatalf("attached context = %+v, want %+v", ctx, wantCtx)
+	}
+
+	// Open incident 42 and drill into its linked investigation.
+	m.Update(msgOf[entityCardMsg](t, click("incident 42")))
+	text = viewText(m)
+	if !strings.Contains(text, "Bits investigation  ● conclusive ›") {
+		t.Fatalf("incident card missing investigation row:\n%s", text)
+	}
+	_, cmd = m.Update(clickAt(labelAt(t, m, "Bits investigation  ● conclusive ›")))
+	m.Update(msgOf[entityCardMsg](t, cmd))
+	if text := viewText(m); !strings.Contains(text, "Checkout 500s after deploy investigation  ● conclusive") {
+		t.Fatalf("incident cross-link did not open investigation card:\n%s", text)
+	}
+
+	// Open monitor 12345 and drill into its linked investigation (+1 count).
+	m.Update(msgOf[entityCardMsg](t, click("monitor 12345")))
+	text = viewText(m)
+	if !strings.Contains(text, "Bits investigation  ● conclusive  (+1) ›") {
+		t.Fatalf("monitor card missing investigation row:\n%s", text)
+	}
+	_, cmd = m.Update(clickAt(labelAt(t, m, "Bits investigation  ● conclusive  (+1) ›")))
+	m.Update(msgOf[entityCardMsg](t, cmd))
+	if text := viewText(m); !strings.Contains(text, "Checkout 500s after deploy investigation  ● conclusive") {
+		t.Fatalf("monitor cross-link did not open investigation card:\n%s", text)
+	}
+
+	// Open a needs-direction investigation: clicking a proposed direction
+	// drafts its full suggested message in the composer without sending it,
+	// attaches the investigation, and preserves any existing draft text.
+	const needsDirID = "22222222-2222-4222-8222-222222222222"
+	promptsBefore := len(m.state.UserPrompts())
+	m.editor.Reset()
+	m.Update(msgOf[entityCardMsg](t, m.showEntity(cards.Ref{Kind: cards.Investigation, Key: needsDirID})))
+	m.promptFocused = true
+	text = viewText(m)
+	if !strings.Contains(text, "› Compare canary vs baseline pods") {
+		t.Fatalf("needs-direction card missing direction row:\n%s", text)
+	}
+	m.Update(clickAt(labelAt(t, m, "› Compare canary vs baseline pods")))
+	if m.engine.OperationActive() || len(m.state.UserPrompts()) != promptsBefore {
+		t.Fatalf("drafting a proposed direction started a turn (active=%v, prompts=%d)", m.engine.OperationActive(), len(m.state.UserPrompts()))
+	}
+	if m.entityCard.open() || m.promptFocused {
+		t.Fatalf("card should close and return focus to composer")
+	}
+	if got, want := m.editor.Value(), "Compare error rates between canary and baseline pods."; got != want {
+		t.Fatalf("composer draft = %q, want %q", got, want)
+	}
+	ctx = contextFromAttachments(m.editor.Attachments())
+	wantDirCtx := []assistant.ContextEntity{{Type: assistant.EntityInvestigation, ID: needsDirID, Label: "Checkout errors on /cart"}}
+	if ctx == nil || !reflect.DeepEqual(ctx.Entities, wantDirCtx) {
+		t.Fatalf("attached context = %+v, want %+v", ctx, wantDirCtx)
+	}
+
+	// Clicking another direction appends to the existing draft instead of overwriting it,
+	// and remains available even when immediate sending is blocked by a queued prompt.
+	m.state.Queued = append(m.state.Queued, agent.QueuedPrompt{Message: "later"})
+	m.Update(msgOf[entityCardMsg](t, m.showEntity(cards.Ref{Kind: cards.Investigation, Key: needsDirID})))
+	m.promptFocused = true
+	if m.entityCard.sendable {
+		t.Fatal("setup: entityCard.sendable should be false while prompts are queued")
+	}
+	viewText(m)
+	m.Update(clickAt(labelAt(t, m, "› Check payments-gateway timeouts")))
+	m.state.Queued = nil
+	if m.engine.OperationActive() || len(m.state.UserPrompts()) != promptsBefore {
+		t.Fatalf("drafting while not sendable started a turn")
+	}
+	wantAppended := "Compare error rates between canary and baseline pods.\nFocus on payments-gateway timeouts during the spike."
+	if got := m.editor.Value(); got != wantAppended {
+		t.Fatalf("appended draft = %q, want %q", got, wantAppended)
+	}
+
+	// When the composer starts with a slash command, clicking a direction
+	// refuses to append below it and shows the warning directly on the card.
+	m.editor.Reset()
+	m.editor.SetValue("/new")
+	m.Update(msgOf[entityCardMsg](t, m.showEntity(cards.Ref{Kind: cards.Investigation, Key: needsDirID})))
+	m.promptFocused = true
+	viewText(m)
+	m.Update(clickAt(labelAt(t, m, "› Compare canary vs baseline pods")))
+	if !m.entityCard.open() {
+		t.Fatal("card should stay open when composer holds a slash command")
+	}
+	if got := m.editor.Value(); got != "/new" {
+		t.Fatalf("composer = %q, want %q unchanged", got, "/new")
+	}
+	if got := m.editor.Attachments(); len(got) != 0 {
+		t.Fatalf("attachments = %+v, want none when slash command blocks draft", got)
+	}
+	if got := viewText(m); !strings.Contains(got, "slash command") {
+		t.Fatalf("card view missing slash-command warning:\n%s", got)
+	}
+
+	// When the composer is already at its row limit, clicking a direction
+	// rejects the edit without losing draft text or attaching the entity.
+	m.editor.Reset()
+	fullDraft := strings.Repeat("x\n", 499) + "x"
+	m.editor.SetValue(fullDraft)
+	m.Update(msgOf[entityCardMsg](t, m.showEntity(cards.Ref{Kind: cards.Investigation, Key: needsDirID})))
+	m.promptFocused = true
+	viewText(m)
+	m.Update(clickAt(labelAt(t, m, "› Compare canary vs baseline pods")))
+	if !m.entityCard.open() {
+		t.Fatal("card should stay open when direction does not fit")
+	}
+	if got := m.editor.Value(); got != fullDraft {
+		t.Fatalf("full draft was modified on overflow (len=%d, want %d)", len(got), len(fullDraft))
+	}
+	if got := m.editor.Attachments(); len(got) != 0 {
+		t.Fatalf("attachments = %+v, want none on rejected draft", got)
+	}
+	if got := viewText(m); !strings.Contains(got, "too long") {
+		t.Fatalf("card view missing overflow warning:\n%s", got)
+	}
+}

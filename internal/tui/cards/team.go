@@ -51,9 +51,9 @@ func (d TeamData) Card() Card {
 		Signals: monitorSignals(d.Monitors, d.MonitorsErr),
 		About:   cmp.Or(t.Summary, t.Description),
 		Links:   t.Links,
-		Prompts: []string{
-			fmt.Sprintf("What is alerting for %s?", t.Handle),
-			fmt.Sprintf("What does %s own?", t.Handle),
+		Prompts: []Prompt{
+			{Text: fmt.Sprintf("What is alerting for %s?", t.Handle)},
+			{Text: fmt.Sprintf("What does %s own?", t.Handle)},
 		},
 	}
 	if t.Name != t.Handle {

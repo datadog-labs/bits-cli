@@ -191,6 +191,7 @@ func build(isDark bool, p palette) Theme {
 			Value:          lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color(p.interactive)),
 			Plain:          text.Primary,
 			Muted:          text.Secondary,
+			Running:        lipgloss.NewStyle().Foreground(lipgloss.Color(p.busy)),
 			OK:             feedback.Success,
 			Warn:           lipgloss.NewStyle().Foreground(lipgloss.Color(p.warning)),
 			Alert:          feedback.Error,

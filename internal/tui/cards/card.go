@@ -25,12 +25,38 @@ type Card struct {
 	metricWindow string
 	// Context says who and what: owner, type, members.
 	Context []Span
-	About   string
-	Links   []assistant.Link
-	// Prompts are questions the host can send with the entity.
-	Prompts []string
+	// AboutTitle is an optional bold headline drawn directly above About.
+	AboutTitle string
+	About      string
+	// aboutRows caps About when taller prose is warranted; 0 uses the default.
+	aboutRows int
+	Links     []assistant.Link
+	// Investigation is the latest linked Bits AI investigation, if any.
+	Investigation *LinkedInvestigation
+	// Prompts are questions or directions the host can send or draft with the
+	// entity attached.
+	Prompts []Prompt
 	// Page is the root-relative web page, "" when unknown.
 	Page string
+}
+
+// Prompt is one selectable follow-up row on a card.
+type Prompt struct {
+	// Text is sent or drafted verbatim when pressed.
+	Text string
+	// Label is shown on the row when shorter than Text; empty shows Text.
+	Label string
+	// Draft stages Text in the composer instead of sending it immediately.
+	Draft bool
+}
+
+// LinkedInvestigation is the latest Bits AI investigation tied to an incident
+// or monitor, rendered on its own pressable row.
+type LinkedInvestigation struct {
+	Ref    Ref
+	Status string
+	Tone   Tone
+	Count  int
 }
 
 type Status struct {
@@ -44,6 +70,7 @@ type Tone uint8
 const (
 	Plain Tone = iota
 	Muted
+	Running
 	OK
 	Warn
 	Alert
@@ -87,6 +114,7 @@ const (
 	Context
 	About
 	Links
+	Investigations
 	Prompts
 	Monitors // rows expanded beneath the tagged monitor count
 	Buttons  // the host's actions
