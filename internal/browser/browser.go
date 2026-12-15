@@ -11,6 +11,7 @@ import (
 	"path"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -47,14 +48,19 @@ func SettingsURL(origin string) (string, error) {
 type Links struct {
 	Origin    string // Datadog web origin, "" if unknown
 	Workspace string // absolute workspace path, "" if none
+	// Left holds the absolute workspace paths the session moved away from.
+	// An absolute path in one still names a file there, not an app route;
+	// relative paths join Workspace.
+	Left []string
 }
 
 // Resolve returns ref as a file:// link when it names a path in the
 // workspace, where the agent works on files: relative to it, the form the
 // file tools take, or absolute. Any other root-relative ref is an app route
 // on the origin. Other refs, and refs that do not parse, are unchanged.
-// NOTE: an absolute path outside the workspace, such as /tmp/out.log, reads as
-// an app route; the model links such files as file:// URIs.
+// NOTE: an absolute path outside the workspace and the ones left, such as
+// /tmp/out.log, reads as an app route; the model links such files as file://
+// URIs.
 func (l Links) Resolve(ref string) string {
 	// A Windows path such as C:/repo/a.go would otherwise parse with scheme c.
 	volume := filepath.VolumeName(ref) != ""
@@ -79,7 +85,11 @@ func (l Links) Resolve(ref string) string {
 		file = ws + "/" + file
 	}
 	// Cleaning first keeps ../ segments from leaving the workspace.
-	if file = path.Clean(file); ws != "" && strings.HasPrefix(file, ws+"/") {
+	file = path.Clean(file)
+	if slices.ContainsFunc(append([]string{l.Workspace}, l.Left...), func(root string) bool {
+		root = strings.TrimSuffix(fileURLPath(root), "/")
+		return strings.HasPrefix(root, "/") && strings.HasPrefix(file, root+"/")
+	}) {
 		// A file opens whole: terminals such as Rex reject a file:// link
 		// with a line anchor, and no editor reads one from it.
 		return (&url.URL{Scheme: "file", Path: file}).String()

@@ -38,6 +38,7 @@ func (m *Model) cd(argument string) tea.Cmd {
 		if changeErr == nil {
 			closeSearch, left := m.stopCompletionSearches(), m.workspace
 			m.workspace, m.workspaceDisplayPath, m.tools = ws, ws.DisplayPath(), tools
+			m.workspacesLeft = append(m.workspacesLeft, left.Path())
 			m.list.SetLinks(m.links())
 			// The workspace left is closed once its file search and any
 			// canceled file call still running have stopped, so Windows can

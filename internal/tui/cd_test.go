@@ -118,6 +118,8 @@ func TestCdNextTurnCarriesTheNewDirectory(t *testing.T) {
 	if got := backend.last(); !strings.Contains(got, cwdElement(start)) {
 		t.Fatalf("first context = %q, want cwd %s", got, start)
 	}
+	oldFile := filepath.Join(start, "main.go")
+	oldLink := m.links().Resolve(oldFile)
 	if got := submitInput(t, m, "/cd service"); got.Level != chat.NoticeInfo || got.Text != "Changed directory to "+next+"." {
 		t.Fatalf("/cd notice = %+v", got)
 	}
@@ -127,6 +129,11 @@ func TestCdNextTurnCarriesTheNewDirectory(t *testing.T) {
 	}
 	if prompts := m.state.UserPrompts(); len(prompts) != 2 || prompts[0].Text != "where am I?" {
 		t.Fatalf("prompts after /cd = %q, want the earlier history kept", prompts)
+	}
+	// An absolute link into the directory left still opens that file
+	// rather than reading as a Datadog route.
+	if got := m.links().Resolve(oldFile); got != oldLink || !strings.HasPrefix(got, "file:") {
+		t.Fatalf("link to %s after /cd = %q, want %q", oldFile, got, oldLink)
 	}
 	if footer := m.workspaceLabel(); footer != next {
 		t.Fatalf("workspace label = %q, want %q", footer, next)

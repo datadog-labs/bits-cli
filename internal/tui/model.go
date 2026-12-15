@@ -107,6 +107,7 @@ type Model struct {
 	status               statusview.Model
 	workspace            *workspace.Workspace
 	workspaceDisplayPath string
+	workspacesLeft       []string // workspaces /cd moved away from, for file links
 	changeDirectory      func(*agent.Engine, string) (*workspace.Workspace, *agent.ToolSet, error)
 	fileSearchSession    *workspace.FileSearchSession
 	fileSearchQuery      string
@@ -280,6 +281,7 @@ func (m *Model) links() browser.Links {
 	if m.workspace != nil {
 		links.Workspace = m.workspace.Path()
 	}
+	links.Left = m.workspacesLeft
 	return links
 }
 
