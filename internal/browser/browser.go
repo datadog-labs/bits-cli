@@ -50,7 +50,7 @@ type Links struct {
 	Workspace string // absolute workspace path, "" if none
 	// Left holds the absolute workspace paths the session moved away from.
 	// An absolute path in one still names a file there, not an app route;
-	// relative paths join Workspace.
+	// a relative path names a file only inside Workspace.
 	Left []string
 }
 
@@ -86,7 +86,11 @@ func (l Links) Resolve(ref string) string {
 	}
 	// Cleaning first keeps ../ segments from leaving the workspace.
 	file = path.Clean(file)
-	if slices.ContainsFunc(append([]string{l.Workspace}, l.Left...), func(root string) bool {
+	roots := []string{l.Workspace}
+	if !relative {
+		roots = append(roots, l.Left...)
+	}
+	if slices.ContainsFunc(roots, func(root string) bool {
 		root = strings.TrimSuffix(fileURLPath(root), "/")
 		return strings.HasPrefix(root, "/") && strings.HasPrefix(file, root+"/")
 	}) {
