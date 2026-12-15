@@ -4,6 +4,7 @@ package editor
 
 import (
 	"image"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -102,6 +103,14 @@ type Editor struct {
 	sweep         styles.BorderSweep
 	sweepWidth    int
 	sweepCached   bool
+	rowCount      rowCount // see RowsBelow
+}
+
+// rowCount is the number of wrapped rows value takes at width.
+type rowCount struct {
+	value string
+	width int
+	rows  int
 }
 
 func (e *Editor) SetCommands(commands []CommandSpec) {
@@ -319,22 +328,76 @@ func (e *Editor) SetWidth(w int) {
 // resizeTextarea sizes the textarea to the width left inside the block frame.
 func (e *Editor) resizeTextarea() {
 	e.ta.SetWidth(max(1, e.width-e.inputStyle.Block.GetHorizontalFrameSize()))
+	e.fitRowCap(e.ta.Value()) // a width change can wrap the text past the cap
 	e.sweepCached = false
 	e.invalidateBody()
 }
 
-// SetCompact shows a single input row, scrolling longer drafts, so a draft
-// cannot grow into the rows a docked prompt needs.
-func (e *Editor) SetCompact(compact bool) {
-	rows := maxHeight
-	if compact {
-		rows = 1
-	}
+// SetMaxHeight caps the composer's rendered rows at height, scrolling longer
+// drafts, so it does not take rows the parent laid out for something else. It
+// shows between one and maxHeight input rows, so a height at or below the
+// border and chip rows, such as 1, asks for the most compact composer.
+//
+// NOTE: the border and chip rows are never cut, so with attachment chips on
+// the shortest screen the composer can exceed height.
+func (e *Editor) SetMaxHeight(height int) {
+	chrome := e.Height() - e.ta.Height()
+	rows := min(max(1, height-chrome), maxHeight)
 	if e.ta.MaxHeight == rows {
 		return
 	}
 	e.ta.MaxHeight = rows
 	e.resizeTextarea() // the textarea refits its height to the new cap
+}
+
+// RowsAbove is the number of wrapped input rows scrolled out of view above
+// the visible ones.
+func (e *Editor) RowsAbove() int { return e.ta.ScrollYOffset() }
+
+// RowsBelow is the number of wrapped input rows scrolled out of view below
+// the visible ones.
+func (e *Editor) RowsBelow() int {
+	if e.ta.Height() < e.ta.MaxHeight {
+		return 0 // all of it shows
+	}
+	// The count is uncapped: a loaded draft can wrap past the rows typing may
+	// reach, and the live textarea keeps them all.
+	return max(0, e.wrappedRows(e.ta.Value())-e.ta.ScrollYOffset()-e.ta.Height())
+}
+
+// fitRowCap lifts the row cap while text wraps past it, as a loaded link
+// draft can: the textarea deletes a selection before it checks the cap, so
+// an edit that replaced one could lose text. The cap is back once text fits
+// under it, so typing alone never grows a draft past it.
+func (e *Editor) fitRowCap(text string) {
+	e.ta.MaxContentHeight = maxContentHeight
+	// Each row holds at least a byte, but for the cursor's row after a line
+	// that fills its own, so a shorter text cannot need the probe.
+	if len(text) >= maxContentHeight && e.wrappedRows(text) > maxContentHeight {
+		// Not 0: bubbles then falls back to blocking at MaxHeight lines.
+		e.ta.MaxContentHeight = math.MaxInt
+	}
+}
+
+// wrappedRows is the number of rows text wraps to at the composer's width,
+// counted on a throwaway textarea with no row cap. Counting a long draft
+// takes milliseconds, so the last count is kept until the text or width
+// changes.
+func (e *Editor) wrappedRows(text string) int {
+	width := e.ta.Width()
+	if c := e.rowCount; c.value == text && c.width == width {
+		return c.rows
+	}
+	probe := textarea.New()
+	probe.ShowLineNumbers = false
+	probe.Prompt = ""
+	probe.CharLimit = e.ta.CharLimit
+	probe.MaxHeight, probe.MaxContentHeight = 0, 0
+	probe.DynamicHeight = true
+	probe.SetWidth(width)
+	probe.SetValue(text)
+	e.rowCount = rowCount{value: text, width: width, rows: probe.Height()}
+	return e.rowCount.rows
 }
 
 // SetPlaceholder sets the hint shown while the input is empty.
@@ -381,6 +444,7 @@ func (e *Editor) Empty() bool { return e.ta.Value() == "" && len(e.attachments) 
 // SetValue replaces the prompt text and leaves history mode.
 func (e *Editor) SetValue(s string) {
 	e.history.end()
+	e.fitRowCap(s)
 	e.ta.SetValue(s)
 }
 
@@ -397,6 +461,7 @@ func (e *Editor) Reset() {
 // attachments.
 func (e *Editor) resetText() {
 	e.ta.Reset()
+	e.fitRowCap("")
 	e.fileQuery = ""
 	e.fileItems = nil
 	e.fileState = FileIdle
@@ -516,6 +581,7 @@ func (e *Editor) Update(msg tea.Msg) tea.Cmd {
 	if start, oldEnd, newEnd, changed := textEditRange(before, after, beforeCursor, e.cursorOffset()); changed {
 		e.applyMentionEdit(start, oldEnd, newEnd, after)
 	}
+	e.fitRowCap(after)
 	e.syncHistory()
 	e.recompute()
 	return cmd
@@ -928,6 +994,7 @@ func (e *Editor) acceptCandidate(trailingSpace bool) {
 	repl := []rune(replacement)
 	lines[row] = string(runes[:start]) + string(repl) + string(runes[end:])
 	value := strings.Join(lines, "\n")
+	e.fitRowCap(value)
 	e.ta.SetValue(value)
 	// Completion is an edit like typing or pasting. Move or remove existing
 	// mention spans before registering this completion.

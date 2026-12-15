@@ -32,6 +32,14 @@ func TestLayoutTilesTheScreen(t *testing.T) {
 		m.syncQueue()
 	}
 	toolUI := func(m *Model) { m.openToolUI(questionRequest(t, "question")) }
+	external := func(m *Model) {
+		setConversationInput(m, "from a link")
+		m.externalPrompt.marked = true
+	}
+	externalLines := func(m *Model) {
+		setConversationInput(m, "1\n2\n3\n4\n5")
+		m.externalPrompt.marked = true
+	}
 	tasks := func(n int) func(*Model) {
 		return func(m *Model) {
 			for range n {
@@ -67,6 +75,14 @@ func TestLayoutTilesTheScreen(t *testing.T) {
 		{"tasks under an approval on a short screen", 80, 14, []func(*Model){tasks(5), approval}, false},
 		{"task under a draft that fills the screen", 80, 13, []func(*Model){tasks(1), draft}, false},
 		{"task under a replacing tool UI", 80, 24, []func(*Model){tasks(2), toolUI}, false},
+		{"external draft", 80, 24, []func(*Model){external}, false},
+		{"external draft beside an approval", 80, 12, []func(*Model){external, approval}, false},
+		// The warning takes the gap's row, so the approval fits as without it.
+		{"approval beside an external draft", 80, 11, []func(*Model){external, approval}, false},
+		{"short approval beside an external draft", 80, 10, []func(*Model){external, approval}, true},
+		{"external draft under a replacing tool UI", 80, 24, []func(*Model){external, toolUI}, false},
+		{"tall draft on the shortest screen", 80, minimumChatHeight, []func(*Model){draft}, false},
+		{"external draft on the shortest screen", 80, minimumChatHeight, []func(*Model){externalLines}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m := newBareModel(t)
@@ -94,10 +110,21 @@ func TestLayoutTilesTheScreen(t *testing.T) {
 			if len(view) != tc.height || rects[len(rects)-1].Max.Y != tc.height {
 				t.Fatalf("view is %d rows and surfaces end at %d, want %d", len(view), rects[len(rects)-1].Max.Y, tc.height)
 			}
-			if f.composerGap.Dy() != chatComposerGapHeight || strings.TrimSpace(view[f.composerGap.Min.Y]) != "" {
-				t.Fatalf("composer gap is not one empty row: rect=%v row=%q", f.composerGap, view[f.composerGap.Min.Y])
-			}
 			firstRow := func(s string) string { return strings.SplitN(ansi.Strip(s), "\n", 2)[0] }
+			// The gap is one row: blank, or the warning of a marked draft in
+			// the composer under it.
+			gap := ""
+			if m.externalPrompt.marked && !f.replaced {
+				gap = strings.TrimSpace(firstRow(f.warningView))
+				if gap == "" || f.composerGap.Max.Y != f.composer.Min.Y || f.inputTop() != f.composerGap.Min.Y {
+					t.Fatalf("warning %q in gap %v over composer %v, input top %d", gap, f.composerGap, f.composer, f.inputTop())
+				}
+			} else if f.warningView != "" {
+				t.Fatalf("warning %q shows without a marked draft in the composer", f.warningView)
+			}
+			if f.composerGap.Dy() != chatComposerGapHeight || strings.TrimSpace(view[f.composerGap.Min.Y]) != gap {
+				t.Fatalf("composer gap is not one row of %q: rect=%v row=%q", gap, f.composerGap, view[f.composerGap.Min.Y])
+			}
 			if m.prompt() != nil && (f.prompt.Empty() || view[f.prompt.Min.Y] != firstRow(f.promptView)) {
 				t.Fatalf("prompt %v: view row = %q, want the prompt's first row", f.prompt, view[f.prompt.Min.Y])
 			}
