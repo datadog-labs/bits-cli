@@ -15,6 +15,12 @@ import (
 	"github.com/datadog-labs/bits-cli/internal/assistant"
 )
 
+// remote_turn() runs scripts, whose environment holds the built-ins, so it
+// joins them at init time like push_conversation().
+func init() {
+	builtins["remote_turn"] = starlark.NewBuiltin("remote_turn", builtinRemoteTurn)
+}
+
 // liveRound is the round a conversation is running now. Its messages are
 // replayed after a started marker, as a subscription shows a running turn.
 type liveRound struct {
@@ -183,5 +189,68 @@ func builtinDrop(thread *starlark.Thread, b *starlark.Builtin, args starlark.Tup
 	r.conv.outageUntil, r.conv.refuse = time.Now().Add(d), status
 	r.fake.mu.Unlock()
 	r.out.drop()
+	return starlark.None, nil
+}
+
+func (f *Fake) runRemoteTurn(ctx context.Context, c *conversation, prompt string, fn starlark.Callable) error {
+	turnCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	turn := f.startTurn(c, prompt, fn, nil)
+	out := &emitter{
+		ctx:    turnCtx,
+		delay:  f.Delay,
+		convID: c.id,
+		record: func(m assistant.Message) { f.record(turnCtx, c, m) },
+		nextID: f.nextID,
+		cancel: cancel,
+	}
+	return f.runRound(c, out, assistant.SendOptions{ConversationID: c.id}, turn)
+}
+
+// builtinRemoteTurn schedules fn to run as a turn started from another session
+// on the current conversation after delay.
+func builtinRemoteTurn(thread *starlark.Thread, b *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	var fnVal starlark.Value
+	delayStr := "0s"
+	var prompt string
+	if err := starlark.UnpackArgs(b.Name(), args, kwargs, "fn", &fnVal, "delay?", &delayStr, "prompt?", &prompt); err != nil {
+		return nil, err
+	}
+	fn, ok := fnVal.(starlark.Callable)
+	if !ok {
+		return nil, fmt.Errorf("%s: fn is a %s, want a function", b.Name(), fnVal.Type())
+	}
+	delay, err := time.ParseDuration(delayStr)
+	if err != nil {
+		return nil, fmt.Errorf("%s: delay: %w", b.Name(), err)
+	}
+	if delay < 0 {
+		return nil, fmt.Errorf("%s: delay must not be negative", b.Name())
+	}
+	r := runOf(thread)
+	if err := r.sideEffectError(b.Name()); err != nil {
+		return nil, err
+	}
+	if !r.live() {
+		return starlark.None, nil
+	}
+	fn.Freeze()
+	if function, ok := fn.(*starlark.Function); ok {
+		function.Globals().Freeze()
+	}
+	if prompt == "" {
+		prompt = fn.Name() + "()"
+	}
+	f, c := r.fake, r.conv
+	go func() {
+		if delay > 0 {
+			timer := time.NewTimer(delay)
+			<-timer.C
+		}
+		if err := f.runRemoteTurn(context.Background(), c, prompt, fn); err != nil {
+			// Background remote turns have no local caller; errors end the turn.
+			return
+		}
+	}()
 	return starlark.None, nil
 }
