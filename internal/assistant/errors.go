@@ -63,7 +63,7 @@ type APIError struct {
 	// Input is the request input that produced the error
 	Input any
 	// RetryAfter is the pause the server asked for before trying again, from
-	// a Retry-After header on a refused stream; zero when it named none.
+	// a Retry-After header; zero when it named none.
 	RetryAfter time.Duration
 }
 

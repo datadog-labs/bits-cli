@@ -412,6 +412,14 @@ func (c *Client) doWithClient(ctx context.Context, client *http.Client, method, 
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
+			// Client.Timeout and ResponseHeaderTimeout already spent the
+			// request's timeout budget; retrying them would multiply the wait.
+			if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+				return nil, err
+			}
+			if netErr, ok := errors.AsType[net.Error](err); ok && netErr.Timeout() {
+				return nil, err
+			}
 			// Network/transport errors are transient; retry until exhausted.
 			lastErr = err
 			if attempt < attempts-1 {
@@ -420,21 +428,15 @@ func (c *Client) doWithClient(ctx context.Context, client *http.Client, method, 
 			return nil, err
 		}
 		if resp.StatusCode >= 400 {
-			snippet, _ := io.ReadAll(io.LimitReader(resp.Body, 8192))
-			_ = resp.Body.Close()
-			apiErr := httpError(snippet, resp.StatusCode, method, path)
-			var rejectErr error
-			if resp.StatusCode == http.StatusUnauthorized {
-				rejectErr = c.rejectAccessToken(ctx, req)
-			}
+			respErr := c.responseError(ctx, req, resp, path)
 			if attempt < attempts-1 && isRetryableStatus(resp.StatusCode) {
-				if d, ok := retryAfterDelay(resp.Header); ok {
-					wait = d
+				if apiErr, ok := errors.AsType[*APIError](respErr); ok && apiErr.RetryAfter > 0 {
+					wait = apiErr.RetryAfter
 				}
-				lastErr = apiErr
+				lastErr = respErr
 				continue
 			}
-			return nil, errors.Join(apiErr, rejectErr)
+			return nil, respErr
 		}
 		return resp, nil
 	}

@@ -924,6 +924,160 @@ func TestDo_DoesNotRetryNonRetryableStatus(t *testing.T) {
 	}
 }
 
+func TestDo_PreservesRetryAfterOnError(t *testing.T) {
+	tests := []struct {
+		name           string
+		call           func(c *Client) error
+		status         int
+		retryAfter     string
+		maxRetries     int
+		wantAttempts   int32
+		wantRetryAfter time.Duration
+	}{
+		{
+			name: "exhausted idempotent retries keep RetryAfter",
+			call: func(c *Client) error {
+				_, err := c.UserConversations(context.Background(), UserConversationsInput{})
+				return err
+			},
+			status:         http.StatusServiceUnavailable,
+			retryAfter:     "7",
+			maxRetries:     1,
+			wantAttempts:   2,
+			wantRetryAfter: 7 * time.Second,
+		},
+		{
+			name: "non-idempotent request keeps RetryAfter",
+			call: func(c *Client) error {
+				_, err := c.ForkConversation(context.Background(), testConversationID, "")
+				return err
+			},
+			status:         http.StatusTooManyRequests,
+			retryAfter:     "12",
+			maxRetries:     2,
+			wantAttempts:   1,
+			wantRetryAfter: 12 * time.Second,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var attempts atomic.Int32
+				c := synctestClient(0, func(_ *http.Request) (*http.Response, error) {
+					attempts.Add(1)
+					return &http.Response{
+						StatusCode: tt.status,
+						Header:     http.Header{"Retry-After": {tt.retryAfter}},
+						Body:       io.NopCloser(strings.NewReader(fmt.Sprintf(`{"errors":[{"status":"%d"}]}`, tt.status))),
+					}, nil
+				})
+				c.MaxRetries = tt.maxRetries
+				c.RetryBaseDelay = time.Millisecond
+
+				err := tt.call(c)
+				var apiErr *APIError
+				if !errors.As(err, &apiErr) {
+					t.Fatalf("err = %v, want *APIError", err)
+				}
+				if apiErr.StatusCode != tt.status || apiErr.RetryAfter != tt.wantRetryAfter {
+					t.Fatalf("apiErr = (status %d, retryAfter %s), want (status %d, retryAfter %s)",
+						apiErr.StatusCode, apiErr.RetryAfter, tt.status, tt.wantRetryAfter)
+				}
+				if got := attempts.Load(); got != tt.wantAttempts {
+					t.Fatalf("attempts = %d, want %d", got, tt.wantAttempts)
+				}
+			})
+		})
+	}
+}
+
+type netTimeoutError struct{}
+
+func (netTimeoutError) Error() string   { return "net/http: timeout awaiting response headers" }
+func (netTimeoutError) Timeout() bool   { return true }
+func (netTimeoutError) Temporary() bool { return false }
+
+func TestDo_ClientTimeoutVsTransientTransportError(t *testing.T) {
+	tests := []struct {
+		name         string
+		rt           func(attempts *atomic.Int32) roundTripFunc
+		wantAttempts int32
+		wantErr      error
+	}{
+		{
+			name: "client timeout is not retried",
+			rt: func(attempts *atomic.Int32) roundTripFunc {
+				return func(req *http.Request) (*http.Response, error) {
+					attempts.Add(1)
+					<-req.Context().Done()
+					return nil, req.Context().Err()
+				}
+			},
+			wantAttempts: 1,
+			wantErr:      context.DeadlineExceeded,
+		},
+		{
+			name: "net.Error timeout is not retried",
+			rt: func(attempts *atomic.Int32) roundTripFunc {
+				return func(_ *http.Request) (*http.Response, error) {
+					attempts.Add(1)
+					return nil, netTimeoutError{}
+				}
+			},
+			wantAttempts: 1,
+			wantErr:      netTimeoutError{},
+		},
+		{
+			name: "transient transport error still retries",
+			rt: func(attempts *atomic.Int32) roundTripFunc {
+				return func(_ *http.Request) (*http.Response, error) {
+					if attempts.Add(1) < 3 {
+						return nil, io.ErrUnexpectedEOF
+					}
+					return &http.Response{
+						StatusCode: http.StatusOK,
+						Header:     http.Header{"Content-Type": {"application/json"}},
+						Body:       io.NopCloser(strings.NewReader(`{"data":{"attributes":{"conversations":[]}}}`)),
+					}, nil
+				}
+			},
+			wantAttempts: 3,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var attempts atomic.Int32
+				hc := &http.Client{
+					Timeout:   50 * time.Millisecond,
+					Transport: tt.rt(&attempts),
+				}
+				c := &Client{
+					BaseURL:        "https://api.test",
+					APIKey:         "api",
+					AppKey:         "app",
+					HTTPClient:     hc,
+					StreamClient:   hc,
+					MaxRetries:     2,
+					RetryBaseDelay: time.Millisecond,
+				}
+
+				_, err := c.UserConversations(context.Background(), UserConversationsInput{})
+				if tt.wantErr != nil {
+					if !errors.Is(err, tt.wantErr) {
+						t.Fatalf("err = %v, want %v", err, tt.wantErr)
+					}
+				} else if err != nil {
+					t.Fatalf("UserConversations: %v", err)
+				}
+				if got := attempts.Load(); got != tt.wantAttempts {
+					t.Fatalf("attempts = %d, want %d", got, tt.wantAttempts)
+				}
+			})
+		})
+	}
+}
+
 func TestStopRetriesTransientFailures(t *testing.T) {
 	for _, test := range []struct {
 		name     string
