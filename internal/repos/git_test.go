@@ -13,7 +13,7 @@ import (
 	"time"
 )
 
-func TestGithubRepos(t *testing.T) {
+func TestRepoKeys(t *testing.T) {
 	cases := []struct {
 		name   string
 		config string
@@ -30,40 +30,41 @@ func TestGithubRepos(t *testing.T) {
 	fetch = +refs/heads/*:refs/remotes/labs/*
 [branch "main"]
 	remote = origin
-`, []string{"datadog-labs/bits-cli", "datadog/bits-cli"}},
-		{"uppercase section and key", "[REMOTE \"origin\"]\n\tURL = git@github.com:acme/widgets.git\n", []string{"acme/widgets"}},
-		{"tab before subsection", "[remote\t\"origin\"]\nurl = git@github.com:acme/widgets.git\n", []string{"acme/widgets"}},
-		{"quoted value", "[remote \"origin\"]\n\turl = \"git@github.com:acme/widgets.git\"\n", []string{"acme/widgets"}},
-		{"quoted subsection with escapes", "[remote \"a \\\"b\\\"\"]\n\turl = git@github.com:acme/widgets.git\n", []string{"acme/widgets"}},
-		{"inline comment", "[remote \"origin\"]\n\turl = git@github.com:acme/widgets.git # fork\n", []string{"acme/widgets"}},
-		{"semicolon comment", "[remote \"origin\"]\n\turl = git@github.com:acme/widgets.git ; fork\n", []string{"acme/widgets"}},
+`, []string{"github.com/datadog-labs/bits-cli", "github.com/datadog/bits-cli"}},
+		{"uppercase section and key", "[REMOTE \"origin\"]\n\tURL = git@github.com:acme/widgets.git\n", []string{"github.com/acme/widgets"}},
+		{"tab before subsection", "[remote\t\"origin\"]\nurl = git@github.com:acme/widgets.git\n", []string{"github.com/acme/widgets"}},
+		{"quoted value", "[remote \"origin\"]\n\turl = \"git@github.com:acme/widgets.git\"\n", []string{"github.com/acme/widgets"}},
+		{"quoted subsection with escapes", "[remote \"a \\\"b\\\"\"]\n\turl = git@github.com:acme/widgets.git\n", []string{"github.com/acme/widgets"}},
+		{"inline comment", "[remote \"origin\"]\n\turl = git@github.com:acme/widgets.git # fork\n", []string{"github.com/acme/widgets"}},
+		{"semicolon comment", "[remote \"origin\"]\n\turl = git@github.com:acme/widgets.git ; fork\n", []string{"github.com/acme/widgets"}},
 		{"commented out", "[remote \"origin\"]\n\t# url = git@github.com:acme/widgets.git\n\t; url = git@github.com:acme/other.git\n", nil},
 		{"escaped newline", "[remote \"origin\"]\n\turl = git@github.com:acme/wid\\ngets.git\n", nil},
-		{"several urls", "[remote \"origin\"]\n\turl = git@github.com:acme/widgets.git\n\turl = git@github.com:acme/mirror.git\n", []string{"acme/mirror", "acme/widgets"}},
+		{"several urls", "[remote \"origin\"]\n\turl = git@github.com:acme/widgets.git\n\turl = git@github.com:acme/mirror.git\n", []string{"github.com/acme/mirror", "github.com/acme/widgets"}},
 		{"pushurl only", "[remote \"origin\"]\n\tpushurl = git@github.com:acme/widgets.git\n", nil},
 		{"submodule url", "[submodule \"lib\"]\n\turl = git@github.com:acme/lib.git\n", nil},
 		{"insteadOf section", "[url \"git@github.com:acme/widgets.git\"]\n\tinsteadOf = gh\n", nil},
 		{"legacy section", "[remote.origin]\n\turl = git@github.com:acme/widgets.git\n", nil},
 		{"remote without subsection", "[remote]\n\turl = git@github.com:acme/widgets.git\n", nil},
 		{"no url", "[remote \"origin\"]\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n", nil},
-		{"duplicate slug", "[remote \"origin\"]\n\turl = git@github.com:Acme/Widgets.git\n[remote \"https\"]\n\turl = https://github.com/acme/widgets\n", []string{"acme/widgets"}},
-		{"non-GitHub", "[remote \"origin\"]\n\turl = git@gitlab.com:acme/widgets.git\n", nil},
-		{"remote after other section", "[branch \"main\"]\n\turl = git@github.com:acme/branch.git\n[remote \"origin\"]\n\turl = git@github.com:acme/widgets.git\n[core]\n\turl = git@github.com:acme/core.git\n", []string{"acme/widgets"}},
+		{"duplicate key", "[remote \"origin\"]\n\turl = git@github.com:Acme/Widgets.git\n[remote \"https\"]\n\turl = https://github.com/acme/widgets\n", []string{"github.com/acme/widgets"}},
+		{"GitLab nested group", "[remote \"origin\"]\n\turl = git@gitlab.com:group/sub/project.git\n", []string{"gitlab.com/group/sub/project"}},
+		{"local path", "[remote \"origin\"]\n\turl = /srv/git/widgets.git\n", nil},
+		{"remote after other section", "[branch \"main\"]\n\turl = git@github.com:acme/branch.git\n[remote \"origin\"]\n\turl = git@github.com:acme/widgets.git\n[core]\n\turl = git@github.com:acme/core.git\n", []string{"github.com/acme/widgets"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "config")
 			writeFileForTest(t, path, tc.config)
-			got, err := githubRepos(path)
+			got, err := repoKeys(path)
 			if err != nil || !slices.Equal(got, tc.want) {
-				t.Fatalf("githubRepos = %q, %v; want %q", got, err, tc.want)
+				t.Fatalf("repoKeys = %q, %v; want %q", got, err, tc.want)
 			}
 		})
 	}
-	if _, err := githubRepos(filepath.Join(t.TempDir(), "missing")); !errors.Is(err, fs.ErrNotExist) {
+	if _, err := repoKeys(filepath.Join(t.TempDir(), "missing")); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("missing config: error = %v, want fs.ErrNotExist", err)
 	}
-	if _, err := githubRepos(t.TempDir()); err == nil {
+	if _, err := repoKeys(t.TempDir()); err == nil {
 		t.Fatal("config that is a folder: want an error")
 	}
 }

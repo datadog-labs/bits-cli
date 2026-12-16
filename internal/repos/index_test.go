@@ -40,27 +40,27 @@ func TestRecord(t *testing.T) {
 		{name: "main", setup: func(t *testing.T, base, _ string) string {
 			return makeClone(t, filepath.Join(base, "widgets"), "git@github.com:acme/widgets.git")
 		}, want: func(base string) map[string][]clone {
-			return map[string][]clone{"acme/widgets": {{filepath.Join(base, "widgets"), false, now}}}
+			return map[string][]clone{"github.com/acme/widgets": {{filepath.Join(base, "widgets"), false, now}}}
 		}},
 		{name: "subfolder records the root", setup: func(t *testing.T, base, _ string) string {
 			sub := filepath.Join(makeClone(t, filepath.Join(base, "widgets"), "git@github.com:acme/widgets.git"), "a", "b")
 			mkdirForTest(t, sub)
 			return sub
 		}, want: func(base string) map[string][]clone {
-			return map[string][]clone{"acme/widgets": {{filepath.Join(base, "widgets"), false, now}}}
+			return map[string][]clone{"github.com/acme/widgets": {{filepath.Join(base, "widgets"), false, now}}}
 		}},
 		{name: "worktree", setup: func(t *testing.T, base, _ string) string {
 			main := makeClone(t, filepath.Join(base, "widgets"), "git@github.com:acme/widgets.git")
 			return makeWorktree(t, main, filepath.Join(base, "wt"))
 		}, want: func(base string) map[string][]clone {
-			return map[string][]clone{"acme/widgets": {{filepath.Join(base, "wt"), true, now}}}
+			return map[string][]clone{"github.com/acme/widgets": {{filepath.Join(base, "wt"), true, now}}}
 		}},
 		{name: "two remotes", setup: func(t *testing.T, base, _ string) string {
 			return makeClone(t, filepath.Join(base, "widgets"), "git@github.com:me/widgets.git", "https://github.com/Acme/Widgets")
 		}, want: func(base string) map[string][]clone {
 			return map[string][]clone{
-				"acme/widgets": {{filepath.Join(base, "widgets"), false, now}},
-				"me/widgets":   {{filepath.Join(base, "widgets"), false, now}},
+				"github.com/acme/widgets": {{filepath.Join(base, "widgets"), false, now}},
+				"github.com/me/widgets":   {{filepath.Join(base, "widgets"), false, now}},
 			}
 		}},
 		{name: "repeat updates last seen", setup: func(t *testing.T, base, dir string) string {
@@ -68,20 +68,20 @@ func TestRecord(t *testing.T) {
 			recordForTest(t, dir, work, earlier)
 			return work
 		}, want: func(base string) map[string][]clone {
-			return map[string][]clone{"acme/widgets": {{filepath.Join(base, "widgets"), false, now}}}
+			return map[string][]clone{"github.com/acme/widgets": {{filepath.Join(base, "widgets"), false, now}}}
 		}},
-		{name: "changed remote replaces the old slug", setup: func(t *testing.T, base, dir string) string {
+		{name: "changed remote replaces the old key", setup: func(t *testing.T, base, dir string) string {
 			work := makeClone(t, filepath.Join(base, "widgets"), "git@github.com:acme/old.git")
 			recordForTest(t, dir, work, earlier)
 			return makeClone(t, work, "git@github.com:acme/widgets.git")
 		}, want: func(base string) map[string][]clone {
-			return map[string][]clone{"acme/widgets": {{filepath.Join(base, "widgets"), false, now}}}
+			return map[string][]clone{"github.com/acme/widgets": {{filepath.Join(base, "widgets"), false, now}}}
 		}},
 		{name: "other clones kept", setup: func(t *testing.T, base, dir string) string {
 			recordForTest(t, dir, makeClone(t, filepath.Join(base, "fork"), "git@github.com:acme/widgets.git"), earlier)
 			return makeClone(t, filepath.Join(base, "widgets"), "git@github.com:acme/widgets.git")
 		}, want: func(base string) map[string][]clone {
-			return map[string][]clone{"acme/widgets": {
+			return map[string][]clone{"github.com/acme/widgets": {
 				{filepath.Join(base, "widgets"), false, now},
 				{filepath.Join(base, "fork"), false, earlier},
 			}}
@@ -89,8 +89,16 @@ func TestRecord(t *testing.T) {
 		{name: "lock held skips", locked: true, setup: func(t *testing.T, base, _ string) string {
 			return makeClone(t, filepath.Join(base, "widgets"), "git@github.com:acme/widgets.git")
 		}},
-		{name: "non-GitHub", setup: func(t *testing.T, base, _ string) string {
-			return makeClone(t, filepath.Join(base, "widgets"), "git@gitlab.com:acme/widgets.git")
+		{name: "GitLab nested group", setup: func(t *testing.T, base, _ string) string {
+			return makeClone(t, filepath.Join(base, "widgets"), "git@gitlab.com:group/sub/widgets.git")
+		}, want: func(base string) map[string][]clone {
+			return map[string][]clone{"gitlab.com/group/sub/widgets": {{filepath.Join(base, "widgets"), false, now}}}
+		}},
+		{name: "unrecognized remote", setup: func(t *testing.T, base, _ string) string {
+			return makeClone(t, filepath.Join(base, "widgets"), "/srv/git/widgets.git")
+		}},
+		{name: "no remote", setup: func(t *testing.T, base, _ string) string {
+			return makeClone(t, filepath.Join(base, "widgets"))
 		}},
 		{name: "not a checkout", setup: func(t *testing.T, base, _ string) string {
 			return base
@@ -115,7 +123,7 @@ func TestRecord(t *testing.T) {
 			recordForTest(t, dir, makeClone(t, filepath.Join(base, "fork"), "git@github.com:acme/widgets.git"), earlier)
 			return makeClone(t, filepath.Join(base, "widgets"), "git@github.com:acme/widgets.git")
 		}, want: func(base string) map[string][]clone {
-			return map[string][]clone{"acme/widgets": {{filepath.Join(base, "fork"), false, earlier}}}
+			return map[string][]clone{"github.com/acme/widgets": {{filepath.Join(base, "fork"), false, earlier}}}
 		}, wantErr: true},
 		{name: "deleted clone pruned", setup: func(t *testing.T, base, dir string) string {
 			gone := makeClone(t, filepath.Join(base, "gone"), "git@github.com:acme/gone.git")
@@ -125,37 +133,37 @@ func TestRecord(t *testing.T) {
 			}
 			return makeClone(t, filepath.Join(base, "widgets"), "git@github.com:acme/widgets.git")
 		}, want: func(base string) map[string][]clone {
-			return map[string][]clone{"acme/widgets": {{filepath.Join(base, "widgets"), false, now}}}
+			return map[string][]clone{"github.com/acme/widgets": {{filepath.Join(base, "widgets"), false, now}}}
 		}},
 		{name: "corrupt index replaced", setup: func(t *testing.T, base, dir string) string {
 			mkdirForTest(t, dir)
 			writeFileForTest(t, filepath.Join(dir, indexFile), "{")
 			return makeClone(t, filepath.Join(base, "widgets"), "git@github.com:acme/widgets.git")
 		}, want: func(base string) map[string][]clone {
-			return map[string][]clone{"acme/widgets": {{filepath.Join(base, "widgets"), false, now}}}
+			return map[string][]clone{"github.com/acme/widgets": {{filepath.Join(base, "widgets"), false, now}}}
 		}},
-		{name: "cap drops the oldest folder with all its slugs", setup: func(t *testing.T, base, dir string) string {
+		{name: "cap drops the oldest folder with all its keys", setup: func(t *testing.T, base, dir string) string {
 			writeIndexForTest(t, dir, oldIndex(t, base))
 			return makeClone(t, filepath.Join(base, "widgets"), "git@github.com:acme/widgets.git")
 		}, want: func(base string) map[string][]clone {
 			index := oldIndex(t, base)
-			delete(index, "old/r0")
-			delete(index, "fork/r0")
-			index["acme/widgets"] = []clone{{filepath.Join(base, "widgets"), false, now}}
+			delete(index, "git.example.com/old/r0")
+			delete(index, "git.example.com/fork/r0")
+			index["github.com/acme/widgets"] = []clone{{filepath.Join(base, "widgets"), false, now}}
 			return index
 		}},
-		{name: "cap counts folders, not slugs", setup: func(t *testing.T, base, dir string) string {
+		{name: "cap counts folders, not keys", setup: func(t *testing.T, base, dir string) string {
 			index := oldIndex(t, base)
-			delete(index, "old/r0")
-			delete(index, "fork/r0")
+			delete(index, "git.example.com/old/r0")
+			delete(index, "git.example.com/fork/r0")
 			writeIndexForTest(t, dir, index)
 			return makeClone(t, filepath.Join(base, "widgets"), "git@github.com:acme/widgets.git", "git@github.com:me/widgets.git")
 		}, want: func(base string) map[string][]clone {
 			index := oldIndex(t, base)
-			delete(index, "old/r0")
-			delete(index, "fork/r0")
-			index["acme/widgets"] = []clone{{filepath.Join(base, "widgets"), false, now}}
-			index["me/widgets"] = []clone{{filepath.Join(base, "widgets"), false, now}}
+			delete(index, "git.example.com/old/r0")
+			delete(index, "git.example.com/fork/r0")
+			index["github.com/acme/widgets"] = []clone{{filepath.Join(base, "widgets"), false, now}}
+			index["github.com/me/widgets"] = []clone{{filepath.Join(base, "widgets"), false, now}}
 			return index
 		}},
 	}
@@ -203,17 +211,17 @@ func TestRecord(t *testing.T) {
 }
 
 // oldIndex fills the index to its cap with folders seen before now. The
-// oldest, old0, has a second slug, fork/r0. The folders exist so pruning
-// keeps them.
+// oldest, old0, has a second key, git.example.com/fork/r0. The folders exist
+// so pruning keeps them.
 func oldIndex(t *testing.T, base string) map[string][]clone {
 	t.Helper()
 	index := map[string][]clone{}
 	for i := range maxCheckouts {
 		folder := filepath.Join(base, fmt.Sprintf("old%d", i))
 		mkdirForTest(t, folder)
-		index[fmt.Sprintf("old/r%d", i)] = []clone{{folder, false, earlier.Add(time.Duration(i) * time.Second)}}
+		index[fmt.Sprintf("git.example.com/old/r%d", i)] = []clone{{folder, false, earlier.Add(time.Duration(i) * time.Second)}}
 	}
-	index["fork/r0"] = index["old/r0"]
+	index["git.example.com/fork/r0"] = index["git.example.com/old/r0"]
 	return index
 }
 
@@ -296,7 +304,7 @@ func TestRecordConcurrent(t *testing.T) {
 	}
 	// A busy lock skips a record, so at least the first one landed.
 	got, err := readIndexForTest(dir)
-	if err != nil || len(got.Repos["acme/widgets"]) == 0 {
+	if err != nil || len(got.Repos["github.com/acme/widgets"]) == 0 {
 		t.Fatalf("index = %v, %v; want a decodable index with entries", got, err)
 	}
 	entries, err := os.ReadDir(dir)

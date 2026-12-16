@@ -1,4 +1,4 @@
-// Package repos records where the GitHub repositories Bits starts in are
+// Package repos records where the git repositories Bits starts in are
 // checked out.
 package repos
 
@@ -136,11 +136,11 @@ func resolve(base, path string) string {
 	return filepath.Join(base, path)
 }
 
-// githubRepos returns the sorted GitHub slugs that the remotes in the git
-// config at path fetch from.
+// repoKeys returns the sorted keys of the repositories that the remotes in
+// the git config at path fetch from.
 // NOTE: include, includeIf, insteadOf, legacy [remote.name] sections, and
 // continuation lines are not read; ordinary clones do not use them.
-func githubRepos(path string) ([]string, error) {
+func repoKeys(path string) ([]string, error) {
 	raw, err := readGitFile(path)
 	if err != nil {
 		return nil, err
@@ -160,7 +160,7 @@ func githubRepos(path string) ([]string, error) {
 		if !inRemote || !ok || !strings.EqualFold(strings.TrimSpace(key), "url") {
 			continue
 		}
-		if repo, ok := githubRepo(configValue(value)); ok {
+		if repo, ok := repoKey(configValue(value)); ok {
 			repos[repo] = true
 		}
 	}

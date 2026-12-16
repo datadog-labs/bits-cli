@@ -58,7 +58,7 @@ func TestRunFakeBackendStreamsVersionedJSONL(t *testing.T) {
 	// Only an interactive chat records its checkout.
 	config := t.TempDir()
 	t.Setenv("BITS_CONFIG_DIR", config)
-	t.Chdir(makeGitHubClone(t, t.TempDir(), "git@github.com:acme/widgets.git"))
+	t.Chdir(makeClone(t, t.TempDir(), "git@github.com:acme/widgets.git"))
 	var out, stderr bytes.Buffer
 	err := Execute(context.Background(), []string{
 		"run", "--prompt", `call("list_files", {"path": "."}); say("done")`, "--delivery", "adeep", "--model", "test-model", "--permissions", "skip-permissions",

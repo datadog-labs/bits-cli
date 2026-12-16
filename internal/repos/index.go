@@ -24,8 +24,8 @@ const (
 
 // index is what the index file holds.
 type index struct {
-	// Repos maps each lowercase GitHub owner/name to its checkouts, the most
-	// recently seen first.
+	// Repos maps each repository's key, its lowercase host/path such as
+	// github.com/acme/widgets, to its checkouts, the most recently seen first.
 	Repos map[string][]clone `json:"repos"`
 	// Failure identifies the last failure already reported, so the next
 	// chats retry it without printing it again.
@@ -39,8 +39,9 @@ type clone struct {
 	LastSeen time.Time `json:"last_seen"`
 }
 
-// Record records the GitHub checkout workDir is in as seen at now. A folder
-// outside a GitHub checkout records nothing. It returns an error only the
+// Record records the git checkout workDir is in as seen at now, under the
+// repositories its remotes fetch from. A folder outside a checkout, or in one
+// whose remotes name none, records nothing. It returns an error only the
 // first time a given failure happens; a record in a checkout that works
 // forgets it, so it is reported again if it comes back.
 func Record(workDir string, now time.Time) error {
@@ -65,14 +66,14 @@ func record(dir, workDir string, now time.Time) error {
 	co, findErr := findCheckout(workDir)
 	var repos []string
 	if findErr == nil && co != nil {
-		repos, findErr = githubRepos(co.config)
+		repos, findErr = repoKeys(co.config)
 		// A worktree whose main repository was deleted has no config; it is
 		// no clone to record, and reporting it would repeat at every exit.
 		if errors.Is(findErr, fs.ErrNotExist) {
 			findErr = nil
 		}
 	}
-	// Outside a GitHub checkout nothing is touched, so a failure reported
+	// Without a repository to record nothing is touched, so a failure reported
 	// before stays reported until a record in a checkout works.
 	if findErr == nil && len(repos) == 0 {
 		return nil
@@ -131,7 +132,7 @@ func add(prev map[string][]clone, co *checkout, repos []string, now time.Time) m
 	for _, repo := range repos {
 		entries = append(entries, entry{repo, clone{Path: co.root, Worktree: co.worktree, LastSeen: now}})
 	}
-	// The cap counts folders, so a folder keeps all its slugs or goes.
+	// The cap counts folders, so a folder keeps all its keys or goes.
 	lastSeen := map[string]time.Time{}
 	for _, e := range entries {
 		if e.clone.LastSeen.After(lastSeen[e.clone.Path]) {

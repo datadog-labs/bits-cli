@@ -132,7 +132,7 @@ func runChat(parent context.Context, opts ChatOptions, stdout, stderr io.Writer)
 // leaves the previous index, since the index is replaced atomically.
 const recordWait = 500 * time.Millisecond
 
-// recordRepo records the GitHub checkout of the chat's workspace in the
+// recordRepo records the git checkout of the chat's workspace in the
 // background, so a slow disk never holds up the chat. It returns nil without
 // a workspace, when local access is disabled.
 func recordRepo(ws *workspace.Workspace) <-chan error {

@@ -110,9 +110,9 @@ func TestACPServesSessionsAtTheirCwd(t *testing.T) {
 	t.Setenv("BITS_FAKE_BACKEND", "1")
 	// Before the server, so its cleanup runs after the server stops:
 	// Windows can't remove a directory the session still uses.
-	// The session runs in a GitHub clone, which only an interactive chat
+	// The session runs in a clone, which only an interactive chat
 	// records.
-	dir := makeGitHubClone(t, t.TempDir(), "git@github.com:acme/widgets.git")
+	dir := makeClone(t, t.TempDir(), "git@github.com:acme/widgets.git")
 	config := t.TempDir()
 	t.Setenv("BITS_CONFIG_DIR", config)
 	conn, client, _ := serveACP(t, nil, auth.DefaultSite, acpsdk.ClientCapabilities{})

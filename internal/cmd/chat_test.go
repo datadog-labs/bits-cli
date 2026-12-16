@@ -551,7 +551,7 @@ func TestRecordRepo(t *testing.T) {
 		// folder is the workspace, relative to base; empty means none, as
 		// with local access disabled.
 		folder string
-		// want are the checkouts of acme/widgets recorded, relative to base;
+		// want are the checkouts of github.com/acme/widgets recorded, relative to base;
 		// nil means no index.
 		want []string
 	}{
@@ -569,7 +569,7 @@ func TestRecordRepo(t *testing.T) {
 			}
 			config := filepath.Join(base, "config")
 			t.Setenv("BITS_CONFIG_DIR", config)
-			makeGitHubClone(t, filepath.Join(base, "widgets"), "git@github.com:acme/widgets.git")
+			makeClone(t, filepath.Join(base, "widgets"), "git@github.com:acme/widgets.git")
 			if err := os.Mkdir(filepath.Join(base, "plain"), 0o700); err != nil {
 				t.Fatal(err)
 			}
@@ -608,7 +608,7 @@ func TestRecordRepo(t *testing.T) {
 				t.Fatal(err)
 			}
 			var got, want []string
-			for _, c := range index.Repos["acme/widgets"] {
+			for _, c := range index.Repos["github.com/acme/widgets"] {
 				got = append(got, c.Path)
 			}
 			for _, rel := range tc.want {
@@ -652,10 +652,10 @@ func TestAwaitRecord(t *testing.T) {
 	}
 }
 
-// makeGitHubClone writes the files of a clone at path whose only remote
+// makeClone writes the files of a clone at path whose only remote
 // fetches from url, and returns path. Tests build checkouts from files so
 // they never run git.
-func makeGitHubClone(t *testing.T, path, url string) string {
+func makeClone(t *testing.T, path, url string) string {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Join(path, ".git"), 0o700); err != nil {
 		t.Fatal(err)
