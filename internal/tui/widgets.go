@@ -22,9 +22,10 @@ import (
 type widgetMode uint8
 
 const (
-	widgetLink   widgetMode = iota // no renderer, or nothing it can show: a link to the web sandbox
-	widgetPane                     // a panel without terminal images: open the panel
-	widgetInline                   // terminal images: an inline preview, and the panel if any
+	widgetLink    widgetMode = iota // no renderer, or nothing it can show: a link to the web sandbox
+	widgetPane                      // a panel without terminal images: open the panel
+	widgetPending                   // graphics probe pending: reserve the box, wait to render or transmit
+	widgetInline                    // terminal images confirmed: an inline preview, and the panel if any
 )
 
 const (
@@ -36,31 +37,33 @@ const (
 	widgetDefaultAspect = 450.0 / 820.0
 )
 
-// widgetMode is the only place capabilities combine. A pending probe counts as
-// inline, so the box is reserved before the terminal answers.
+// widgetMode is the only place capabilities combine. A pending probe reserves
+// the box without starting a render or sending Kitty graphics until confirmed.
 func (m *Model) widgetMode() widgetMode {
-	switch {
-	case m.widgets.client == nil || m.widgets.unavailable:
+	if m.widgets.client == nil || m.widgets.unavailable {
 		return widgetLink
-	case m.terminal.graphics.Support == graphics.Unsupported && !m.widgets.client.Interactive():
-		return widgetLink
-	case m.terminal.graphics.Support == graphics.Unsupported:
-		return widgetPane
-	default:
-		return widgetInline
-	}
-}
-
-func (m *Model) turnCapabilities() env.Capabilities {
-	if m.widgetMode() != widgetInline {
-		return env.Capabilities{}
 	}
 	switch m.terminal.graphics.Support {
 	case graphics.Supported:
-		return env.Capabilities{Visualizations: true}
+		return widgetInline
 	case graphics.Unknown:
-		return env.Capabilities{Visualizations: graphics.LikelySupported()}
+		return widgetPending
 	case graphics.Unsupported:
+		if m.widgets.client.Interactive() {
+			return widgetPane
+		}
+		return widgetLink
+	}
+	return widgetLink
+}
+
+func (m *Model) turnCapabilities() env.Capabilities {
+	switch m.widgetMode() {
+	case widgetInline:
+		return env.Capabilities{Visualizations: true}
+	case widgetPending:
+		return env.Capabilities{Visualizations: graphics.LikelySupported()}
+	case widgetLink, widgetPane:
 		return env.Capabilities{}
 	}
 	return env.Capabilities{}
@@ -192,13 +195,14 @@ func (w *widgets) view(images *graphics.Queue, e *widgetEntry, mode widgetMode, 
 		canOpen = local && e.summary.Chart != nil
 		canSnapshot = !local && e.summary.Chart != nil
 	}
-	preview := mode == widgetInline && (canOpen || canSnapshot)
+	inline := mode == widgetInline || mode == widgetPending
+	preview := inline && (canOpen || canSnapshot)
 
 	var cmd tea.Cmd
-	if (canOpen || preview) && e.controller == nil {
+	if (canOpen || (mode == widgetInline && preview)) && e.controller == nil {
 		e.controller = viz.NewController(w.client, e.request)
 	}
-	if preview && visible && state.Render.Phase == viz.Idle {
+	if mode == widgetInline && preview && visible && state.Render.Phase == viz.Idle {
 		cmd = widgetTask(e.controller.Render(context.Background()))
 		state = e.controller.State()
 	}
@@ -207,17 +211,21 @@ func (w *widgets) view(images *graphics.Queue, e *widgetEntry, mode widgetMode, 
 	switch {
 	case state.Open.Phase == viz.Loading:
 		view.Loading = "Opening"
-	case preview && state.Render.Phase != viz.Idle && state.CanRender():
+	case mode == widgetInline && preview && state.Render.Phase != viz.Idle && state.CanRender():
 		view.Action, view.Link = chat.WidgetRetry, fallback
 	case canOpen && state.CanOpen():
 		view.Action = chat.WidgetOpen
 	default:
 		view.Action = fallback
 	}
-	if mode == widgetInline && (preview || state.Image != nil) {
+	if inline && (preview || state.Image != nil) {
 		if state.Image != nil || state.Render.Phase == viz.Loading || state.Render.Phase == viz.Idle {
 			var draw tea.Cmd
-			view.Image, draw = e.place(state.Image, width, visible)
+			image := state.Image
+			if mode != widgetInline {
+				image = nil
+			}
+			view.Image, draw = e.place(image, width, visible)
 			cmd = tea.Batch(cmd, images.Enqueue(draw))
 		}
 		if view.Loading == "" && state.Render.Phase == viz.Loading {

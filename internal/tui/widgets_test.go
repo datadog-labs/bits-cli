@@ -15,6 +15,7 @@ import (
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/charmbracelet/x/ansi/kitty"
 
@@ -142,9 +143,9 @@ func TestWidgetModes(t *testing.T) {
 		// Datadog snapshots: a preview with a web link, never the panel.
 		"remote link":          {client: &widgetTestClient{remote: true}, support: graphics.Unsupported, action: chat.WidgetWeb},
 		"remote inline":        {client: &widgetTestClient{remote: true}, support: graphics.Supported, action: chat.WidgetWeb, box: true, renders: true, animate: true},
-		"remote probe pending": {client: &widgetTestClient{remote: true}, support: graphics.Unknown, action: chat.WidgetWeb, box: true, renders: true, animate: true},
-		// The box is reserved before the terminal answers the probe.
-		"probe pending": {client: &widgetTestClient{}, support: graphics.Unknown, action: chat.WidgetOpen, box: true, renders: true, animate: true},
+		"remote probe pending": {client: &widgetTestClient{remote: true}, support: graphics.Unknown, action: chat.WidgetWeb, box: true},
+		// The box is reserved before the terminal answers the probe, without rendering.
+		"probe pending": {client: &widgetTestClient{}, support: graphics.Unknown, action: chat.WidgetOpen, box: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			m, id, _, _ := widgetModel(t, tc.client, tc.support, timeseries)
@@ -153,8 +154,13 @@ func TestWidgetModes(t *testing.T) {
 			if actions := widgetActions(m); len(actions) != 1 || actions[0] != tc.action {
 				t.Errorf("actions = %v, want [%v]", actions, tc.action)
 			}
-			if strings.Contains(doc, "Rendering") != tc.box {
-				t.Errorf("box shown = %v, want %v:\n%s", !tc.box, tc.box, doc)
+			_, afterTitle, found := strings.Cut(doc, "CPU")
+			boxRows := strings.Count(strings.TrimRight(afterTitle, "\n"), "\n")
+			if !found || (boxRows > 0) != tc.box {
+				t.Errorf("box shown = %v (rows=%d), want %v:\n%s", boxRows > 0, boxRows, tc.box, doc)
+			}
+			if strings.Contains(doc, "Rendering") != tc.renders {
+				t.Errorf("rendering badge = %v, want %v:\n%s", strings.Contains(doc, "Rendering"), tc.renders, doc)
 			}
 			for _, s := range []string{"Open", "Datadog", "unavailable", "not installed"} {
 				if strings.Contains(doc, s) {
@@ -168,6 +174,85 @@ func TestWidgetModes(t *testing.T) {
 			// No run is active: a widget's spinner must not depend on one.
 			if m.animClock.armed != tc.animate {
 				t.Errorf("animating = %v, want %v", m.animClock.armed, tc.animate)
+			}
+		})
+	}
+}
+
+func TestWidgetWaitsForConfirmedGraphics(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		remote       bool
+		confirm      bool
+		wantRenders  int
+		wantTransmit bool
+		wantAction   chat.WidgetAction
+	}{
+		{name: "local confirmed", confirm: true, wantRenders: 1, wantTransmit: true, wantAction: chat.WidgetOpen},
+		{name: "local unsupported", confirm: false, wantRenders: 0, wantTransmit: false, wantAction: chat.WidgetOpen},
+		{name: "remote confirmed", remote: true, confirm: true, wantRenders: 1, wantTransmit: true, wantAction: chat.WidgetWeb},
+		{name: "remote unsupported", remote: true, confirm: false, wantRenders: 0, wantTransmit: false, wantAction: chat.WidgetWeb},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := &widgetTestClient{remote: tc.remote, render: rendered(t)}
+			m, id, initial, _ := widgetModel(t, client, graphics.Unknown, timeseries)
+			defer m.Detach()
+
+			if raw := runWidgetTasks(m, initial); strings.Contains(raw, "a=T") {
+				t.Fatalf("transmitted graphics before DA1: %q", raw)
+			}
+			if client.renders != 0 {
+				t.Fatalf("renders before DA1 = %d, want 0", client.renders)
+			}
+			if strings.ContainsRune(m.list.Document(), kitty.Placeholder) {
+				t.Fatal("drew kitty placeholders before DA1")
+			}
+			beforeDoc := ansi.Strip(m.list.Document())
+			_, beforeAfterTitle, beforeFound := strings.Cut(beforeDoc, "CPU")
+			beforeBoxRows := strings.Count(strings.TrimRight(beforeAfterTitle, "\n"), "\n")
+			if !beforeFound || beforeBoxRows <= 0 {
+				t.Fatalf("box reserved before DA1 = %v (rows=%d), want true:\n%s", beforeBoxRows > 0, beforeBoxRows, beforeDoc)
+			}
+			if tc.remote && m.widgets.entries[id].controller != nil {
+				t.Fatal("remote controller created before DA1")
+			}
+
+			if tc.confirm {
+				m.Update(graphicsReply(graphics.ProbeID, "OK"))
+				m.Update(tea.TerminalVersionMsg{Name: "ghostty 1.3.1"})
+			}
+			_, da1 := m.Update(uv.PrimaryDeviceAttributesEvent{62})
+			raw := runWidgetTasks(m, da1)
+
+			if client.renders != tc.wantRenders {
+				t.Fatalf("renders after DA1 = %d, want %d", client.renders, tc.wantRenders)
+			}
+			if tc.remote && !tc.confirm && m.widgets.entries[id].controller != nil {
+				t.Fatal("remote controller created on unsupported terminal")
+			}
+			doc := m.list.Document()
+			_, afterTitle, found := strings.Cut(doc, "CPU")
+			if !found {
+				t.Fatalf("widget title missing:\n%s", ansi.Strip(doc))
+			}
+			if hasPlaceholder := strings.ContainsRune(afterTitle, kitty.Placeholder); hasPlaceholder != tc.wantTransmit {
+				t.Fatalf("widget placeholder drawn = %v, want %v", hasPlaceholder, tc.wantTransmit)
+			}
+			afterDoc := ansi.Strip(doc)
+			_, strippedAfterTitle, strippedFound := strings.Cut(afterDoc, "CPU")
+			afterBoxRows := strings.Count(strings.TrimRight(strippedAfterTitle, "\n"), "\n")
+			if !strippedFound || (afterBoxRows > 0) != tc.wantTransmit {
+				t.Fatalf("box shown after DA1 = %v (rows=%d), want %v:\n%s", afterBoxRows > 0, afterBoxRows, tc.wantTransmit, afterDoc)
+			}
+			widgetID := fmt.Sprintf("i=%d", m.widgets.entries[id].image.ID)
+			if transmitted := strings.Contains(raw, "a=T") && strings.Contains(raw, widgetID); transmitted != tc.wantTransmit {
+				t.Fatalf("widget transmitted (%s) = %v, want %v: %q", widgetID, transmitted, tc.wantTransmit, raw)
+			}
+			if !tc.wantTransmit && strings.Contains(raw, "a=T") {
+				t.Fatalf("unexpected transmit on unsupported terminal: %q", raw)
+			}
+			if actions := widgetActions(m); !slices.Equal(actions, []chat.WidgetAction{tc.wantAction}) {
+				t.Fatalf("actions = %v, want [%v]", actions, tc.wantAction)
 			}
 		})
 	}
