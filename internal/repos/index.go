@@ -40,10 +40,11 @@ type clone struct {
 }
 
 // Record records the git checkout workDir is in as seen at now, under the
-// repositories its remotes fetch from. A folder outside a checkout, or in one
-// whose remotes name none, records nothing. It returns an error only the
-// first time a given failure happens; a record in a checkout that works
-// forgets it, so it is reported again if it comes back.
+// repositories its remotes fetch from. A checkout whose remotes name none
+// forgets what was recorded for it; a folder outside a checkout records
+// nothing. It returns an error only the first time a given failure happens; a
+// record in a checkout that works forgets it, so it is reported again if it
+// comes back.
 func Record(workDir string, now time.Time) error {
 	dir, err := config.Dir()
 	if err != nil {
@@ -73,19 +74,28 @@ func record(dir, workDir string, now time.Time) error {
 			findErr = nil
 		}
 	}
-	// Without a repository to record nothing is touched, so a failure reported
-	// before stays reported until a record in a checkout works.
-	if findErr == nil && len(repos) == 0 {
+	// Outside a checkout nothing is touched, so a failure reported before
+	// stays reported until a record in a checkout works.
+	if findErr == nil && co == nil {
+		return nil
+	}
+	path := filepath.Join(dir, indexFile)
+	// A checkout with no repository to record only drops what was recorded
+	// for it before, so without an index there is nothing to do.
+	nothingToAdd := findErr == nil && len(repos) == 0
+	if _, err := os.Stat(path); nothingToAdd && errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	path := filepath.Join(dir, indexFile)
 	return config.TryLocked(path+".lock", func() error {
 		idx, err := loadIndex(path)
 		if err != nil {
 			return err
+		}
+		if nothingToAdd && !recorded(idx, co.root) {
+			return nil
 		}
 		if findErr != nil {
 			// Only the first line identifies the failure: errors joined after
@@ -104,6 +114,16 @@ func record(dir, workDir string, now time.Time) error {
 		idx.Repos = add(idx.Repos, co, repos, now)
 		return saveIndex(path, idx)
 	})
+}
+
+// recorded reports whether the index holds a checkout at root.
+func recorded(idx index, root string) bool {
+	for _, clones := range idx.Repos {
+		if slices.ContainsFunc(clones, func(c clone) bool { return c.Path == root }) {
+			return true
+		}
+	}
+	return false
 }
 
 // add returns the index with co recorded for repos as seen at now, replacing

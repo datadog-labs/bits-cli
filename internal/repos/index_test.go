@@ -100,6 +100,27 @@ func TestRecord(t *testing.T) {
 		{name: "no remote", setup: func(t *testing.T, base, _ string) string {
 			return makeClone(t, filepath.Join(base, "widgets"))
 		}},
+		{name: "unrecognized remote keeps the index", setup: func(t *testing.T, base, dir string) string {
+			recordForTest(t, dir, makeClone(t, filepath.Join(base, "fork"), "git@github.com:acme/widgets.git"), earlier)
+			return makeClone(t, filepath.Join(base, "widgets"), "/srv/git/widgets.git")
+		}, want: func(base string) map[string][]clone {
+			return map[string][]clone{"github.com/acme/widgets": {{filepath.Join(base, "fork"), false, earlier}}}
+		}},
+		{name: "removed remote drops the checkout", setup: func(t *testing.T, base, dir string) string {
+			recordForTest(t, dir, makeClone(t, filepath.Join(base, "fork"), "git@github.com:acme/widgets.git"), earlier)
+			work := makeClone(t, filepath.Join(base, "widgets"), "git@github.com:acme/widgets.git", "git@gitlab.com:acme/widgets.git")
+			recordForTest(t, dir, work, earlier)
+			return makeClone(t, work)
+		}, want: func(base string) map[string][]clone {
+			return map[string][]clone{"github.com/acme/widgets": {{filepath.Join(base, "fork"), false, earlier}}}
+		}},
+		{name: "remote changed to an unrecognized one drops the checkout", setup: func(t *testing.T, base, dir string) string {
+			work := makeClone(t, filepath.Join(base, "widgets"), "git@github.com:acme/widgets.git")
+			recordForTest(t, dir, work, earlier)
+			return makeClone(t, work, "/srv/git/widgets.git")
+		}, want: func(string) map[string][]clone {
+			return map[string][]clone{}
+		}},
 		{name: "not a checkout", setup: func(t *testing.T, base, _ string) string {
 			return base
 		}},
@@ -191,6 +212,10 @@ func TestRecord(t *testing.T) {
 				if !errors.Is(err, fs.ErrNotExist) {
 					t.Fatalf("index = %v, %v; want no file", got, err)
 				}
+				// Nothing to record creates no folder or lock either.
+				if _, err := os.Stat(dir); !tc.locked && !errors.Is(err, fs.ErrNotExist) {
+					t.Fatalf("config folder stat = %v, want no folder", err)
+				}
 				return
 			}
 			if err != nil {
@@ -252,7 +277,7 @@ func TestRecordReportsOnce(t *testing.T) {
 	type step struct {
 		// folder is where the chat starts, relative to base: broken and
 		// broken2 are checkouts with malformed .git files, widgets a clone,
-		// plain no checkout.
+		// noremote a clone without remotes, plain no checkout.
 		folder  string
 		wantErr bool
 	}
@@ -266,6 +291,9 @@ func TestRecordReportsOnce(t *testing.T) {
 		{"record in a clone forgets it", []step{{"broken", true}, {"widgets", false}, {"broken", true}}},
 		// Outside a checkout nothing is touched, the failure included.
 		{"chat outside a checkout keeps it", []step{{"broken", true}, {"plain", false}, {"broken", false}}},
+		// A checkout with nothing to record and nothing recorded touches
+		// nothing either.
+		{"chat in a checkout without remotes keeps it", []step{{"broken", true}, {"noremote", false}, {"broken", false}}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -276,6 +304,7 @@ func TestRecordReportsOnce(t *testing.T) {
 				writeFileForTest(t, filepath.Join(base, name, ".git"), "not a gitdir\n")
 			}
 			makeClone(t, filepath.Join(base, "widgets"), "git@github.com:acme/widgets.git")
+			makeClone(t, filepath.Join(base, "noremote"))
 			mkdirForTest(t, filepath.Join(base, "plain"))
 			for i, s := range tc.steps {
 				if err := record(dir, filepath.Join(base, s.folder), now); (err != nil) != s.wantErr {
