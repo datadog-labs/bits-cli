@@ -24,9 +24,7 @@ const (
 // paths case-insensitively and a link may name a repository in any case. On a
 // case-sensitive server, repositories differing only in case share a key.
 func repoKey(remote string) (string, bool) {
-	// Git sends the path as written, so a percent-encoded one would be
-	// decoded into a path the server never sees.
-	if strings.ContainsAny(remote, "?#%") {
+	if strings.ContainsAny(remote, "?#") {
 		return "", false
 	}
 	var host, path string
@@ -44,7 +42,10 @@ func repoKey(remote string) (string, bool) {
 		default:
 			return "", false
 		}
-		host, path = u.Hostname(), u.Path
+		// The path as written: git sends it so, and a decoded one could
+		// name a path the server never sees. Its escapes then fail
+		// validation. Percent-encoded credentials are dropped.
+		host, path = u.Hostname(), u.EscapedPath()
 	} else {
 		// scp-like syntax, [user@]host:path. A slash before the colon makes
 		// it a local path, as git decides.

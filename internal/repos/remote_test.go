@@ -32,6 +32,8 @@ func TestRepoKey(t *testing.T) {
 		{"git://github.com/acme/widgets.git", "github.com/acme/widgets"},
 		{"https://user@github.com/acme/widgets", "github.com/acme/widgets"},
 		{"https://user:token@github.com/acme/widgets.git", "github.com/acme/widgets"},
+		{"https://alice%40example.com@git.example.com/team/widgets.git", "git.example.com/team/widgets"},
+		{"https://alice:p%40ss%2Fw0rd@git.example.com/team/widgets.git", "git.example.com/team/widgets"},
 		{"https://github.com:443/acme/widgets", "github.com/acme/widgets"},
 		{"https://www.github.com/acme/widgets", "github.com/acme/widgets"},
 		{"git@www.github.com:acme/widgets.git", "github.com/acme/widgets"},
@@ -88,6 +90,10 @@ func TestRepoKey(t *testing.T) {
 		{"https://github.com/\u212Aacme/widgets", ""},
 		{"git@git\u212A.example.com:acme/widgets", ""},
 		{"https://github.com/acme/wid%20gets", ""},
+		{"https://alice%40example.com@git.example.com/team/wid%20gets.git", ""},
+		{"git@git.example.com:team/wid%20gets.git", ""},
+		{"https://git%2Eexample.com/team/widgets", ""},
+		{"git@git%2Eexample.com:team/widgets", ""},
 		// Git sends the path as written, so a decoded path is not the one
 		// the server sees.
 		{"https://github.com/acme%2Fwidgets", ""},
