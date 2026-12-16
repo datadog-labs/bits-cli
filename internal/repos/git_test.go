@@ -39,7 +39,20 @@ func TestRepoKeys(t *testing.T) {
 		{"semicolon comment", "[remote \"origin\"]\n\turl = git@github.com:acme/widgets.git ; fork\n", []string{"github.com/acme/widgets"}},
 		{"commented out", "[remote \"origin\"]\n\t# url = git@github.com:acme/widgets.git\n\t; url = git@github.com:acme/other.git\n", nil},
 		{"escaped newline", "[remote \"origin\"]\n\turl = git@github.com:acme/wid\\ngets.git\n", nil},
-		{"several urls", "[remote \"origin\"]\n\turl = git@github.com:acme/widgets.git\n\turl = git@github.com:acme/mirror.git\n", []string{"github.com/acme/mirror", "github.com/acme/widgets"}},
+		// Git fetches from the first url of a remote only; the others are
+		// push destinations.
+		{"several urls", "[remote \"origin\"]\n\turl = git@github.com:acme/widgets.git\n\turl = git@github.com:acme/mirror.git\n", []string{"github.com/acme/widgets"}},
+		{"unrecognized first url", "[remote \"origin\"]\n\turl = /srv/git/widgets.git\n\turl = git@github.com:acme/widgets.git\n", nil},
+		{"repeated section", "[remote \"origin\"]\n\turl = git@gitlab.com:acme/widgets.git\n[core]\n\tbare = false\n[remote \"origin\"]\n\turl = git@github.com:acme/widgets.git\n", []string{"gitlab.com/acme/widgets"}},
+		{"repeated section with escapes", "[remote \"a\\\"b\"]\n\turl = git@gitlab.com:acme/widgets.git\n[remote \"a\\\"b\"]\n\turl = git@github.com:acme/widgets.git\n", []string{"gitlab.com/acme/widgets"}},
+		// Subsection names are case-sensitive, so these are two remotes.
+		{"subsections differing in case", "[remote \"origin\"]\n\turl = git@gitlab.com:acme/widgets.git\n[remote \"Origin\"]\n\turl = git@github.com:acme/widgets.git\n", []string{"github.com/acme/widgets", "gitlab.com/acme/widgets"}},
+		// An empty url resets the remote's list, as git 2.46 does.
+		{"empty url resets", "[remote \"origin\"]\n\turl = /srv/git/widgets.git\n\turl =\n\turl = git@github.com:acme/widgets.git\n\turl = git@github.com:acme/mirror.git\n", []string{"github.com/acme/widgets"}},
+		// Git refuses a config with an unknown escape.
+		{"unknown escape", "[remote \"origin\"]\n\turl = git@github.com:acme/wid\\gets.git\n", nil},
+		{"escaped backslash", "[remote \"origin\"]\n\turl = git@github.com:acme/wid\\\\gets.git\n", nil},
+		{"escaped quote", "[remote \"origin\"]\n\turl = git@github.com:acme/\\\"widgets.git\n", nil},
 		{"pushurl only", "[remote \"origin\"]\n\tpushurl = git@github.com:acme/widgets.git\n", nil},
 		{"submodule url", "[submodule \"lib\"]\n\turl = git@github.com:acme/lib.git\n", nil},
 		{"insteadOf section", "[url \"git@github.com:acme/widgets.git\"]\n\tinsteadOf = gh\n", nil},

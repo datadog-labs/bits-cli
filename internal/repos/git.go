@@ -137,44 +137,73 @@ func resolve(base, path string) string {
 }
 
 // repoKeys returns the sorted keys of the repositories that the remotes in
-// the git config at path fetch from.
-// NOTE: include, includeIf, insteadOf, legacy [remote.name] sections, and
-// continuation lines are not read; ordinary clones do not use them.
+// the git config at path fetch from. Git fetches from the first url of a
+// remote, across repeated sections; the others are push destinations.
+// NOTE: include, includeIf, insteadOf, legacy [remote.name] sections, a key
+// on its section's line, continuation lines, and a leading byte order mark
+// are not read; ordinary clones do not use them.
 func repoKeys(path string) ([]string, error) {
 	raw, err := readGitFile(path)
 	if err != nil {
 		return nil, err
 	}
-	repos := map[string]bool{}
-	inRemote := false
+	fetchURLs := map[string]string{}
+	remote, inRemote := "", false
 	for line := range strings.Lines(string(raw)) {
 		line = strings.TrimSpace(line)
 		if line == "" || line[0] == '#' || line[0] == ';' {
 			continue
 		}
 		if line[0] == '[' {
-			inRemote = isRemoteSection(line)
+			remote, inRemote = remoteName(line)
 			continue
 		}
 		key, value, ok := strings.Cut(line, "=")
 		if !inRemote || !ok || !strings.EqualFold(strings.TrimSpace(key), "url") {
 			continue
 		}
-		if repo, ok := repoKey(configValue(value)); ok {
-			repos[repo] = true
+		u := configValue(value)
+		if u == "" {
+			// An empty url resets the remote's list, as git 2.46 does.
+			delete(fetchURLs, remote)
+		} else if _, ok := fetchURLs[remote]; !ok {
+			fetchURLs[remote] = u
 		}
 	}
-	return slices.Sorted(maps.Keys(repos)), nil
+	keys := map[string]bool{}
+	for _, u := range fetchURLs {
+		if key, ok := repoKey(u); ok {
+			keys[key] = true
+		}
+	}
+	return slices.Sorted(maps.Keys(keys)), nil
 }
 
-// isRemoteSection reports whether line opens a [remote "name"] section.
-// Section names are case-insensitive.
-func isRemoteSection(line string) bool {
-	name, rest, ok := strings.Cut(line[1:], " ")
-	if !ok {
-		name, rest, ok = strings.Cut(line[1:], "\t")
+// remoteName returns the name of the remote whose section line opens, as in
+// [remote "name"], or false for any other section. Section names are
+// case-insensitive; remote names are not.
+func remoteName(line string) (string, bool) {
+	i := strings.IndexAny(line, " \t")
+	if i < 0 || !strings.EqualFold(line[1:i], "remote") {
+		return "", false
 	}
-	return ok && strings.EqualFold(name, "remote") && strings.HasPrefix(strings.TrimSpace(rest), `"`)
+	quoted, ok := strings.CutPrefix(strings.TrimLeft(line[i:], " \t"), `"`)
+	if !ok {
+		return "", false
+	}
+	var b strings.Builder
+	for j := 0; j < len(quoted); j++ {
+		switch c := quoted[j]; {
+		case c == '\\' && j+1 < len(quoted):
+			j++
+			b.WriteByte(quoted[j])
+		case c == '"':
+			return b.String(), strings.HasPrefix(quoted[j+1:], "]")
+		default:
+			b.WriteByte(c)
+		}
+	}
+	return "", false
 }
 
 // configValue decodes a git config value: quotes group, backslash escapes,
@@ -200,7 +229,8 @@ func configValue(raw string) string {
 }
 
 // unescape maps git's escapes to their bytes, so an escaped newline or tab
-// fails validation instead of becoming a letter.
+// fails validation instead of becoming a letter. Git refuses a config with
+// any other escape, so those map to NUL, which fails validation too.
 func unescape(c byte) byte {
 	switch c {
 	case 'n':
@@ -209,6 +239,8 @@ func unescape(c byte) byte {
 		return '\t'
 	case 'b':
 		return '\b'
+	case '"', '\\':
+		return c
 	}
-	return c
+	return 0
 }
