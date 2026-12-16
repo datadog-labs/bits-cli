@@ -58,7 +58,7 @@ type stamp struct {
 // the default; present reports whether it is still there, with an error
 // wrapping fs.ErrNotExist when it is not.
 type handler struct {
-	prepare func(executable, terminal string) (target string, entry []byte, shell string, err error)
+	prepare func(ctx context.Context, executable, terminal string) (target string, entry []byte, shell string, err error)
 	install func(ctx context.Context, target string, entry []byte) (mimeDefault bool, err error)
 	present func(target string, entry []byte) error
 }
@@ -208,7 +208,7 @@ func reportOnce(path, executable string, err error) error {
 // interrupted install registers again.
 func replaceHandler(ctx context.Context, path string, prev stamp, executable, terminal string, h handler) error {
 	terminal = cmp.Or(terminal, prev.Terminal)
-	target, entry, shell, err := h.prepare(executable, terminal)
+	target, entry, shell, err := h.prepare(ctx, executable, terminal)
 	if err != nil {
 		return err
 	}

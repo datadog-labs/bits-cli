@@ -23,7 +23,7 @@ func linkTerminal() string { return "" }
 // prepareHandler returns the command line that runs executable for a link,
 // and the key it goes under, which only names the handler in the stamp and in
 // errors.
-func prepareHandler(executable, _ string) (string, []byte, string, error) {
+func prepareHandler(_ context.Context, executable, _ string) (string, []byte, string, error) {
 	// Windows would look a relative program up from wherever the link opens.
 	if !filepath.IsAbs(executable) {
 		return "", nil, "", fmt.Errorf("bits path %q is not absolute", executable)

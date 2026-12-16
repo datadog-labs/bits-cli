@@ -63,7 +63,7 @@ func TestInstallHandlerOpensLinks(t *testing.T) {
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build fake bits: %v\n%s", err, out)
 	}
-	target, entry, _, err := prepareHandler(exe, linkTerminal())
+	target, entry, _, err := prepareHandler(context.Background(), exe, linkTerminal())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -228,7 +228,7 @@ func TestPrepareHandlerNeedsAbsolutePath(t *testing.T) {
 		{`\bits\bits.exe`, false},
 	}
 	for _, tc := range cases {
-		if _, _, _, err := prepareHandler(tc.path, ""); (err == nil) != tc.ok {
+		if _, _, _, err := prepareHandler(context.Background(), tc.path, ""); (err == nil) != tc.ok {
 			t.Errorf("prepareHandler(%q) error = %v, want ok %v", tc.path, err, tc.ok)
 		}
 	}

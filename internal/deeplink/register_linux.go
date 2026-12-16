@@ -25,7 +25,7 @@ func linkTerminal() string { return "" }
 
 // prepareHandler returns the desktop entry for executable and the path it
 // goes to.
-func prepareHandler(executable, _ string) (string, []byte, string, error) {
+func prepareHandler(_ context.Context, executable, _ string) (string, []byte, string, error) {
 	entry, err := desktopEntry(executable)
 	if err != nil {
 		return "", nil, "", err

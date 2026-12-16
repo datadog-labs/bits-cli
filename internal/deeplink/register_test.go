@@ -21,7 +21,7 @@ const testTarget = "/apps/bits.desktop"
 // handler is present while a file is at the target, on every OS.
 func fakeHandler(calls *int, mimeDefault bool, installErr error) handler {
 	return handler{
-		prepare: func(string, string) (string, []byte, string, error) { return testTarget, nil, "", nil },
+		prepare: func(context.Context, string, string) (string, []byte, string, error) { return testTarget, nil, "", nil },
 		install: func(context.Context, string, []byte) (bool, error) {
 			*calls++
 			return mimeDefault, installErr
@@ -58,6 +58,7 @@ func TestEnsure(t *testing.T) {
 		rawPrev    string // a stamp file written as is
 		terminal   string
 		mime       bool
+		prepareErr error
 		installErr error
 		wantCalls  int
 		wantErr    error
@@ -92,6 +93,7 @@ func TestEnsure(t *testing.T) {
 			name: "different failure", prev: with(old, func(s *stamp) { s.Failure = exe + " v1: other" }), installErr: failed, wantCalls: 1, wantErr: failed,
 			want: *with(unverifiedOld, func(s *stamp) { s.Failure = failure }),
 		},
+		{name: "chat ended during prepare", prev: &old, cancel: true, prepareErr: context.Canceled, wantCalls: 0, want: old},
 		{name: "chat ended during install", prev: &old, cancel: true, installErr: context.Canceled, wantCalls: 1, want: unverifiedOld},
 		{name: "lock held by another chat", lockHeld: true, mime: true, wantCalls: 0},
 		{
@@ -173,9 +175,15 @@ func TestEnsure(t *testing.T) {
 			}
 			calls := 0
 			h := fakeHandler(&calls, tc.mime, tc.installErr)
-			h.prepare = func(executable, terminal string) (string, []byte, string, error) {
+			h.prepare = func(prepareCtx context.Context, executable, terminal string) (string, []byte, string, error) {
+				if prepareCtx != ctx {
+					t.Errorf("prepare got context %v, want %v", prepareCtx, ctx)
+				}
 				if executable != exe || terminal != tc.want.Terminal {
 					t.Errorf("prepare(%q, %q), want prepare(%q, %q)", executable, terminal, exe, tc.want.Terminal)
+				}
+				if tc.prepareErr != nil {
+					return "", nil, "", tc.prepareErr
 				}
 				return cmp.Or(tc.prepared, target), nil, tc.shell, nil
 			}
@@ -216,7 +224,7 @@ func TestEnsureAfterInterruptedInstall(t *testing.T) {
 				ctx, cancel := context.WithCancel(context.Background())
 				defer cancel()
 				interrupted := handler{
-					prepare: func(string, string) (string, []byte, string, error) { return testTarget, nil, "", nil },
+					prepare: func(context.Context, string, string) (string, []byte, string, error) { return testTarget, nil, "", nil },
 					install: func(context.Context, string, []byte) (bool, error) {
 						if cancelled {
 							cancel()
@@ -271,7 +279,7 @@ func TestEnsureReportsRepeatedWriteFailureOnce(t *testing.T) {
 			entry := filepath.Join(apps, "bits.desktop")
 			tc.setup(t, apps)
 			h := handler{
-				prepare: func(string, string) (string, []byte, string, error) {
+				prepare: func(context.Context, string, string) (string, []byte, string, error) {
 					return entry, []byte("[Desktop Entry]\n"), "", nil
 				},
 				install: func(_ context.Context, target string, data []byte) (bool, error) {
@@ -366,7 +374,7 @@ func TestRegisterReportsLocateFailureOnce(t *testing.T) {
 	errUnregistrable := errors.New("bits path cannot be registered")
 	var calls int
 	h := fakeHandler(&calls, true, nil)
-	h.prepare = func(executable, _ string) (string, []byte, string, error) {
+	h.prepare = func(_ context.Context, executable, _ string) (string, []byte, string, error) {
 		if executable == unregistrable {
 			return "", nil, "", errUnregistrable
 		}

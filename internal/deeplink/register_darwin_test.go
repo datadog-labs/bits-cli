@@ -326,7 +326,7 @@ func TestInstallHandler(t *testing.T) {
 	link := Build(Link{Conversation: id})
 	// The second install replaces the first.
 	for _, exe := range []string{"/usr/local/bin/bits", "/opt/bits/bin/bits"} {
-		target, script, _, err := prepareHandler(exe, "")
+		target, script, _, err := prepareHandler(context.Background(), exe, "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -375,6 +375,147 @@ func TestInstallHandler(t *testing.T) {
 	if records := logLaunchServices(t); !slices.ContainsFunc(records, func(r string) bool { return strings.Contains(r, app) }) {
 		t.Fatalf("lsregister -dump does not list %s", app)
 	}
+}
+
+func TestPrepareHandlerITerm2ContextCancellation(t *testing.T) {
+	origDSCL := dscl
+	t.Cleanup(func() { dscl = origDSCL })
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("SHELL", "/bin/sh")
+
+	t.Run("canceled mid-flight stops hanging dscl", func(t *testing.T) {
+		dir := t.TempDir()
+		started := filepath.Join(dir, "started")
+		block := filepath.Join(dir, "block")
+		for _, fifo := range []string{started, block} {
+			if err := unix.Mkfifo(fifo, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		fakeDSCL := filepath.Join(dir, "dscl")
+		script := fmt.Sprintf("#!/bin/sh\necho started > %q\nread line < %q\n", started, block)
+		if err := os.WriteFile(fakeDSCL, []byte(script), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		dscl = fakeDSCL
+
+		// Opened read-write, both fifos open without waiting for the script;
+		// writing to started unblocks the reader goroutine if prepareHandler
+		// returns early, and closing block unblocks the script on teardown.
+		startedF, err := os.OpenFile(started, os.O_RDWR, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		blockF, err := os.OpenFile(block, os.O_RDWR, 0)
+		if err != nil {
+			if closeErr := startedF.Close(); closeErr != nil {
+				t.Error(closeErr)
+			}
+			t.Fatal(err)
+		}
+
+		ctx, cancel := context.WithCancel(context.Background())
+		type result struct {
+			shell string
+			err   error
+		}
+		resCh := make(chan result, 1)
+		startedCh := make(chan error, 1)
+		returned := false
+		startedRead := false
+		defer func() {
+			cancel()
+			if !returned {
+				<-resCh
+			}
+			if !startedRead {
+				if _, err := startedF.Write([]byte{'\n'}); err != nil {
+					t.Error(err)
+				}
+				if err := <-startedCh; err != nil {
+					t.Error(err)
+				}
+			}
+			if err := startedF.Close(); err != nil {
+				t.Error(err)
+			}
+			if err := blockF.Close(); err != nil {
+				t.Error(err)
+			}
+		}()
+
+		go func() {
+			_, _, shell, err := prepareHandler(ctx, "/usr/local/bin/bits", iTerm2)
+			resCh <- result{shell: shell, err: err}
+		}()
+		go func() {
+			var b [1]byte
+			_, err := startedF.Read(b[:])
+			startedCh <- err
+		}()
+
+		select {
+		case err := <-startedCh:
+			startedRead = true
+			if err != nil {
+				t.Fatalf("read started fifo: %v", err)
+			}
+		case res := <-resCh:
+			returned = true
+			t.Fatalf("prepareHandler returned (%q, %v) before fake dscl started", res.shell, res.err)
+		}
+
+		cancel()
+		res := <-resCh
+		returned = true
+		if !errors.Is(res.err, context.Canceled) {
+			t.Fatalf("prepareHandler error = %v, want context.Canceled", res.err)
+		}
+		if res.shell != "" {
+			t.Fatalf("prepareHandler shell = %q, want empty", res.shell)
+		}
+	})
+
+	t.Run("failing dscl falls back to SHELL", func(t *testing.T) {
+		fakeDSCL := filepath.Join(t.TempDir(), "dscl")
+		if err := os.WriteFile(fakeDSCL, []byte("#!/bin/sh\nexit 1\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		dscl = fakeDSCL
+
+		_, _, shell, err := prepareHandler(context.Background(), "/usr/local/bin/bits", iTerm2)
+		if err != nil {
+			t.Fatalf("prepareHandler error = %v, want nil", err)
+		}
+		if shell != "/bin/sh" {
+			t.Fatalf("prepareHandler shell = %q, want /bin/sh", shell)
+		}
+	})
+
+	t.Run("pre-canceled context skips dscl", func(t *testing.T) {
+		dir := t.TempDir()
+		invoked := filepath.Join(dir, "invoked")
+		fakeDSCL := filepath.Join(dir, "dscl")
+		script := fmt.Sprintf("#!/bin/sh\necho invoked > %q\necho 'UserShell: /bin/bash'\n", invoked)
+		if err := os.WriteFile(fakeDSCL, []byte(script), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		dscl = fakeDSCL
+
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+
+		_, _, shell, err := prepareHandler(ctx, "/usr/local/bin/bits", iTerm2)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("prepareHandler error = %v, want context.Canceled", err)
+		}
+		if shell != "" {
+			t.Fatalf("prepareHandler shell = %q, want empty", shell)
+		}
+		if _, err := os.Stat(invoked); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("stat %s = %v, want fs.ErrNotExist (dscl must not run)", invoked, err)
+		}
+	})
 }
 
 // logLaunchServices logs, and returns, the Launch Services records that
