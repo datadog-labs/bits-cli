@@ -812,3 +812,201 @@ func TestRejectAccessTokenDoesNotMutateReplacementLogin(t *testing.T) {
 		t.Fatal("replacement login was mutated")
 	}
 }
+
+func TestRejectAccessTokenReconcilesDirtySession(t *testing.T) {
+	noStagingEnv(t)
+	tests := []struct {
+		name             string
+		setupStore       func(initial Session) *memoryStore
+		setupDirty       func(initial Session) Session
+		wantErr          error
+		wantDirty        bool
+		wantAccess       string
+		wantRefresh      string
+		wantNeedsRefresh bool
+		wantRevoked      string
+	}{
+		{
+			name: "persists pending rotation and ignores stale 401",
+			setupStore: func(initial Session) *memoryStore {
+				return newMemoryStore(initial)
+			},
+			setupDirty: func(initial Session) Session {
+				rotated := initial
+				rotated.AccessToken = "new-access"
+				rotated.RefreshToken = "new-refresh"
+				rotated.Expiry = time.Now().Add(time.Hour)
+				return rotated
+			},
+			wantDirty:        false,
+			wantAccess:       "new-access",
+			wantRefresh:      "new-refresh",
+			wantNeedsRefresh: false,
+		},
+		{
+			name: "preserves pending rotation when store still fails",
+			setupStore: func(initial Session) *memoryStore {
+				store := newMemoryStore(initial)
+				store.saveFailures = -1
+				store.saveErr = errors.New("keyring unavailable")
+				return store
+			},
+			setupDirty: func(initial Session) Session {
+				rotated := initial
+				rotated.AccessToken = "new-access"
+				rotated.RefreshToken = "new-refresh"
+				rotated.Expiry = time.Now().Add(time.Hour)
+				return rotated
+			},
+			wantErr:     ErrSessionNotDurable,
+			wantDirty:   true,
+			wantAccess:  "new-access",
+			wantRefresh: "new-refresh",
+		},
+		{
+			name: "clears dirty state when retrying failed rejection",
+			setupStore: func(initial Session) *memoryStore {
+				return newMemoryStore(initial)
+			},
+			setupDirty: func(initial Session) Session {
+				stale := initial
+				stale.Expiry = time.Now().Add(-time.Minute)
+				return stale
+			},
+			wantDirty:        false,
+			wantAccess:       "old-access",
+			wantRefresh:      "old-refresh",
+			wantNeedsRefresh: true,
+		},
+		{
+			name: "revokes orphaned rotation when session was deleted",
+			setupStore: func(Session) *memoryStore {
+				return &memoryStore{}
+			},
+			setupDirty: func(initial Session) Session {
+				rotated := initial
+				rotated.AccessToken = "new-access"
+				rotated.RefreshToken = "new-refresh"
+				rotated.Expiry = time.Now().Add(time.Hour)
+				return rotated
+			},
+			wantErr:     ErrReauthRequired,
+			wantDirty:   false,
+			wantRevoked: "new-refresh",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var revoked string
+				client := inMemoryClient(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if err := r.ParseForm(); err != nil {
+						t.Errorf("ParseForm: %v", err)
+					}
+					revoked = r.Form.Get("token")
+					w.WriteHeader(http.StatusOK)
+				}))
+
+				initial := expiredSession()
+				initial.Expiry = time.Now().Add(time.Hour)
+				store := tt.setupStore(initial)
+				dirtySession := tt.setupDirty(initial)
+				source := testSource(t, dirtySession, store, "", client)
+				source.dirty = true
+				source.persistBase = initial
+
+				err := source.RejectAccessToken(context.Background(), "old-access")
+				if tt.wantErr != nil {
+					if !errors.Is(err, tt.wantErr) {
+						t.Fatalf("RejectAccessToken = %v, want %v", err, tt.wantErr)
+					}
+				} else if err != nil {
+					t.Fatalf("RejectAccessToken: %v", err)
+				}
+				if source.dirty != tt.wantDirty {
+					t.Fatalf("source.dirty = %v, want %v", source.dirty, tt.wantDirty)
+				}
+				if tt.wantAccess != "" && source.session.AccessToken != tt.wantAccess {
+					t.Fatalf("source access = %q, want %q", source.session.AccessToken, tt.wantAccess)
+				}
+				if tt.wantRefresh != "" && source.session.RefreshToken != tt.wantRefresh {
+					t.Fatalf("source refresh = %q, want %q", source.session.RefreshToken, tt.wantRefresh)
+				}
+				if tt.wantErr == nil {
+					if store.session.AccessToken != tt.wantAccess || store.session.RefreshToken != tt.wantRefresh {
+						t.Fatalf("stored session = (%q, %q), want (%q, %q)",
+							store.session.AccessToken, store.session.RefreshToken, tt.wantAccess, tt.wantRefresh)
+					}
+					if got := store.session.NeedsRefresh(time.Now()); got != tt.wantNeedsRefresh {
+						t.Fatalf("stored NeedsRefresh = %v, want %v", got, tt.wantNeedsRefresh)
+					}
+				}
+				if revoked != tt.wantRevoked {
+					t.Fatalf("revoked = %q, want %q", revoked, tt.wantRevoked)
+				}
+			})
+		})
+	}
+}
+
+func TestSourceReleasesGateBeforeRevokingDirtyGrant(t *testing.T) {
+	noStagingEnv(t)
+	synctest.Test(t, func(t *testing.T) {
+		revokeStarted := make(chan struct{})
+		releaseRevoke := make(chan struct{})
+		var releaseOnce sync.Once
+		release := func() {
+			releaseOnce.Do(func() { close(releaseRevoke) })
+		}
+		client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			close(revokeStarted)
+			select {
+			case <-releaseRevoke:
+				rec := httptest.NewRecorder()
+				rec.WriteHeader(http.StatusOK)
+				return rec.Result(), nil
+			case <-req.Context().Done():
+				return nil, req.Context().Err()
+			}
+		})}
+
+		initial := expiredSession()
+		rotated := initial
+		rotated.AccessToken = "rotated-access"
+		rotated.RefreshToken = "rotated-refresh"
+		rotated.Expiry = time.Now().Add(time.Hour)
+
+		store := &memoryStore{}
+		source := testSource(t, rotated, store, "", client)
+		source.dirty = true
+		source.persistBase = initial
+
+		firstDone := make(chan struct{})
+		var firstErr error
+		t.Cleanup(func() {
+			release()
+			<-firstDone
+		})
+		go func() {
+			defer close(firstDone)
+			_, firstErr = source.AccessToken(context.Background())
+		}()
+		<-revokeStarted
+
+		// While the first caller is blocked in best-effort revocation, a second
+		// caller must be able to acquire s.gate immediately instead of waiting on
+		// the revoke request.
+		secondCtx, cancelSecond := context.WithTimeout(context.Background(), time.Second)
+		defer cancelSecond()
+		if _, err := source.AccessToken(secondCtx); !errors.Is(err, ErrReauthRequired) {
+			t.Fatalf("second AccessToken = %v, want ErrReauthRequired", err)
+		}
+
+		release()
+		<-firstDone
+		if !errors.Is(firstErr, ErrReauthRequired) {
+			t.Fatalf("first AccessToken = %v, want ErrReauthRequired", firstErr)
+		}
+	})
+}
