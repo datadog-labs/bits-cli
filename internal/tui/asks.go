@@ -151,8 +151,10 @@ func (m *Model) dropToolUIs() {
 func (m *Model) clearAsks() {
 	m.approvals = make(map[string]*approvalAsk)
 	m.toolUIs, m.shown = nil, nil
-	// The keyboard stays on an entity card shown over the asks.
-	m.promptFocused = m.promptFocused && m.entityCard.open()
+	// An entity card shown over the asks keeps its own focus.
+	if m.promptFocus == promptFocusAsk {
+		m.promptFocus = promptFocusNone
+	}
 }
 
 // reshow keeps the current request or docks the earliest pending call. A
@@ -165,15 +167,19 @@ func (m *Model) reshow() {
 	}
 	// The next ask keeps the keyboard where the user left it. One that docks
 	// with none before it docks drafting over a draft, so the Enter meant for
-	// the message cannot answer it.
-	// The keyboard goes back to the composer only from an ask that held it:
-	// without one, the flag may belong to a docked prompt that is no ask.
-	drafting := !m.promptFocused
+	// the message cannot answer it; an entity card covered any prior ask, so
+	// it follows the same rule unless the user already left the card to draft.
+	drafting := m.promptFocus != promptFocusAsk
 	if m.shown == nil {
 		drafting = !m.editor.Empty()
-	} else {
+	} else if m.entityCard.open() {
+		drafting = m.promptFocus != promptFocusEntityCard || !m.editor.Empty()
+	}
+	if m.shown != nil {
 		m.shown = nil
-		m.promptFocused = m.promptFocused && m.entityCard.open()
+		if m.promptFocus == promptFocusAsk {
+			m.promptFocus = promptFocusNone
+		}
 	}
 	waiting := m.waitingAsks()
 	if len(waiting) == 0 {
@@ -181,11 +187,16 @@ func (m *Model) reshow() {
 	}
 	// An ask that needs the user takes the card's place.
 	m.entityCard.close()
+	if m.promptFocus == promptFocusEntityCard {
+		m.promptFocus = promptFocusNone
+	}
 	m.shown = slices.MinFunc(waiting, m.compareAsks)
 	// Not draftOver: a command prompt may show over the ask.
-	m.promptFocused = !drafting || m.shown.prompt().Placement() != components.Docked
-	if m.promptFocused {
+	if !drafting || m.shown.prompt().Placement() != components.Docked {
+		m.promptFocus = promptFocusAsk
 		m.editor.CloseMenu()
+	} else {
+		m.promptFocus = promptFocusNone
 	}
 }
 
@@ -193,15 +204,21 @@ func (m *Model) reshow() {
 // docked, so the user can write a message while it waits.
 func (m *Model) draftOver() {
 	if p := m.prompt(); p != nil && p.Placement() == components.Docked {
-		m.promptFocused = false
+		m.promptFocus = promptFocusNone
 	}
 }
 
 // promptHasKeyboard reports whether the shown prompt takes the keys: one in
-// the composer's place always does, a docked one unless the user drafts.
+// the composer's place always does, a docked one only while it owns focus.
 func (m *Model) promptHasKeyboard() bool {
 	p := m.prompt()
-	return p != nil && (m.promptFocused || p.Placement() == components.ReplacesInput)
+	if p == nil {
+		return false
+	}
+	if p.Placement() == components.ReplacesInput {
+		return true
+	}
+	return m.promptFocus != promptFocusNone && m.promptFocus == m.activeDockedPrompt()
 }
 
 // waitingAsks returns the asks that still need the user, in no order.

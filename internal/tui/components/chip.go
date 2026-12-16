@@ -130,7 +130,9 @@ func LayoutExpandedChips(sty styles.Chip, chips []Chip, width, maxRows, active i
 		if x+lipgloss.Width(less) > width {
 			row, x = row+1, 0
 		}
-		return append(placed, placedToken(len(chips), row, x, less))
+		if row < maxRows {
+			return append(placed, placedToken(len(chips), row, x, less))
+		}
 	}
 
 	kept := placed[:0]

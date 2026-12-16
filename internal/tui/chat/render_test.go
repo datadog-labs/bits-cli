@@ -336,6 +336,66 @@ func TestExecCommandRendersNoOutputForEmptyTerminalResults(t *testing.T) {
 	}
 }
 
+func TestCancelledExecCommandRendersOutput(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		output   string
+		expanded bool
+		want     []string
+		absent   []string
+	}{
+		{
+			name:   "compact view shows stdout and stderr before cancellation",
+			output: `{"status":"cancellation","stdout":"line 1\nline 2\n","stderr":"warn 1\n"}`,
+			want:   []string{"stdout: line 1", "line 2", "stderr: warn 1"},
+		},
+		{
+			name:     "expanded view shows full stdout before cancellation",
+			output:   `{"status":"cancellation","stdout":"line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\n"}`,
+			expanded: true,
+			want:     []string{"line 1", "line 4", "line 7"},
+		},
+		{
+			name:   "synthetic non-JSON cancellation stays bare header",
+			output: "tool execution was cancelled by the user",
+			absent: []string{"tool execution was cancelled", "(no output)"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			block := agent.Block{
+				ID:   agent.BlockID{Scope: agent.ScopeTool, Key: "exec-1"},
+				Kind: assistant.KindToolResult,
+				Tool: &agent.ToolBlock{
+					Name:         spec.ExecCommand,
+					Input:        `{"cmd":"make test"}`,
+					Output:       tc.output,
+					Status:       agent.ToolCancelled,
+					IsClientSide: true,
+				},
+			}
+			l := NewList()
+			l.SetWidth(80)
+			l.SetHeight(30)
+			l.SetStyles(DefaultStyles(true))
+			l.SetTranscript([]agent.Block{block}, nil, nil)
+			if tc.expanded {
+				l.ToggleAllDisclosure()
+			}
+			plain := ansi.Strip(l.Render())
+			for _, want := range tc.want {
+				if !strings.Contains(plain, want) {
+					t.Errorf("missing %q in:\n%s", want, plain)
+				}
+			}
+			for _, absent := range tc.absent {
+				if strings.Contains(plain, absent) {
+					t.Errorf("unexpected %q in:\n%s", absent, plain)
+				}
+			}
+		})
+	}
+}
+
 func TestExecCommandNoOutputOnlyAppearsForReturnedEmptyOutput(t *testing.T) {
 	for _, test := range []struct {
 		name   string

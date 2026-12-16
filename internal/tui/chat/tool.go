@@ -871,10 +871,9 @@ func renderExecBody(tool *agent.ToolBlock, p toolPresentation, header string, c 
 	case agent.ToolRunning, agent.ToolAwaitingApproval, agent.ToolDenied:
 		return header
 	case agent.ToolCancelled:
-		if result != nil && execResultIsTerminal(result.Status) && len(execRows(*result, max(1, c.width-4), compactView)) == 0 {
-			return header + "\n" + renderNoOutput(c.width, c.sty)
+		if result == nil {
+			return header
 		}
-		return header
 	case agent.ToolUnknown, agent.ToolSuccess, agent.ToolError:
 	}
 	style := detailStyle(state, c.sty)

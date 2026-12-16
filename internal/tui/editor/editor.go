@@ -96,6 +96,7 @@ type Editor struct {
 	bodyCached    bool
 	width         int
 	widthSet      bool
+	maxChipRows   int
 	menuHeight    int
 	working       bool
 	sweepFrame    int
@@ -334,13 +335,16 @@ func (e *Editor) resizeTextarea() {
 }
 
 // SetMaxHeight caps the composer's rendered rows at height, scrolling longer
-// drafts, so it does not take rows the parent laid out for something else. It
-// shows between one and maxHeight input rows, so a height at or below the
-// border and chip rows, such as 1, asks for the most compact composer.
-//
-// NOTE: the border and chip rows are never cut, so with attachment chips on
-// the shortest screen the composer can exceed height.
+// drafts and bounding expanded chip rows so it does not take rows the parent
+// laid out for something else. It shows at least one input row and one chip
+// row when attachments exist, so a height at or below that minimum, such as 1,
+// asks for the most compact composer.
 func (e *Editor) SetMaxHeight(height int) {
+	chipRows := min(max(1, height-e.inputStyle.Block.GetVerticalFrameSize()-2), maxExpandedChipRows)
+	if e.maxChipRows != chipRows {
+		e.maxChipRows = chipRows
+		e.invalidateBody()
+	}
 	chrome := e.Height() - e.ta.Height()
 	rows := min(max(1, height-chrome), maxHeight)
 	if e.ta.MaxHeight == rows {
@@ -441,11 +445,20 @@ func (e *Editor) Value() string { return e.ta.Value() }
 // Empty reports whether the composer holds neither text nor attachments.
 func (e *Editor) Empty() bool { return e.ta.Value() == "" && len(e.attachments) == 0 }
 
-// SetValue replaces the prompt text and leaves history mode.
+// SetValue replaces the prompt text, clears completion state, and leaves
+// history mode.
 func (e *Editor) SetValue(s string) {
 	e.history.end()
+	e.completedMentions = nil
+	e.dismissedValue = ""
+	e.closeMenu()
+	e.setText(s)
+}
+
+func (e *Editor) setText(s string) {
 	e.fitRowCap(s)
 	e.ta.SetValue(s)
+	e.invalidateBody()
 }
 
 // Reset clears the input and its attachments, closes the menu, and leaves
@@ -608,6 +621,7 @@ func (e *Editor) renderView() {
 			// returns a new Style, leaving the idle style unaffected.
 			block = block.BorderTop(false)
 		}
+		rows := e.renderChips(animated)
 		// Keep the input owner's focus intact while hiding its caret when a
 		// sibling control owns the keys. Blur only this render copy.
 		textarea := e.ta
@@ -615,7 +629,7 @@ func (e *Editor) renderView() {
 			textarea.Blur()
 		}
 		content := textarea.View()
-		if rows := e.renderChips(animated); rows != "" {
+		if rows != "" {
 			// A blank row keeps the chips from crowding the prompt.
 			content = rows + "\n\n" + content
 		}
@@ -994,12 +1008,10 @@ func (e *Editor) acceptCandidate(trailingSpace bool) {
 	repl := []rune(replacement)
 	lines[row] = string(runes[:start]) + string(repl) + string(runes[end:])
 	value := strings.Join(lines, "\n")
-	e.fitRowCap(value)
-	e.ta.SetValue(value)
+	e.setText(value)
 	// Completion is an edit like typing or pasting. Move or remove existing
 	// mention spans before registering this completion.
 	e.applyMentionEdit(lineStart+start, lineStart+end, lineStart+start+len(repl), value)
-	e.invalidateBody()
 	if row == len(lines)-1 {
 		e.ta.SetCursorColumn(start + len(repl))
 	}

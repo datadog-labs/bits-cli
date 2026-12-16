@@ -15,11 +15,15 @@ func TestChipsThatDoNotFitAreCounted(t *testing.T) {
 	for _, tt := range []struct {
 		name     string
 		maxRows  int
+		chips    []Chip
 		placed   []PlacedChip
 		countHit bool // whether clicking the count toggles the rows
 	}{
-		{name: "collapsed into +N more", maxRows: 1, placed: LayoutChips(sty, chips, 30, 1, -1), countHit: true},
-		{name: "expanded within its rows", maxRows: 2, placed: LayoutExpandedChips(sty, chips, 30, 2, -1)},
+		{name: "collapsed into +N more", maxRows: 1, chips: chips, placed: LayoutChips(sty, chips, 30, 1, -1), countHit: true},
+		{name: "expanded within its rows", maxRows: 2, chips: chips, placed: LayoutExpandedChips(sty, chips, 30, 2, -1)},
+		// All chips fit on 2 rows, but "less" would wrap onto row 2 (the 3rd row)
+		// if LayoutExpandedChips did not enforce maxRows.
+		{name: "expanded keeps less within maxRows", maxRows: 2, chips: chips[:2], placed: LayoutExpandedChips(sty, chips[:2], 30, 2, -1)},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			shown := 0
@@ -27,11 +31,11 @@ func TestChipsThatDoNotFitAreCounted(t *testing.T) {
 				if p.Row >= tt.maxRows || p.X+p.Width > 30 {
 					t.Fatalf("%+v is outside %d rows of 30 cells", p, tt.maxRows)
 				}
-				if p.Index >= 0 && p.Index < len(chips) {
+				if p.Index >= 0 && p.Index < len(tt.chips) {
 					shown++
 				}
 			}
-			if shown == len(chips) {
+			if shown == len(tt.chips) {
 				t.Fatal("fixture should not fit")
 			}
 			count := tt.placed[len(tt.placed)-1]
@@ -39,7 +43,7 @@ func TestChipsThatDoNotFitAreCounted(t *testing.T) {
 				count = tt.placed[len(tt.placed)-2]
 			}
 			index, ok := ChipAt(tt.placed, count.X, count.Row)
-			if ok != tt.countHit || (ok && index != len(chips)) {
+			if ok != tt.countHit || (ok && index != len(tt.chips)) {
 				t.Fatalf("clicking the count %q gives %d, %v", count.View, index, ok)
 			}
 		})

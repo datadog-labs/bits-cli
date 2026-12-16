@@ -53,6 +53,10 @@ func (e *Editor) Click(x, y int) bool {
 		return false
 	}
 	if index == len(e.attachments) {
+		canExpand := e.maxExpandedRows() > 1
+		if !e.chips.expanded && !canExpand {
+			return true
+		}
 		e.changeChips(func() { e.chips.expanded = !e.chips.expanded })
 		return true
 	}
@@ -77,6 +81,18 @@ func (e *Editor) hoveredChip() (int, bool) {
 	return components.ChipAt(e.chips.placed, p.X-e.chips.left, p.Y-e.chips.top)
 }
 
+// visibleChips returns the count of attachment chips drawn in the last layout.
+// Both chip layouts place a contiguous prefix 0..n-1 before any overflow token.
+func (e *Editor) visibleChips() int {
+	n := 0
+	for _, p := range e.chips.placed {
+		if p.Index >= 0 && p.Index < len(e.attachments) {
+			n = max(n, p.Index+1)
+		}
+	}
+	return n
+}
+
 // chipKey handles keyboard access to chips and reports whether it consumed
 // key. Backspace at the very start of the prompt moves onto the last chip;
 // from there ←/→ move, backspace/delete remove, and esc returns to the text.
@@ -85,8 +101,13 @@ func (e *Editor) chipKey(key string) bool {
 	if e.focus != focusAttachments {
 		if key == "backspace" && len(e.attachments) > 0 && e.ta.Focused() && !e.menu.open && e.cursorOffset() == 0 {
 			e.focusChip(len(e.attachments) - 1)
-			return true
+			return e.focus == focusAttachments
 		}
+		return false
+	}
+	// Refit before acting so narrowing cannot leave cursor on an unseen chip.
+	e.renderView()
+	if e.focus != focusAttachments {
 		return false
 	}
 	switch key {
@@ -94,7 +115,8 @@ func (e *Editor) chipKey(key string) bool {
 		e.focusChip(max(0, e.chips.cursor-1))
 		return true
 	case "right":
-		if e.chips.cursor < len(e.attachments)-1 {
+		canExpand := e.maxExpandedRows() > 1
+		if e.chips.cursor < e.visibleChips()-1 || (!e.chips.expanded && canExpand && e.chips.cursor < len(e.attachments)-1) {
 			e.focusChip(e.chips.cursor + 1)
 		} else {
 			e.focus = focusText
@@ -115,17 +137,26 @@ func (e *Editor) chipKey(key string) bool {
 }
 
 // focusChip puts the keyboard on attachments[i], expanding the row when the
-// chip is hidden behind "+N more".
+// chip is hidden behind "+N more". If the layout still cannot show i, it
+// clamps to the last visible chip, or leaves focus on the text when none fits.
 func (e *Editor) focusChip(i int) {
 	e.renderView()
-	hidden := !slices.ContainsFunc(e.chips.placed, func(p components.PlacedChip) bool { return p.Index == i })
+	hidden := i >= e.visibleChips()
+	canExpand := e.maxExpandedRows() > 1
 	e.changeChips(func() {
-		if hidden {
+		if hidden && canExpand {
 			e.chips.expanded = true
 		}
 		e.focus = focusAttachments
 		e.chips.cursor = i
 	})
+}
+
+func (e *Editor) maxExpandedRows() int {
+	if e.maxChipRows <= 0 {
+		return maxExpandedChipRows
+	}
+	return e.maxChipRows
 }
 
 // removeAttachment drops attachments[i]. A focused chip hands focus to its
@@ -169,16 +200,25 @@ func (e *Editor) renderChips(animated bool) string {
 		width = e.width - block.GetHorizontalFrameSize() - e.inputStyle.PromptWidth()
 	}
 	sty := e.inputStyle.Chip
+	maxRows := e.maxExpandedRows()
+	canExpand := maxRows > 1
 	layout := func(active int) []components.PlacedChip {
-		if e.chips.expanded {
-			return components.LayoutExpandedChips(sty, chips, width, maxExpandedChipRows, active)
+		if e.chips.expanded && canExpand {
+			return components.LayoutExpandedChips(sty, chips, width, maxRows, active)
 		}
 		return components.LayoutChips(sty, chips, width, 1, active)
 	}
 	e.chips.placed = layout(-1)
 	active := -1
 	if e.focus == focusAttachments {
-		active = e.chips.cursor
+		if visible := e.visibleChips(); visible == 0 {
+			e.focus = focusText
+		} else {
+			if e.chips.cursor >= visible {
+				e.chips.cursor = visible - 1
+			}
+			active = e.chips.cursor
+		}
 	} else if i, ok := e.hoveredChip(); ok {
 		active = i
 	}

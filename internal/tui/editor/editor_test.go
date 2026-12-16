@@ -1462,3 +1462,47 @@ func TestLoadDraftKeepsAShortDraftPastTheRowCap(t *testing.T) {
 		t.Fatalf("value = %d bytes, want the %d-byte draft whole", len(got), len(draft))
 	}
 }
+
+func TestSetValueInvalidatesViewAndCompletionState(t *testing.T) {
+	e := New()
+	e.Focus()
+	e.SetWidth(80)
+	e.SetCommands([]CommandSpec{{Name: "skills-library"}})
+
+	// Populate completedMentions, dismissedValue, an open menu, and warm the view cache.
+	e.Update(tea.PasteMsg{Content: "@go"})
+	e.SetFileResults("go", FileReady, []Candidate{{Kind: CandidateFile, Label: "go.mod", Insert: "@go.mod"}})
+	e.Update(tea.KeyPressMsg{Code: tea.KeyTab})
+	e.Update(tea.PasteMsg{Content: "/skills"})
+	e.DismissMenu()
+	if !strings.Contains(ansi.Strip(e.View()), "@go.mod") {
+		t.Fatalf("setup: cached view missing initial text: %q", ansi.Strip(e.View()))
+	}
+	beforeHeight := e.Height()
+
+	// Replacing text must invalidate the cached view/height and drop stale completion state.
+	e.SetValue("line1\nline2\nline3")
+	if got := ansi.Strip(e.View()); !strings.Contains(got, "line1") || !strings.Contains(got, "line3") || strings.Contains(got, "@go.mod") {
+		t.Fatalf("View() returned stale cached output: %q", got)
+	}
+	if e.Height() <= beforeHeight {
+		t.Fatalf("Height() = %d, want > %d for multiline value", e.Height(), beforeHeight)
+	}
+	if len(e.completedMentions) != 0 || e.dismissedValue != "" || e.MenuOpen() {
+		t.Fatalf("stale completion state after SetValue: mentions=%d dismissed=%q menu=%v", len(e.completedMentions), e.dismissedValue, e.MenuOpen())
+	}
+
+	// Open a menu, then replace with plain text; the old menu must close.
+	e.SetValue("")
+	e.Update(tea.PasteMsg{Content: "/"})
+	if !e.MenuOpen() {
+		t.Fatal("setup: menu did not open")
+	}
+	e.SetValue("plain")
+	if e.MenuOpen() {
+		t.Fatal("SetValue left the completion menu open")
+	}
+	if got := ansi.Strip(e.View()); !strings.Contains(got, "plain") {
+		t.Fatalf("View() = %q, want plain", got)
+	}
+}

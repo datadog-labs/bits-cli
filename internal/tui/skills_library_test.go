@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/datadog-labs/bits-cli/internal/agent"
 	"github.com/datadog-labs/bits-cli/internal/agent/env"
@@ -256,6 +257,26 @@ func TestSkillsLibraryCountsHiddenNames(t *testing.T) {
 	}
 	if view := m.editor.MenuView(); !strings.Contains(view, "1 skill hidden") {
 		t.Fatalf("menu = %q", view)
+	}
+}
+
+func TestOpenSkillsLibraryRefreshesCachedEditorView(t *testing.T) {
+	m := newLibraryModel(t, &libraryBackend{skills: testLibrarySkills})
+	m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+	for _, r := range "/SKILLS-LIBRARY" {
+		m.Update(tea.KeyPressMsg{Code: r, Text: string(r)})
+	}
+	m.editor.DismissMenu()
+	// Warm the editor's view cache before submitting.
+	_ = m.View()
+	if before := ansi.Strip(m.editor.View()); !strings.Contains(before, "/SKILLS-LIBRARY") || strings.Contains(before, "/skills-library ") {
+		t.Fatalf("fixture: pre-submit cached editor view = %q", before)
+	}
+
+	_, cmd := m.submit()
+	runLibraryLoad(t, m, cmd)
+	if got := ansi.Strip(m.editor.View()); !strings.Contains(got, "/skills-library ") || strings.Contains(got, "/SKILLS-LIBRARY") {
+		t.Fatalf("editor view stayed stale after openSkillsLibrary: %q", got)
 	}
 }
 

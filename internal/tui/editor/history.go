@@ -92,8 +92,7 @@ func (e *Editor) recall(entry HistoryEntry) tea.Cmd {
 		e.chips = chipRow{pointer: e.chips.pointer}
 	})
 	// A loaded draft is kept whole, however tall.
-	e.fitRowCap(entry.Text)
-	e.ta.SetValue(entry.Text)
+	e.setText(entry.Text)
 	// The textarea sanitizes input (tabs, CR, control characters), so the
 	// value may differ from text: track what it holds. Offsets apply only to
 	// the value they were taken from.
@@ -122,7 +121,6 @@ func (e *Editor) recall(entry HistoryEntry) tea.Cmd {
 	e.ta, cmd = e.ta.Update(nil)
 	e.dismissedValue = value
 	e.closeMenu()
-	e.invalidateBody()
 	e.history.recalled = value
 	return cmd
 }
