@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"net/http"
 	"slices"
 	"time"
 
@@ -247,12 +246,7 @@ func (e *Engine) discoverTasks() {
 // errTaskEnded stops reading a stream at the task's end marker.
 var errTaskEnded = errors.New("task ended")
 
-const (
-	taskRetryMin = time.Second
-	taskRetryMax = 30 * time.Second
-)
-
-// observe follows t until it is done, the server refuses it, or its context
+// observe follows t until it is done, retrying cannot help, or its context
 // ends. Each attachment replays the task in full: the replay is folded off the
 // actor and replaces the task's blocks at once, since its message ids may
 // differ from the live ones. The server sends the end marker when the task
@@ -260,7 +254,9 @@ const (
 // final update came too. Observation only folds content: it never runs tools
 // nor decides approvals.
 func (e *Engine) observe(ctx context.Context, backend TaskBackend, conversation string, t *task) {
-	delay := taskRetryMin
+	refresher, ok := backend.(credentialRefresher)
+	refreshes := ok && refresher.RefreshesCredentials()
+	failures := 0
 	for {
 		replay := NewTranscript()
 		var live, final, ended bool
@@ -295,17 +291,23 @@ func (e *Engine) observe(ctx context.Context, backend TaskBackend, conversation 
 		if ctx.Err() != nil {
 			return
 		}
-		var apiErr *assistant.APIError
-		refused := errors.As(err, &apiErr) && slices.Contains(
-			[]int{http.StatusBadRequest, http.StatusForbidden, http.StatusNotFound}, apiErr.StatusCode)
 		status := TaskRunning
+		var delay time.Duration
 		switch {
 		case final && ended:
 			status, err = TaskDone, nil
-		case refused:
-			status = TaskFailed
-		case errors.Is(err, errTaskEnded):
-			err = nil
+		case live && (err == nil || errors.Is(err, errTaskEnded)):
+			// The server idles a healthy stream out after two minutes, so
+			// reconnecting soon after one cannot spin. Failures back off, even
+			// once the stream went live: a stream can fail right after its replay.
+			failures, delay, err = 0, reconnectBase, nil
+		default:
+			failures++
+			var retry bool
+			// A started task already exists on the server, so 404 is terminal.
+			if delay, retry = reconnectDelay(err, failures, true, refreshes); !retry {
+				status = TaskFailed
+			}
 		}
 		e.updateTask(t, func() bool {
 			t.Status, t.Err = status, err
@@ -317,12 +319,6 @@ func (e *Engine) observe(ctx context.Context, backend TaskBackend, conversation 
 		if status != TaskRunning {
 			return
 		}
-		// The server idles a healthy stream out after two minutes, so
-		// reconnecting soon after one cannot spin. Failures back off, even
-		// once the stream went live: a stream can fail right after its replay.
-		if live && err == nil {
-			delay = taskRetryMin
-		}
 		timer := time.NewTimer(delay)
 		select {
 		case <-timer.C:
@@ -330,7 +326,6 @@ func (e *Engine) observe(ctx context.Context, backend TaskBackend, conversation 
 			timer.Stop()
 			return
 		}
-		delay = min(2*delay, taskRetryMax)
 	}
 }
 

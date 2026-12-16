@@ -164,6 +164,7 @@ func (e *Engine) installConversation(conversation *Conversation) {
 	e.outages = nil
 	e.continuation = conversation.continuation
 	e.queue = nil
+	clear(e.gate.grants)
 	e.setTasks(conversation.tasks)
 }
 

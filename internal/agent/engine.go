@@ -1025,20 +1025,7 @@ func (e *Engine) NewConversation() error {
 		if e.opts.ConversationID != "" {
 			e.previousConversationID = e.opts.ConversationID
 		}
-		e.opts.ConversationID = ""
-		e.fork = ForkBoundary{}
-		e.opts.MessageHistory = nil
-		e.resetContext()
-		e.transcript = NewTranscript()
-		e.usage = nil
-		e.outages = nil
-		e.title = ""
-		e.sharedUntil = nil
-		e.readOnly = false
-		e.continuation = nil
-		e.queue = nil
-		clear(e.gate.grants)
-		e.setTasks(nil)
+		e.installConversation(&Conversation{transcript: NewTranscript()})
 		e.publish()
 		return nil
 	})
