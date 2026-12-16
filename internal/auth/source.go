@@ -103,87 +103,79 @@ func (s *Source) WebOrigin() string {
 
 // AccessToken implements assistant.AccessTokenSource.
 func (s *Source) AccessToken(ctx context.Context) (string, error) {
-	if err := s.acquire(ctx); err != nil {
-		return "", err
-	}
-	defer s.release()
-
 	var accessToken string
-	lockCtx, lockCancel := context.WithTimeout(ctx, sessionLockTimeout)
-	defer lockCancel()
-	err := withSessionLock(lockCtx, s.store, func() error {
-		durable, loadErr := s.store.Load()
-		if s.dirty {
-			if err := s.reconcileDirty(ctx, durable, loadErr); err != nil {
-				return err
-			}
-		} else {
-			if loadErr != nil {
-				if errors.Is(loadErr, ErrNoSession) {
-					return fmt.Errorf("%w: the stored session was removed; run `%s`", ErrReauthRequired, LoginCommandForSite(s.Org(), s.config.Site))
-				}
-				return loadErr
-			}
-			if !sameSession(durable, s.session) {
-				if err := s.adopt(durable); err != nil {
+	err := s.withGate(ctx, func() error {
+		lockCtx, lockCancel := context.WithTimeout(ctx, sessionLockTimeout)
+		defer lockCancel()
+		return withSessionLock(lockCtx, s.store, func() error {
+			durable, loadErr := s.store.Load()
+			if s.dirty {
+				if err := s.reconcileDirty(ctx, durable, loadErr); err != nil {
 					return err
 				}
+			} else {
+				if loadErr != nil {
+					if errors.Is(loadErr, ErrNoSession) {
+						return fmt.Errorf("%w: the stored session was removed; run `%s`", ErrReauthRequired, LoginCommandForSite(s.Org(), s.config.Site))
+					}
+					return loadErr
+				}
+				if !sameSession(durable, s.session) {
+					if err := s.adopt(durable); err != nil {
+						return err
+					}
+				}
 			}
-		}
 
-		if !s.session.NeedsRefresh(time.Now()) {
-			accessToken = s.session.AccessToken
+			if !s.session.NeedsRefresh(time.Now()) {
+				accessToken = s.session.AccessToken
+				return nil
+			}
+			current := s.session.token()
+			if current.RefreshToken == "" {
+				return s.invalidateLocked(ctx, fmt.Errorf("the access token expired without a refresh token"))
+			}
+
+			// Config.TokenSource normally waits until expiry. Shift only the
+			// disposable copy into the past so refresh starts five minutes early.
+			candidate := *current
+			candidate.Expiry = time.Now().Add(-time.Minute)
+			// Once a rotating-token request begins, complete it even if the caller
+			// cancels. Abandoning an in-flight response can consume the durable
+			// refresh token without giving us the replacement to persist.
+			refreshCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), refreshTimeout)
+			defer cancel()
+			refreshCtx = context.WithValue(refreshCtx, oauth2.HTTPClient, s.httpClient)
+			refreshed, err := s.config.OAuth2Config().TokenSource(refreshCtx, &candidate).Token()
+			if err != nil {
+				if isInvalidGrant(err) {
+					return s.invalidateLocked(ctx, fmt.Errorf("the authorization server rejected the refresh grant"))
+				}
+				return sanitizedOAuthError("refresh Datadog OAuth token", err)
+			}
+			before := s.session
+			s.session = sessionFromToken(s.config, refreshed)
+			s.session.LoginID = before.LoginID
+			// Preserve metadata from the latest adopted token generation.
+			s.session.WebOrigin = before.WebOrigin
+			s.session.OrgUUID = before.OrgUUID
+			s.session.OrgName = before.OrgName
+			s.dirty = true
+			s.persistBase = before
+			persistCtx, persistCancel := context.WithTimeout(context.WithoutCancel(ctx), sessionPersistTimeout)
+			defer persistCancel()
+			if err := saveWithRetry(persistCtx, s.store, s.session); err != nil {
+				// Keep the rotated token in memory. A later call may secure it only if
+				// the durable predecessor is unchanged; it may never overwrite a
+				// replacement login or resurrect a deleted session.
+				return fmt.Errorf("%w: %w", ErrSessionNotDurable, err)
+			}
+			s.dirty = false
+			s.persistBase = Session{}
+			accessToken = refreshed.AccessToken
 			return nil
-		}
-		current := s.session.token()
-		if current.RefreshToken == "" {
-			return s.invalidateLocked(ctx, fmt.Errorf("the access token expired without a refresh token"))
-		}
-
-		// Config.TokenSource normally waits until expiry. Shift only the
-		// disposable copy into the past so refresh starts five minutes early.
-		candidate := *current
-		candidate.Expiry = time.Now().Add(-time.Minute)
-		// Once a rotating-token request begins, complete it even if the caller
-		// cancels. Abandoning an in-flight response can consume the durable
-		// refresh token without giving us the replacement to persist.
-		refreshCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), refreshTimeout)
-		defer cancel()
-		refreshCtx = context.WithValue(refreshCtx, oauth2.HTTPClient, s.httpClient)
-		refreshed, err := s.config.OAuth2Config().TokenSource(refreshCtx, &candidate).Token()
-		if err != nil {
-			if isInvalidGrant(err) {
-				return s.invalidateLocked(ctx, fmt.Errorf("the authorization server rejected the refresh grant"))
-			}
-			return sanitizedOAuthError("refresh Datadog OAuth token", err)
-		}
-		before := s.session
-		s.session = sessionFromToken(s.config, refreshed)
-		s.session.LoginID = before.LoginID
-		// Preserve metadata from the latest adopted token generation.
-		s.session.WebOrigin = before.WebOrigin
-		s.session.OrgUUID = before.OrgUUID
-		s.session.OrgName = before.OrgName
-		s.dirty = true
-		s.persistBase = before
-		persistCtx, persistCancel := context.WithTimeout(context.WithoutCancel(ctx), sessionPersistTimeout)
-		defer persistCancel()
-		if err := saveWithRetry(persistCtx, s.store, s.session); err != nil {
-			// Keep the rotated token in memory. A later call may secure it only if
-			// the durable predecessor is unchanged; it may never overwrite a
-			// replacement login or resurrect a deleted session.
-			return fmt.Errorf("%w: %w", ErrSessionNotDurable, err)
-		}
-		s.dirty = false
-		s.persistBase = Session{}
-		accessToken = refreshed.AccessToken
-		return nil
+		})
 	})
-	cleanup := s.cleanupGrant
-	s.cleanupGrant = Session{}
-	if cleanup.AccessToken != "" {
-		s.revokeGrant(cleanup)
-	}
 	if err != nil {
 		return "", err
 	}
@@ -247,6 +239,27 @@ func (s *Source) invalidateLocked(ctx context.Context, reason error) error {
 	return fmt.Errorf("%w: %w; run `%s`", ErrReauthRequired, reason, LoginCommandForSite(s.Org(), s.config.Site))
 }
 
+// withGate serializes in-process session transitions and runs any queued
+// best-effort grant revocation only after releasing s.gate, so a slow revoke
+// request never blocks other callers.
+func (s *Source) withGate(ctx context.Context, fn func() error) error {
+	var cleanup Session
+	err := func() error {
+		if err := s.acquire(ctx); err != nil {
+			return err
+		}
+		defer s.release()
+		err := fn()
+		cleanup = s.cleanupGrant
+		s.cleanupGrant = Session{}
+		return err
+	}()
+	if cleanup.AccessToken != "" {
+		s.revokeGrant(cleanup)
+	}
+	return err
+}
+
 func (s *Source) acquire(ctx context.Context) error {
 	select {
 	case s.gate <- struct{}{}:
@@ -280,34 +293,44 @@ func (s *Source) RejectAccessToken(ctx context.Context, rejected string) error {
 	if rejected == "" {
 		return nil
 	}
-	if err := s.acquire(ctx); err != nil {
-		return err
-	}
-	defer s.release()
-	return withSessionLock(ctx, s.store, func() error {
-		durable, err := s.store.Load()
-		if errors.Is(err, ErrNoSession) {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		if durable.AccessToken != rejected {
-			return nil
-		}
-		if err := s.adopt(durable); err != nil {
-			return err
-		}
-		stale := durable
-		stale.Expiry = time.Now().Add(-time.Minute)
-		if err := saveWithRetry(ctx, s.store, stale); err != nil {
+	return s.withGate(ctx, func() error {
+		lockCtx, lockCancel := context.WithTimeout(ctx, sessionLockTimeout)
+		defer lockCancel()
+		return withSessionLock(lockCtx, s.store, func() error {
+			durable, err := s.store.Load()
+			if s.dirty {
+				if err := s.reconcileDirty(ctx, durable, err); err != nil {
+					return err
+				}
+				durable = s.session
+			} else {
+				if errors.Is(err, ErrNoSession) {
+					return nil
+				}
+				if err != nil {
+					return err
+				}
+			}
+			if durable.AccessToken != rejected {
+				return nil
+			}
+			if err := s.adopt(durable); err != nil {
+				return err
+			}
+			if s.session.NeedsRefresh(time.Now()) {
+				return nil
+			}
+			stale := durable
+			stale.Expiry = time.Now().Add(-time.Minute).Round(0)
+			if err := saveWithRetry(ctx, s.store, stale); err != nil {
+				s.session = stale
+				s.dirty = true
+				s.persistBase = durable
+				return fmt.Errorf("%w: %w", ErrSessionNotDurable, err)
+			}
 			s.session = stale
-			s.dirty = true
-			s.persistBase = durable
-			return fmt.Errorf("%w: %w", ErrSessionNotDurable, err)
-		}
-		s.session = stale
-		return nil
+			return nil
+		})
 	})
 }
 
