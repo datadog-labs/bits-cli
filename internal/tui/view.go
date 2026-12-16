@@ -104,10 +104,13 @@ type frame struct {
 	// promptView is the shown prompt as its one Layout of the update drew it.
 	promptView string
 
-	// popup floats over the rest: the permissions picker, the exit card, or
-	// the completion menu. Only one shows at a time.
-	popup     image.Rectangle
-	popupView string
+	// popup floats over the rest: the exit card or the completion menu. Only
+	// one shows at a time. When popupBlanksRows is true, the popup blanks the
+	// entire rows it spans across the terminal width, so hit-testing treats
+	// those margins as part of the popup too.
+	popup           image.Rectangle
+	popupView       string
+	popupBlanksRows bool
 
 	// follow is the jump-to-latest control floating over the transcript.
 	follow      image.Rectangle
@@ -140,7 +143,7 @@ const (
 // region. Floating surfaces come first, since they cover the rest.
 func (f frame) at(p image.Point) (region, image.Point) {
 	switch {
-	case p.In(f.popup):
+	case p.In(f.popup) || (f.popupBlanksRows && !f.popup.Empty() && p.Y >= f.popup.Min.Y && p.Y < f.popup.Max.Y):
 		return regionPopup, p.Sub(f.popup.Min)
 	case p.In(f.follow):
 		return regionFollow, p.Sub(f.follow.Min)
@@ -269,7 +272,7 @@ func (m *Model) chatView() string {
 		if !m.terminal.monochrome {
 			layers[0] = lipgloss.NewLayer(fade(base, m.terminal.width, m.terminal.height, m.terminal.styles.ExitCard.Text, m.terminal.styles.Background))
 		}
-	} else {
+	} else if m.frame.popupBlanksRows {
 		// A popup above the input blanks the whole rows it covers: transcript
 		// cells beside it, such as a notice's marker, would read as stale parts
 		// of the popup.
@@ -282,18 +285,20 @@ func (m *Model) chatView() string {
 
 // layoutPopup places the one surface floating over the chat. Selection, which
 // redraws the screen as cells, shows none.
-func (m *Model) layoutPopup() (string, image.Rectangle) {
+func (m *Model) layoutPopup() (string, image.Rectangle, bool) {
 	if m.frame.tooSmall || m.selection.active() {
-		return "", image.Rectangle{}
+		return "", image.Rectangle{}, false
 	}
 	switch m.focus() {
 	case focusExitCard:
-		return m.layoutExitCard()
+		view, rect := m.layoutExitCard()
+		return view, rect, false
 	case focusEditor:
-		return m.aboveInput(m.editor.MenuView(), m.editor.ContentOffset())
+		view, rect := m.aboveInput(m.editor.MenuView(), m.editor.ContentOffset())
+		return view, rect, view != ""
 	case focusPrompt, focusPicker, focusStatus:
 	}
-	return "", image.Rectangle{}
+	return "", image.Rectangle{}, false
 }
 
 // aboveInput floats a popup above the composer without reflowing the

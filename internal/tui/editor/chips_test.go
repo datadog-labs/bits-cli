@@ -1,6 +1,7 @@
 package editor
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -241,4 +242,119 @@ func TestRemovingARecalledChipLeavesHistory(t *testing.T) {
 	if e.Value() != "second" {
 		t.Fatalf("up after removing a recalled chip switched entries: %q", e.Value())
 	}
+}
+
+func TestChipCursorStaysOnVisibleChips(t *testing.T) {
+	many := func(n int) []string {
+		labels := make([]string, n)
+		for i := range n {
+			labels[i] = strings.Repeat("svc", 3) + "-" + string(rune('a'+i))
+		}
+		return labels
+	}
+
+	t.Run("backspace focuses last visible chip when expanded still overflows", func(t *testing.T) {
+		e := New()
+		e.Focus()
+		e.SetWidth(40)
+		attachServices(e, many(10)...)
+		e.SetValue("")
+
+		e.Update(tea.KeyPressMsg{Code: tea.KeyBackspace})
+		if !e.ChipsFocused() {
+			t.Fatal("backspace did not focus a visible chip")
+		}
+		visible := e.visibleChips()
+		if visible == 0 || visible >= len(e.Attachments()) {
+			t.Fatalf("fixture: visible = %d out of %d", visible, len(e.Attachments()))
+		}
+		if e.chips.cursor != visible-1 {
+			t.Fatalf("cursor = %d, want last visible chip %d", e.chips.cursor, visible-1)
+		}
+		// Right from the last visible expanded chip returns to the text rather than moving unseen.
+		e.Update(tea.KeyPressMsg{Code: tea.KeyRight})
+		if e.ChipsFocused() {
+			t.Fatalf("right moved onto an unseen chip: cursor=%d visible=%d", e.chips.cursor, visible)
+		}
+	})
+
+	t.Run("narrowing clamps cursor so backspace deletes the visible chip", func(t *testing.T) {
+		e := New()
+		e.Focus()
+		e.SetWidth(120)
+		attachServices(e, many(8)...)
+		e.SetValue("")
+
+		// Focus the last chip while all 8 are visible.
+		e.Update(tea.KeyPressMsg{Code: tea.KeyBackspace})
+		if e.chips.cursor != 7 {
+			t.Fatalf("setup: cursor = %d, want 7", e.chips.cursor)
+		}
+
+		// Narrow so only a prefix fits, then delete without calling View first.
+		e.SetWidth(36)
+		e.Update(tea.KeyPressMsg{Code: tea.KeyBackspace})
+		ids := attachmentIDs(e)
+		if len(ids) != 7 || ids[len(ids)-1] != many(8)[7] {
+			t.Fatalf("narrowed backspace deleted wrong chip; remaining = %v", ids)
+		}
+	})
+
+	t.Run("narrowing until zero chips fit returns focus to text", func(t *testing.T) {
+		e := New()
+		e.Focus()
+		e.SetWidth(80)
+		attachServices(e, many(6)...)
+		e.SetValue("")
+
+		e.Update(tea.KeyPressMsg{Code: tea.KeyBackspace})
+		e.SetWidth(10)
+		e.Update(tea.KeyPressMsg{Code: tea.KeyBackspace})
+		if e.ChipsFocused() {
+			t.Fatal("focus remained on attachments when zero chips fit")
+		}
+		if len(e.Attachments()) != 6 {
+			t.Fatalf("deleted an unseen chip: %d remaining", len(e.Attachments()))
+		}
+	})
+
+	t.Run("max height 1 keeps chips collapsed on right and click", func(t *testing.T) {
+		e := New()
+		e.Focus()
+		e.SetWidth(40)
+		e.SetMaxHeight(1)
+		attachServices(e, many(6)...)
+		e.SetValue("")
+
+		e.Update(tea.KeyPressMsg{Code: tea.KeyBackspace})
+		if !e.ChipsFocused() {
+			t.Fatal("backspace did not focus a visible chip")
+		}
+		if e.chips.expanded {
+			t.Fatal("backspace expanded chips when maxChipRows is 1")
+		}
+		visible := e.visibleChips()
+		if visible == 0 || visible >= len(e.Attachments()) {
+			t.Fatalf("fixture: visible = %d out of %d", visible, len(e.Attachments()))
+		}
+		if e.chips.cursor != visible-1 {
+			t.Fatalf("cursor = %d, want last visible chip %d", e.chips.cursor, visible-1)
+		}
+
+		e.Update(tea.KeyPressMsg{Code: tea.KeyRight})
+		if e.ChipsFocused() {
+			t.Fatalf("right did not return focus to text: cursor=%d visible=%d", e.chips.cursor, visible)
+		}
+		if e.chips.expanded {
+			t.Fatal("right set chips.expanded when maxChipRows is 1")
+		}
+
+		x, y := cellOf(t, e, fmt.Sprintf("+%d more", len(e.Attachments())-visible))
+		if !e.Click(x, y) {
+			t.Fatal("click on +N more was not handled")
+		}
+		if e.chips.expanded {
+			t.Fatal("clicking +N more flipped chips.expanded when maxChipRows is 1")
+		}
+	})
 }

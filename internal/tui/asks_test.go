@@ -14,6 +14,7 @@ import (
 	"github.com/datadog-labs/bits-cli/internal/assistant"
 	"github.com/datadog-labs/bits-cli/internal/tools"
 	"github.com/datadog-labs/bits-cli/internal/tools/spec"
+	"github.com/datadog-labs/bits-cli/internal/tui/chat"
 )
 
 // waitingApprovals counts the approvals waiting on the user.
@@ -225,5 +226,43 @@ func TestQuestionClosesTheCompletionMenu(t *testing.T) {
 	m.openToolUI(questionRequest(t, "question"))
 	if dockedToolUI(m) == nil || m.editor.MenuOpen() {
 		t.Fatal("the docked question left the completion menu open")
+	}
+}
+
+// When an entity card covers an approval that settles while another approval
+// waits, the next approval must not steal focus over the user's draft.
+func TestReshowWithEntityCardOverApproval(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		draft     string
+		blurCard  bool
+		wantFocus focus
+	}{
+		{name: "drafting keeps composer focused", draft: "fix the", wantFocus: focusEditor},
+		{name: "empty composer focuses next approval", wantFocus: focusPrompt},
+		{name: "unfocused card keeps composer focused", blurCard: true, wantFocus: focusEditor},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := newBareModel(t)
+			m.Update(tea.WindowSizeMsg{Width: 80, Height: 30})
+			a1, a2 := awaitingCall("a1"), awaitingCall("a2")
+			m.state.Blocks = []agent.Block{a1, a2}
+			if tc.draft != "" {
+				m.editor.SetValue(tc.draft)
+			}
+			m.syncApprovals([]agent.Block{a1, a2})
+			m.openEntityCard(chat.LinkHit{})
+			if tc.blurCard {
+				m.draftOver()
+			}
+			// a1 settles while the entity card is open; a2 becomes the shown ask.
+			m.syncApprovals([]agent.Block{a2})
+			if m.entityCard.open() {
+				t.Fatal("next approval did not close the entity card")
+			}
+			if got := m.focus(); got != tc.wantFocus {
+				t.Fatalf("focus = %v, want %v (promptFocus=%v)", got, tc.wantFocus, m.promptFocus)
+			}
+		})
 	}
 }

@@ -144,11 +144,12 @@ type Model struct {
 	approvals          map[string]*approvalAsk // mirrors the transcript, by call ID
 	toolUIs            []*toolAsk              // requests from the tools.UI channel
 	shown              ask
-	// promptFocused means a docked prompt holds the keyboard; otherwise the
-	// user writes a message over it in the composer. A prompt that replaces
-	// the composer holds the keyboard regardless (see promptHasKeyboard).
-	// reshow focuses each ask it shows unless the user was drafting.
-	promptFocused bool
+	// promptFocus names the docked prompt that currently holds the keyboard;
+	// promptFocusNone means the user writes a message over it in the composer.
+	// A prompt that replaces the composer holds the keyboard regardless (see
+	// promptHasKeyboard). reshow focuses each ask it shows unless the user was
+	// drafting.
+	promptFocus promptFocus
 	// The prompt a slash command opened, shown over any ask.
 	commandPrompt *commandPrompt
 	// followUps shows below asks while the chat waits for a message.

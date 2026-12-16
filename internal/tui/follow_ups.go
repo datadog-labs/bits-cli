@@ -74,7 +74,9 @@ func (m *Model) updateFollowUps(msg tea.Msg) (tea.Cmd, bool) {
 		cmd = tea.Batch(cmd, m.startTurn(m.engine.StartTurn, in))
 	}
 	if _, key := msg.(tea.KeyPressMsg); (key && !used && f.focused) || m.followUpsPrompt() == nil {
-		m.promptFocused = false
+		if m.promptFocus == promptFocusFollowUps {
+			m.promptFocus = promptFocusNone
+		}
 	}
 	return cmd, used
 }
@@ -83,8 +85,9 @@ func (m *Model) updateFollowUps(msg tea.Msg) (tea.Cmd, bool) {
 // them.
 func (f *followUps) PressableAt(p image.Point) bool { return p.In(f.rows) || p.In(f.dismiss) }
 
-// sync adopts the latest suggestions in blocks.
-func (f *followUps) sync(blocks []agent.Block) {
+// sync adopts the latest suggestions in blocks and reports whether the shown
+// set changed.
+func (f *followUps) sync(blocks []agent.Block) bool {
 	if block, prompts := f.latest(blocks); block != f.block {
 		choices := make([]components.Choice, len(prompts))
 		for i, prompt := range prompts {
@@ -92,7 +95,9 @@ func (f *followUps) sync(blocks []agent.Block) {
 		}
 		f.block, f.prompts = block, prompts
 		f.selector = components.NewSelector(choices, f.theme.Selector)
+		return true
 	}
+	return false
 }
 
 // latest finds the newest suggestions made since the user's last message.

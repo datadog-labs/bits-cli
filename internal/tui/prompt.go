@@ -14,9 +14,20 @@ const minimumPromptRows = 15
 
 // The chat shows one ask waiting on the user (see ask and reshow) through its
 // components.Prompt, which owns the keyboard while it shows, unless the user
-// drafts over it (see Model.promptFocused). Its Placement docks it above the
+// drafts over it (see Model.promptFocus). Its Placement docks it above the
 // composer, which stays visible, or puts it in the composer's place (see
 // frame).
+
+// promptFocus names which docked prompt owns the keyboard, or promptFocusNone
+// while the composer does.
+type promptFocus uint8
+
+const (
+	promptFocusNone promptFocus = iota
+	promptFocusEntityCard
+	promptFocusAsk
+	promptFocusFollowUps
+)
 
 // prompt returns the shown prompt, or nil. A command prompt shows over an
 // ask, which waits beneath it: the user just asked for the command, and only
@@ -36,6 +47,50 @@ func (m *Model) prompt() components.Prompt {
 		return f
 	}
 	return nil
+}
+
+// activeDockedPrompt reports which docked prompt currently sits on top, or
+// promptFocusNone when none does (or a replacing command prompt covers it).
+func (m *Model) activeDockedPrompt() promptFocus {
+	switch {
+	case m.commandPrompt != nil:
+		return promptFocusNone
+	case m.entityCard.open():
+		return promptFocusEntityCard
+	case m.shown != nil:
+		return promptFocusAsk
+	case m.followUpsPrompt() != nil:
+		return promptFocusFollowUps
+	default:
+		return promptFocusNone
+	}
+}
+
+// focusPrompt gives the keyboard to the top docked prompt, if any.
+func (m *Model) focusPrompt() {
+	if owner := m.activeDockedPrompt(); owner != promptFocusNone {
+		m.promptFocus = owner
+	}
+}
+
+// reconcilePromptFocus clears focus when the docked prompt that held it is no
+// longer active.
+func (m *Model) reconcilePromptFocus() {
+	switch m.promptFocus {
+	case promptFocusNone:
+	case promptFocusEntityCard:
+		if !m.entityCard.open() {
+			m.promptFocus = promptFocusNone
+		}
+	case promptFocusAsk:
+		if m.shown == nil {
+			m.promptFocus = promptFocusNone
+		}
+	case promptFocusFollowUps:
+		if m.followUpsPrompt() == nil {
+			m.promptFocus = promptFocusNone
+		}
+	}
 }
 
 // commandPrompt asks for the answer a slash command needs. It belongs to no

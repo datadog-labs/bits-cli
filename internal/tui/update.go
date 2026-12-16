@@ -797,7 +797,7 @@ func (m *Model) focusOn(over region) {
 	}
 	if over == regionPrompt {
 		// The completion menu belongs to the composer it leaves.
-		m.promptFocused = true
+		m.focusPrompt()
 		m.editor.CloseMenu()
 	}
 }
@@ -904,7 +904,7 @@ func (m *Model) handleEditorKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	// keyboard back to the prompt, unless it had no room to show.
 	if m.prompt() != nil && m.editor.OnText() {
 		if key := msg.String(); (key == "tab" || key == "shift+tab") && !m.frame.prompt.Empty() {
-			m.promptFocused = true
+			m.focusPrompt()
 		}
 		return m, m.handlePromptKey(msg)
 	}
@@ -1110,8 +1110,11 @@ func (m *Model) relayout() {
 		return
 	}
 	// A background task's final update can suggest follow-ups too.
-	m.followUps.sync(agent.BlocksWithTasks(m.state.Blocks, m.state.Tasks))
+	if m.followUps.sync(agent.BlocksWithTasks(m.state.Blocks, m.state.Tasks)) && m.promptFocus == promptFocusFollowUps {
+		m.promptFocus = promptFocusNone
+	}
 	m.reshow()
+	m.reconcilePromptFocus()
 	m.syncQueue()
 	m.editor.SetPlaceholder(m.promptPlaceholder())
 	m.entityCard.sendable = m.sendsNow()
@@ -1137,7 +1140,7 @@ func (m *Model) relayout() {
 	if m.frame.follow.Empty() {
 		m.follow = followControl{}
 	}
-	m.frame.popupView, m.frame.popup = m.layoutPopup()
+	m.frame.popupView, m.frame.popup, m.frame.popupBlanksRows = m.layoutPopup()
 }
 
 // syncTranscript rebuilds presentation metadata after m.state changes.

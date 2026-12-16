@@ -16,6 +16,7 @@ import (
 	"github.com/datadog-labs/bits-cli/internal/workspace"
 
 	"github.com/datadog-labs/bits-cli/internal/tui/chat"
+	"github.com/datadog-labs/bits-cli/internal/tui/editor"
 	"github.com/datadog-labs/bits-cli/internal/tui/styles"
 )
 
@@ -39,6 +40,12 @@ func TestLayoutTilesTheScreen(t *testing.T) {
 	externalLines := func(m *Model) {
 		setConversationInput(m, "1\n2\n3\n4\n5")
 		m.externalPrompt.marked = true
+	}
+	expandedChips := func(m *Model) {
+		for _, id := range []string{"checkout-api", "payments-api", "inventory", "shipping", "billing", "search", "auth", "orders"} {
+			m.editor.AddAttachment(editor.Attachment{Type: "service", ID: id, Label: id})
+		}
+		m.Update(tea.KeyPressMsg{Code: tea.KeyBackspace})
 	}
 	tasks := func(n int) func(*Model) {
 		return func(m *Model) {
@@ -83,6 +90,9 @@ func TestLayoutTilesTheScreen(t *testing.T) {
 		{"external draft under a replacing tool UI", 80, 24, []func(*Model){external, toolUI}, false},
 		{"tall draft on the shortest screen", 80, minimumChatHeight, []func(*Model){draft}, false},
 		{"external draft on the shortest screen", 80, minimumChatHeight, []func(*Model){externalLines}, false},
+		{"expanded chips on 8-row screen", 40, minimumChatHeight, []func(*Model){expandedChips}, false},
+		{"expanded chips on 9-row screen", 40, minimumChatHeight + 1, []func(*Model){expandedChips}, false},
+		{"expanded chips on 10-row screen", 40, minimumChatHeight + 2, []func(*Model){expandedChips}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m := newBareModel(t)
@@ -254,6 +264,16 @@ func TestFrameAtClassifiesEveryRow(t *testing.T) {
 			t.Errorf("%v = %v at %v, want %v at %v", tt.at, region, local, tt.region, tt.local)
 		}
 	}
+
+	f.popupBlanksRows = true
+	for _, p := range []image.Point{image.Pt(0, 6), image.Pt(3, 7), image.Pt(9, 8)} {
+		if region, _ := f.at(p); region != regionPopup {
+			t.Errorf("blanked popup row %v = %v, want regionPopup", p, region)
+		}
+	}
+	if region, _ := f.at(image.Pt(3, 5)); region != regionPrompt {
+		t.Errorf("row above blanked popup = %v, want regionPrompt", region)
+	}
 }
 
 // Without local access the footer names the missing workspace instead of
@@ -325,5 +345,63 @@ func TestPopupCoversItsRows(t *testing.T) {
 				t.Fatal("setup: no popup drawn")
 			}
 		})
+	}
+}
+
+// Blanked margin cells beside the completion popup must not hover or toggle
+// hidden transcript accordions behind those rows.
+func TestPopupBlankedMarginBlocksHiddenTranscript(t *testing.T) {
+	m := newBareModel(t)
+	m.Update(tea.WindowSizeMsg{Width: 140, Height: 24})
+	var blocks []agent.Block
+	for i := range 20 {
+		blocks = append(blocks, agent.Block{
+			ID:   agent.BlockID{Scope: agent.ScopeTool, Key: string(rune('a' + i))},
+			Kind: assistant.KindToolResult,
+			Tool: &agent.ToolBlock{
+				Name:         "exec_command",
+				Input:        `{"cmd":"echo hi"}`,
+				Output:       `{"status":"completed","exit_code":0,"stdout":"out-1\nout-2\nout-3\nout-4\nout-5"}`,
+				Status:       agent.ToolSuccess,
+				IsClientSide: true,
+			},
+		})
+	}
+	m.state.Blocks = blocks
+	m.syncTranscript()
+	m.Update(tea.KeyPressMsg{Code: '/', Text: "/"})
+	if !m.editor.MenuOpen() || m.frame.popup.Max.X >= m.terminal.width {
+		t.Fatalf("fixture: menu=%v popup=%v width=%d", m.editor.MenuOpen(), m.frame.popup, m.terminal.width)
+	}
+
+	// Pick a point in the blanked right margin on a popup row that hides an accordion.
+	margin := image.Pt(m.frame.popup.Max.X+1, m.frame.popup.Min.Y)
+	for y := m.frame.popup.Min.Y; y < m.frame.popup.Max.Y; y++ {
+		if _, ok := m.list.AccordionAt(y); ok {
+			margin.Y = y
+			break
+		}
+	}
+	if _, ok := m.list.AccordionAt(margin.Y); !ok {
+		t.Fatalf("fixture: no accordion at popup row %d (popup=%v)", margin.Y, m.frame.popup)
+	}
+
+	before := m.list.Render()
+	m.Update(tea.MouseMotionMsg(tea.Mouse{X: margin.X, Y: margin.Y}))
+	if m.list.Hovered() {
+		t.Fatal("hovering the blanked margin beside the popup hovered a hidden transcript row")
+	}
+
+	// Clicking the blanked margin dismisses the popup without toggling any hidden accordion.
+	m.Update(tea.MouseClickMsg(tea.Mouse{X: margin.X, Y: margin.Y, Button: tea.MouseLeft}))
+	if m.hasPendingAccordionToggle {
+		t.Fatal("clicking the blanked margin armed a hidden accordion toggle")
+	}
+	m.Update(tea.MouseReleaseMsg(tea.Mouse{X: margin.X, Y: margin.Y, Button: tea.MouseLeft}))
+	if m.editor.MenuOpen() {
+		t.Fatal("clicking the blanked margin did not dismiss the popup")
+	}
+	if m.list.Render() != before {
+		t.Fatal("clicking the blanked margin toggled a hidden transcript accordion")
 	}
 }

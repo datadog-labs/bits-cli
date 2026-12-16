@@ -156,7 +156,7 @@ func (m *Model) openEntityCard(hit chat.LinkHit) tea.Cmd {
 		return nil
 	}
 	c.anchor = hit
-	m.promptFocused = true
+	m.promptFocus = promptFocusEntityCard
 	m.editor.CloseMenu()
 	return m.showEntity(hit.Ref)
 }
@@ -166,7 +166,9 @@ func (m *Model) openEntityCard(hit chat.LinkHit) tea.Cmd {
 func (m *Model) closeEntityCard() {
 	if m.entityCard.open() {
 		m.entityCard.close()
-		m.promptFocused = false
+		if m.promptFocus == promptFocusEntityCard {
+			m.promptFocus = promptFocusNone
+		}
 	}
 }
 
@@ -201,7 +203,9 @@ func (m *Model) updateEntityCard(msg tea.Msg) (tea.Cmd, bool) {
 	// A key the card leaves unused while focused goes to the composer, which
 	// takes the keyboard back, so pgup or ctrl+d still work.
 	if _, key := msg.(tea.KeyPressMsg); (key && !used && c.focused) || !c.open() {
-		m.promptFocused = false
+		if m.promptFocus == promptFocusEntityCard {
+			m.promptFocus = promptFocusNone
+		}
 	}
 	return cmd, used
 }

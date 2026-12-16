@@ -310,3 +310,50 @@ func TestFollowUpsOfTheTaskThatFinishesLast(t *testing.T) {
 		}
 	})
 }
+
+// Passively hiding focused follow-ups (without a key going through
+// updateFollowUps) must clear promptFocus so they do not reappear focused.
+func TestFollowUpsPassiveHideClearsFocus(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		hide    func(*Model)
+		restore func(*Model)
+	}{
+		{
+			name:    "read-only",
+			hide:    func(m *Model) { m.state.ReadOnly = true },
+			restore: func(m *Model) { m.state.ReadOnly = false },
+		},
+		{
+			name:    "queued prompt",
+			hide:    func(m *Model) { m.state.Queued = []agent.QueuedPrompt{{ID: 1, Message: "later"}} },
+			restore: func(m *Model) { m.state.Queued = nil },
+		},
+		{
+			name:    "draft added",
+			hide:    func(m *Model) { m.editor.SetValue("draft") },
+			restore: func(m *Model) { m.editor.SetValue("") },
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := newFollowUpsModel(t, suggestScript)
+			m.Update(tea.KeyPressMsg{Code: tea.KeyTab})
+			if m.focus() != focusPrompt {
+				t.Fatalf("setup: focus = %v, want focusPrompt", m.focus())
+			}
+			tc.hide(m)
+			m.relayout()
+			if shownFollowUps(m) != nil || m.focus() != focusEditor {
+				t.Fatalf("while hidden: shown=%v focus=%v", shownFollowUps(m), m.focus())
+			}
+			tc.restore(m)
+			m.relayout()
+			if shownFollowUps(m) == nil {
+				t.Fatal("follow-ups did not reappear")
+			}
+			if m.focus() != focusEditor {
+				t.Fatalf("reappeared follow-ups kept stale focus: focus=%v promptFocus=%v", m.focus(), m.promptFocus)
+			}
+		})
+	}
+}

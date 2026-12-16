@@ -113,8 +113,8 @@ func TestWelcomeCursorCrossesListsAndEnterOpensCard(t *testing.T) {
 	}
 
 	press(tea.KeyEnter)
-	if !m.entityCard.open() || !m.promptFocused {
-		t.Fatalf("enter did not open focused entity card: open=%v focused=%v", m.entityCard.open(), m.promptFocused)
+	if !m.entityCard.open() || m.promptFocus != promptFocusEntityCard {
+		t.Fatalf("enter did not open focused entity card: open=%v focus=%v", m.entityCard.open(), m.promptFocus)
 	}
 	wantRef := cards.Ref{Kind: cards.Monitor, Key: "12345"}
 	if m.entityCard.page.ref != wantRef {
