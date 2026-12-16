@@ -49,7 +49,34 @@ type localClient struct {
 	closeOnce      sync.Once
 	// expired holds relay handles the server reported gone, including those
 	// detected by callbacks after Open has returned.
-	expired sync.Map
+	expired   sync.Map
+	restoreMu sync.Mutex
+	restores  map[restoreKey]*restoreCall
+	restoreWG sync.WaitGroup
+}
+
+type restoreKey struct {
+	conversationID string
+	messageID      string
+}
+
+// restoreCall shares one RestoreApp across concurrent operations on the same
+// saved app (such as Render and Open racing on a resumed conversation). Keeping
+// it until every active perform() releases it lets an Open arriving after
+// RestoreApp completes—while Render is still capturing—reuse the same relay.
+type restoreCall struct {
+	done     chan struct{}
+	cancel   context.CancelFunc
+	finished bool
+	refs     int // active callers waiting on or using this restored app
+	app      assistant.AppPayload
+	err      error
+}
+
+type restoreFunc func(ctx context.Context, conversationID, messageID string) (assistant.AppPayload, error)
+
+func (f restoreFunc) RestoreApp(ctx context.Context, conversationID, messageID string) (assistant.AppPayload, error) {
+	return f(ctx, conversationID, messageID)
 }
 
 // A frame can keep calling tools after presentation, so its relay session
@@ -153,8 +180,12 @@ func (c *localClient) perform(ctx context.Context, request Request, headless boo
 	tools := c.callLegacyTool
 	if request.LegacyWidget == nil {
 		// Restore before taking a viewer, which the restore would leave idle.
+		var release func()
 		var status Status
-		app, updated, status = c.loadForViewer(ctx, request)
+		app, updated, release, status = c.loadForViewer(ctx, request)
+		if release != nil {
+			defer release()
+		}
 		if status.Phase != Succeeded {
 			return Result{Status: status, App: updated}
 		}
@@ -233,7 +264,7 @@ func (c *localClient) perform(ctx context.Context, request Request, headless boo
 
 var expiredRelay = Status{Phase: Failed, Reason: "The visualization session expired."}
 
-func (c *localClient) loadForViewer(ctx context.Context, request Request) (assistant.AppPayload, *assistant.AppPayload, Status) {
+func (c *localClient) loadForViewer(ctx context.Context, request Request) (assistant.AppPayload, *assistant.AppPayload, func(), Status) {
 	// An app without a live relay session fails its tool calls: restore it for
 	// a new one.
 	_, gone := c.expired.Load(request.App.RelayHandle)
@@ -241,17 +272,134 @@ func (c *localClient) loadForViewer(ctx context.Context, request Request) (assis
 		if !request.CanRestore() {
 			if gone {
 				request.App.RelayHandle = ""
-				return assistant.AppPayload{}, &request.App, expiredRelay
+				return assistant.AppPayload{}, &request.App, nil, expiredRelay
 			}
-			return assistant.AppPayload{}, nil, notShown
+			return assistant.AppPayload{}, nil, nil, notShown
 		}
 		request.App.Result, request.App.RelayHandle = nil, ""
 	}
-	app, restored, status := load(ctx, c.api, request)
-	if status.Phase == Succeeded && app.RelayHandle == "" {
-		return assistant.AppPayload{}, restored, notShown
+	var release func()
+	api := restoreFunc(func(ctx context.Context, conversationID, messageID string) (assistant.AppPayload, error) {
+		var app assistant.AppPayload
+		var err error
+		app, release, err = c.restore(ctx, conversationID, messageID)
+		return app, err
+	})
+	app, restored, status := load(ctx, api, request)
+	if status.Phase != Succeeded {
+		if release != nil {
+			release()
+		}
+		return assistant.AppPayload{}, restored, nil, status
 	}
-	return app, restored, status
+	if app.RelayHandle == "" {
+		if release != nil {
+			release()
+		}
+		return assistant.AppPayload{}, restored, nil, notShown
+	}
+	return app, restored, release, status
+}
+
+func (c *localClient) restore(ctx context.Context, conversationID, messageID string) (assistant.AppPayload, func(), error) {
+	if err := ctx.Err(); err != nil {
+		return assistant.AppPayload{}, nil, err
+	}
+	key := restoreKey{conversationID: conversationID, messageID: messageID}
+
+	c.restoreMu.Lock()
+	if err := c.ctx.Err(); err != nil {
+		c.restoreMu.Unlock()
+		return assistant.AppPayload{}, nil, err
+	}
+	if c.restores == nil {
+		c.restores = make(map[restoreKey]*restoreCall)
+	}
+	call := c.restores[key]
+	if call != nil && call.finished {
+		if call.err != nil || call.app.RelayHandle == "" {
+			call = nil
+		} else if _, gone := c.expired.Load(call.app.RelayHandle); gone {
+			call = nil
+		} else {
+			call.refs++
+			app := call.app
+			c.restoreMu.Unlock()
+			return app, c.releaseRestore(key, call), nil
+		}
+	}
+	if call != nil {
+		call.refs++
+		c.restoreMu.Unlock()
+	} else {
+		callCtx, cancel := context.WithTimeout(c.ctx, 90*time.Second)
+		call = &restoreCall{
+			done:   make(chan struct{}),
+			cancel: cancel,
+			refs:   1,
+		}
+		c.restores[key] = call
+		api := c.api
+		c.restoreWG.Add(1)
+		c.restoreMu.Unlock()
+
+		go func() {
+			defer c.restoreWG.Done()
+			defer cancel()
+			app, err := api.RestoreApp(callCtx, conversationID, messageID)
+			c.restoreMu.Lock()
+			call.app, call.err = app, err
+			call.finished = true
+			if (err != nil || app.RelayHandle == "") && c.restores[key] == call {
+				delete(c.restores, key)
+			}
+			c.restoreMu.Unlock()
+			close(call.done)
+		}()
+	}
+
+	select {
+	case <-call.done:
+		c.restoreMu.Lock()
+		app, err := call.app, call.err
+		if err != nil {
+			call.refs--
+			if call.refs == 0 && c.restores[key] == call {
+				delete(c.restores, key)
+			}
+			c.restoreMu.Unlock()
+			return assistant.AppPayload{}, nil, err
+		}
+		c.restoreMu.Unlock()
+		return app, c.releaseRestore(key, call), nil
+	case <-ctx.Done():
+		c.restoreMu.Lock()
+		call.refs--
+		if call.refs == 0 {
+			if !call.finished {
+				call.cancel()
+			}
+			if c.restores[key] == call {
+				delete(c.restores, key)
+			}
+		}
+		c.restoreMu.Unlock()
+		return assistant.AppPayload{}, nil, ctx.Err()
+	}
+}
+
+func (c *localClient) releaseRestore(key restoreKey, call *restoreCall) func() {
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			c.restoreMu.Lock()
+			call.refs--
+			if call.refs == 0 && c.restores[key] == call {
+				delete(c.restores, key)
+			}
+			c.restoreMu.Unlock()
+		})
+	}
 }
 
 // relay sends an app's tool calls through its relay session.
@@ -301,7 +449,9 @@ func (c *localClient) Interactive() bool { return true }
 
 func (c *localClient) Close() error {
 	c.closeOnce.Do(func() {
+		c.restoreMu.Lock()
 		c.cancel()
+		c.restoreMu.Unlock()
 		// Drain every slot, including active operations as they return their viewers.
 		// Never close the channels: queued callers leave through context cancellation.
 		for _, pool := range []chan viewerSession{c.renderers, c.interactive} {
@@ -311,6 +461,7 @@ func (c *localClient) Close() error {
 				}
 			}
 		}
+		c.restoreWG.Wait()
 	})
 	return nil
 }

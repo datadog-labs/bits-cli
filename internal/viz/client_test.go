@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"image/png"
 	"os"
 	"runtime"
@@ -14,6 +15,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/datadog-labs/bits-cli/internal/assistant"
@@ -745,4 +747,464 @@ func TestUnrelayedAppIsNotShown(t *testing.T) {
 	if r := c.Open(context.Background(), app); r.Status != notShown {
 		t.Fatalf("open = %+v", r.Status)
 	}
+}
+
+type ctxRestoreAPI struct {
+	fakeAPI
+	restoreCtx func(ctx context.Context, conversationID, messageID string) (assistant.AppPayload, error)
+}
+
+func (a ctxRestoreAPI) RestoreApp(ctx context.Context, conversationID, messageID string) (assistant.AppPayload, error) {
+	return a.restoreCtx(ctx, conversationID, messageID)
+}
+
+func TestCoalescesConcurrentRestoreApp(t *testing.T) {
+	saved := Request{
+		App:            assistant.AppPayload{ResourceURI: DatavizURI, Restorable: true},
+		ConversationID: "conv",
+		MessageID:      "msg",
+	}
+
+	t.Run("render and open join blocked restore", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+
+			c := testClient(func(_, _ context.Context, _ bool, _ toolCaller) (viewer, error) {
+				return &fakeViewer{}, nil
+			})
+			defer func() { _ = c.Close() }()
+
+			entered := make(chan struct{})
+			release := make(chan struct{})
+			var restores atomic.Int32
+			c.api = ctxRestoreAPI{
+				restoreCtx: func(callCtx context.Context, _, _ string) (assistant.AppPayload, error) {
+					n := restores.Add(1)
+					if n == 1 {
+						close(entered)
+					}
+					select {
+					case <-release:
+						return assistant.AppPayload{
+							ResourceURI: DatavizURI,
+							Result:      json.RawMessage(`{"structuredContent":{}}`),
+							RelayHandle: fmt.Sprintf("relay-%d", n),
+							Restorable:  true,
+						}, nil
+					case <-callCtx.Done():
+						return assistant.AppPayload{}, callCtx.Err()
+					}
+				},
+			}
+
+			renderCh := make(chan Result, 1)
+			openCh := make(chan Result, 1)
+			go func() { renderCh <- c.Render(ctx, saved) }()
+			select {
+			case <-entered:
+			case r := <-renderCh:
+				t.Fatalf("render finished before restore entered: %+v", r)
+			case <-ctx.Done():
+				t.Fatal("timed out waiting for restore to enter")
+			}
+
+			go func() { openCh <- c.Open(ctx, saved) }()
+			synctest.Wait()
+
+			close(release)
+			var renderRes, openRes Result
+			select {
+			case renderRes = <-renderCh:
+			case <-ctx.Done():
+				t.Fatal("timed out waiting for render result")
+			}
+			select {
+			case openRes = <-openCh:
+			case <-ctx.Done():
+				t.Fatal("timed out waiting for open result")
+			}
+			if renderRes.Status.Phase != Succeeded || renderRes.App == nil || renderRes.App.RelayHandle != "relay-1" {
+				t.Fatalf("render = %+v, want Succeeded with relay-1", renderRes)
+			}
+			if openRes.Status.Phase != Succeeded || openRes.App == nil || openRes.App.RelayHandle != "relay-1" {
+				t.Fatalf("open = %+v, want Succeeded with relay-1", openRes)
+			}
+			if got := restores.Load(); got != 1 {
+				t.Fatalf("RestoreApp calls = %d, want 1", got)
+			}
+		})
+	})
+
+	t.Run("canceling one of two waiters leaves shared restore running", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+
+			c := testClient(func(_, _ context.Context, _ bool, _ toolCaller) (viewer, error) {
+				return &fakeViewer{}, nil
+			})
+			defer func() { _ = c.Close() }()
+
+			entered := make(chan struct{})
+			release := make(chan struct{})
+			var callCtxCanceled atomic.Bool
+			var restores atomic.Int32
+			c.api = ctxRestoreAPI{
+				restoreCtx: func(callCtx context.Context, _, _ string) (assistant.AppPayload, error) {
+					n := restores.Add(1)
+					if n == 1 {
+						close(entered)
+					}
+					select {
+					case <-release:
+						return assistant.AppPayload{
+							ResourceURI: DatavizURI,
+							Result:      json.RawMessage(`{"structuredContent":{}}`),
+							RelayHandle: fmt.Sprintf("relay-%d", n),
+							Restorable:  true,
+						}, nil
+					case <-callCtx.Done():
+						callCtxCanceled.Store(true)
+						return assistant.AppPayload{}, callCtx.Err()
+					}
+				},
+			}
+
+			firstCtx, cancelFirst := context.WithCancel(ctx)
+			defer cancelFirst()
+
+			firstCh := make(chan Result, 1)
+			secondCh := make(chan Result, 1)
+			go func() { firstCh <- c.Render(firstCtx, saved) }()
+			select {
+			case <-entered:
+			case r := <-firstCh:
+				t.Fatalf("first render finished before restore entered: %+v", r)
+			case <-ctx.Done():
+				t.Fatal("timed out waiting for restore to enter")
+			}
+
+			go func() { secondCh <- c.Open(ctx, saved) }()
+			synctest.Wait()
+
+			cancelFirst()
+			select {
+			case r := <-firstCh:
+				if r.Status.Phase != Canceled {
+					t.Fatalf("first caller = %+v, want Canceled", r.Status)
+				}
+			case <-ctx.Done():
+				t.Fatal("timed out waiting for first caller cancellation")
+			}
+			synctest.Wait()
+			if callCtxCanceled.Load() {
+				t.Fatal("shared restore callCtx was canceled while second waiter remained")
+			}
+
+			close(release)
+			select {
+			case r := <-secondCh:
+				if r.Status.Phase != Succeeded || r.App == nil || r.App.RelayHandle != "relay-1" {
+					t.Fatalf("second caller = %+v, want Succeeded with relay-1", r)
+				}
+			case <-ctx.Done():
+				t.Fatal("timed out waiting for second caller result")
+			}
+			if got := restores.Load(); got != 1 {
+				t.Fatalf("RestoreApp calls = %d, want 1", got)
+			}
+		})
+	})
+
+	t.Run("open during active render snapshot reuses single relay session", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+
+		snapshotEntered := make(chan struct{})
+		releaseSnapshot := make(chan struct{})
+		c := testClient(func(_, _ context.Context, headless bool, _ toolCaller) (viewer, error) {
+			if !headless {
+				return &fakeViewer{}, nil
+			}
+			return &fakeViewer{snapshotFn: func(ctx context.Context) ([]byte, error) {
+				close(snapshotEntered)
+				select {
+				case <-releaseSnapshot:
+					return imageBytes(), nil
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
+			}}, nil
+		})
+		defer func() { _ = c.Close() }()
+
+		var restores atomic.Int32
+		c.api = fakeAPI{
+			restore: func(conversationID, messageID string) (assistant.AppPayload, error) {
+				n := restores.Add(1)
+				return assistant.AppPayload{
+					ResourceURI: DatavizURI,
+					Result:      json.RawMessage(`{"structuredContent":{}}`),
+					RelayHandle: fmt.Sprintf("relay-%d", n),
+					Restorable:  true,
+				}, nil
+			},
+		}
+
+		ctrl := NewController(c, saved)
+		defer ctrl.Close()
+		renderTask := ctrl.Render(ctx)
+		openTask := ctrl.Open(ctx)
+
+		renderDone := make(chan Completion, 1)
+		go func() { renderDone <- renderTask() }()
+		select {
+		case <-snapshotEntered:
+		case done := <-renderDone:
+			t.Fatalf("render finished before snapshot entered: %+v", done)
+		case <-ctx.Done():
+			t.Fatal("timed out waiting for snapshot to enter")
+		}
+
+		// Open runs while Render is still capturing its PNG: it must reuse
+		// Render's restored relay without firing a second RestoreApp.
+		openCompletion := openTask()
+		if !ctrl.Apply(openCompletion) {
+			t.Fatal("open completion rejected")
+		}
+		if ctrl.State().Open.Phase != Succeeded || ctrl.App().RelayHandle != "relay-1" {
+			t.Fatalf("after open: state=%+v app=%+v", ctrl.State().Open, ctrl.App())
+		}
+
+		close(releaseSnapshot)
+		select {
+		case done := <-renderDone:
+			if !ctrl.Apply(done) {
+				t.Fatal("render completion rejected")
+			}
+		case <-ctx.Done():
+			t.Fatal("timed out waiting for render completion")
+		}
+		if ctrl.State().Render.Phase != Succeeded || ctrl.App().RelayHandle != "relay-1" {
+			t.Fatalf("after render: state=%+v app=%+v", ctrl.State().Render, ctrl.App())
+		}
+		if got := restores.Load(); got != 1 {
+			t.Fatalf("RestoreApp calls = %d, want 1", got)
+		}
+	})
+
+	t.Run("canceling sole waiter aborts in-flight restore", func(t *testing.T) {
+		timeoutCtx, timeoutCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer timeoutCancel()
+
+		c := testClient(func(_, _ context.Context, _ bool, _ toolCaller) (viewer, error) {
+			return &fakeViewer{}, nil
+		})
+		defer func() { _ = c.Close() }()
+
+		entered := make(chan struct{})
+		canceled := make(chan struct{})
+		var restores atomic.Int32
+		c.api = ctxRestoreAPI{
+			restoreCtx: func(ctx context.Context, _, _ string) (assistant.AppPayload, error) {
+				if restores.Add(1) == 1 {
+					close(entered)
+					<-ctx.Done()
+					close(canceled)
+					return assistant.AppPayload{}, ctx.Err()
+				}
+				return assistant.AppPayload{
+					ResourceURI: DatavizURI,
+					Result:      json.RawMessage(`{"structuredContent":{}}`),
+					RelayHandle: "relay-2",
+					Restorable:  true,
+				}, nil
+			},
+		}
+
+		ctx, cancel := context.WithCancel(timeoutCtx)
+		defer cancel()
+		resultCh := make(chan Result, 1)
+		go func() { resultCh <- c.Render(ctx, saved) }()
+		select {
+		case <-entered:
+		case r := <-resultCh:
+			t.Fatalf("render finished before restore entered: %+v", r)
+		case <-timeoutCtx.Done():
+			t.Fatal("timed out waiting for restore to enter")
+		}
+		cancel()
+		select {
+		case <-canceled:
+		case <-timeoutCtx.Done():
+			t.Fatal("timed out waiting for restore cancellation")
+		}
+		select {
+		case r := <-resultCh:
+			if r.Status.Phase != Canceled {
+				t.Fatalf("canceled render = %+v, want Canceled", r.Status)
+			}
+		case <-timeoutCtx.Done():
+			t.Fatal("timed out waiting for canceled render result")
+		}
+		// A subsequent call starts a fresh restore.
+		if r := c.Render(timeoutCtx, saved); r.Status.Phase != Succeeded || r.App == nil || r.App.RelayHandle != "relay-2" {
+			t.Fatalf("retry render = %+v", r)
+		}
+		if got := restores.Load(); got != 2 {
+			t.Fatalf("RestoreApp calls = %d, want 2", got)
+		}
+	})
+
+	t.Run("expired relay during active render triggers fresh restore for open", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+
+		expiredInRender := make(chan struct{})
+		releaseSnapshot := make(chan struct{})
+		c := testClient(func(_, _ context.Context, headless bool, tools toolCaller) (viewer, error) {
+			if !headless {
+				return &fakeViewer{}, nil
+			}
+			return &fakeViewer{snapshotFn: func(ctx context.Context) ([]byte, error) {
+				if _, err := tools(ctx, "_dd_wfd", nil); !errors.Is(err, assistant.ErrGone) {
+					t.Errorf("tool call err = %v, want ErrGone", err)
+				}
+				close(expiredInRender)
+				select {
+				case <-releaseSnapshot:
+					return imageBytes(), nil
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
+			}}, nil
+		})
+		defer func() { _ = c.Close() }()
+
+		var restores atomic.Int32
+		c.api = fakeAPI{
+			restore: func(_, _ string) (assistant.AppPayload, error) {
+				n := restores.Add(1)
+				return assistant.AppPayload{
+					ResourceURI: DatavizURI,
+					Result:      json.RawMessage(`{"structuredContent":{}}`),
+					RelayHandle: fmt.Sprintf("relay-%d", n),
+					Restorable:  true,
+				}, nil
+			},
+			call: func(_ context.Context, handle, _ string, _ json.RawMessage) (json.RawMessage, error) {
+				if handle == "relay-1" {
+					return nil, assistant.ErrGone
+				}
+				return json.RawMessage(`{}`), nil
+			},
+		}
+
+		renderCh := make(chan Result, 1)
+		go func() { renderCh <- c.Render(ctx, saved) }()
+		select {
+		case <-expiredInRender:
+		case r := <-renderCh:
+			t.Fatalf("render finished before relay expired: %+v", r)
+		case <-ctx.Done():
+			t.Fatal("timed out waiting for relay expiry in render")
+		}
+
+		openResult := c.Open(ctx, saved)
+		if openResult.Status.Phase != Succeeded || openResult.App == nil || openResult.App.RelayHandle != "relay-2" {
+			t.Fatalf("open after expiry = %+v", openResult)
+		}
+		close(releaseSnapshot)
+		select {
+		case renderResult := <-renderCh:
+			if renderResult.Status.Phase != Failed || renderResult.Status.Retry != RetryAllowed {
+				t.Fatalf("expired render = %+v", renderResult.Status)
+			}
+		case <-ctx.Done():
+			t.Fatal("timed out waiting for render result")
+		}
+		if got := restores.Load(); got != 2 {
+			t.Fatalf("RestoreApp calls = %d, want 2", got)
+		}
+	})
+}
+
+func TestCloseWaitsForInFlightRestoreApp(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+
+		c := testClient(func(_, _ context.Context, _ bool, _ toolCaller) (viewer, error) {
+			return &fakeViewer{}, nil
+		})
+
+		entered := make(chan struct{})
+		canceled := make(chan struct{})
+		release := make(chan struct{})
+		exited := make(chan struct{})
+		c.api = ctxRestoreAPI{
+			restoreCtx: func(callCtx context.Context, _, _ string) (assistant.AppPayload, error) {
+				defer close(exited)
+				close(entered)
+				<-callCtx.Done()
+				close(canceled)
+				<-release
+				return assistant.AppPayload{}, callCtx.Err()
+			},
+		}
+
+		saved := Request{
+			App:            assistant.AppPayload{ResourceURI: DatavizURI, Restorable: true},
+			ConversationID: "conv",
+			MessageID:      "msg",
+		}
+		renderCh := make(chan Result, 1)
+		go func() { renderCh <- c.Render(ctx, saved) }()
+		select {
+		case <-entered:
+		case r := <-renderCh:
+			t.Fatalf("render finished before restore entered: %+v", r)
+		case <-ctx.Done():
+			t.Fatal("timed out waiting for restore to enter")
+		}
+
+		closeDone := make(chan error, 1)
+		go func() { closeDone <- c.Close() }()
+
+		select {
+		case <-canceled:
+		case <-ctx.Done():
+			t.Fatal("timed out waiting for Close to cancel RestoreApp")
+		}
+		synctest.Wait()
+		select {
+		case err := <-closeDone:
+			t.Fatalf("Close returned (%v) while RestoreApp goroutine was still running", err)
+		default:
+		}
+
+		close(release)
+		select {
+		case err := <-closeDone:
+			if err != nil {
+				t.Fatalf("Close() = %v", err)
+			}
+		case <-ctx.Done():
+			t.Fatal("timed out waiting for Close to return")
+		}
+		select {
+		case <-exited:
+		default:
+			t.Fatal("Close returned before RestoreApp goroutine exited")
+		}
+		select {
+		case r := <-renderCh:
+			if r.Status.Phase != Canceled {
+				t.Fatalf("render = %+v, want Canceled", r.Status)
+			}
+		case <-ctx.Done():
+			t.Fatal("timed out waiting for render result")
+		}
+	})
 }
