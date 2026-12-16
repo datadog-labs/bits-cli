@@ -172,3 +172,59 @@ func TestSafeReplaceReadOnlyTarget(t *testing.T) {
 		t.Fatalf("error = %v, content = %q; want the read-only target named and kept", err, got)
 	}
 }
+
+func TestSafeReplaceCanceledContext(t *testing.T) {
+	cases := []struct {
+		name     string
+		relPath  string
+		existing string
+	}{
+		{name: "missing parent directories are not created", relPath: "newdir/sub/out.txt"},
+		{name: "existing file is untouched", relPath: "existing.txt", existing: "before"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if tc.existing != "" {
+				if err := os.WriteFile(filepath.Join(dir, tc.relPath), []byte(tc.existing), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			r, err := os.OpenRoot(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				if err := r.Close(); err != nil {
+					t.Error(err)
+				}
+			})
+
+			ctx, cancel := context.WithCancel(context.Background())
+			cancel()
+			if err := safeReplace(ctx, r, tc.relPath, []byte("after")); !errors.Is(err, context.Canceled) {
+				t.Fatalf("safeReplace error = %v, want context.Canceled", err)
+			}
+			if tc.existing != "" {
+				got, err := os.ReadFile(filepath.Join(dir, tc.relPath))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if string(got) != tc.existing {
+					t.Fatalf("content = %q, want %q", got, tc.existing)
+				}
+			}
+			entries, err := os.ReadDir(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantEntries := 0
+			if tc.existing != "" {
+				wantEntries = 1
+			}
+			if len(entries) != wantEntries {
+				t.Fatalf("entries = %v, want %d entry", entries, wantEntries)
+			}
+		})
+	}
+}

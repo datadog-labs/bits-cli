@@ -74,6 +74,9 @@ func writeFileHandler(r *os.Root, root string, locker *mutationLocker) agent.Too
 			}
 		}
 		before, enc := captureEditorSnapshot(ctx, r, filePath)
+		if err := ctx.Err(); err != nil {
+			return agent.ToolResult{}, err
+		}
 
 		// An overwrite keeps the file's encoding, which the content cannot
 		// express.

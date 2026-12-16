@@ -56,13 +56,18 @@ const tmpFilePrefix = ".bits-tmp."
 // content is fully on disk. When the target already exists as a regular file,
 // its permission bits are preserved.
 //
-// ctx is checked immediately before the rename, the sole irreversible step, so
-// a cancellation observed after the caller's gate does not commit the write.
+// ctx is checked before creating directories or temporary files, and again
+// immediately before the rename, the sole irreversible step, so a cancellation
+// observed after the caller's gate neither leaves empty directories behind nor
+// commits the write.
 //
 // A new file honors the process umask (like a normal create); overwriting an
 // existing regular file preserves its exact permission bits, since umask
 // governs creation, not edits.
 func safeReplace(ctx context.Context, r *os.Root, relPath string, data []byte) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	dir := path.Dir(relPath)
 	if dir != "." {
 		if err := r.MkdirAll(dir, 0o755); err != nil {
