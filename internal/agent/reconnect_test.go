@@ -465,6 +465,22 @@ func TestReplaceTurn(t *testing.T) {
 			want:   []string{"earlier", "earlier answer", "prompt", "startBackgroundTask:started"},
 			anchor: "startBackgroundTask:started",
 		},
+		{
+			name: "interrupted streamed tool input clears preview",
+			live: []assistant.Message{
+				assistant.AssistantMessage("start-1", assistant.Content{
+					Type: assistant.ContentToolCallStarted,
+					Tool: &assistant.ToolPayload{ToolCallID: "c1", ToolName: "write_file", IsClientSide: true, HasClientSide: true},
+				}),
+				assistant.AssistantMessage("delta-1", assistant.Content{
+					Type: assistant.ContentToolCallInputDelta,
+					Tool: &assistant.ToolPayload{ToolCallID: "c1", PartialJSON: `{"path":"a.go"`},
+				}),
+			},
+			replay: []assistant.Message{text("saved-1", "recovered")},
+			want:   []string{"earlier", "earlier answer", "prompt", "recovered"},
+			anchor: "recovered",
+		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			tr := NewTranscript()
@@ -488,6 +504,9 @@ func TestReplaceTurn(t *testing.T) {
 					tr.AppendMessage(msg)
 				}
 			})
+			if len(tr.inputPreviews) != 0 {
+				t.Fatalf("inputPreviews = %v, want empty after replaceTurn", tr.inputPreviews)
+			}
 			var got []string
 			for i, b := range tr.Blocks() {
 				got = append(got, blockText(b))

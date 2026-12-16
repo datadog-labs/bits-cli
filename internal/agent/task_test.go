@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"sync"
 	"testing"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/datadog-labs/bits-cli/internal/assistant"
+	"github.com/datadog-labs/bits-cli/internal/auth"
 	"github.com/datadog-labs/bits-cli/internal/tools/spec"
 )
 
@@ -26,11 +28,14 @@ type taskBackend struct {
 	live        chan assistant.Message
 	// liveByTask streams a task's live messages apart, when it lists the task.
 	liveByTask map[string]chan assistant.Message
+	refreshes  bool
 
 	mu    sync.Mutex
 	calls []string    // "conversation/task" per attachment
 	at    []time.Time // when each attachment started
 }
+
+func (b *taskBackend) RefreshesCredentials() bool { return b.refreshes }
 
 func (b *taskBackend) Subscribe(ctx context.Context, conversation string, opts assistant.SubscribeOptions, fn func(assistant.Message) error) error {
 	b.mu.Lock()
@@ -320,15 +325,69 @@ func TestTaskBacksOffAStreamThatFailsOnceLive(t *testing.T) {
 	})
 }
 
-func TestTaskObservationStopsWhenTheServerRefusesIt(t *testing.T) {
-	notFound := &assistant.APIError{StatusCode: 404}
-	backend := &taskBackend{attachments: [][]assistant.Message{{}}, errs: []error{notFound}}
-	e, events := newTaskEngine(t, backend)
+func TestTaskObservationRetryPolicy(t *testing.T) {
+	doneAttachment := []assistant.Message{updateMsg("u1", "final", "done"), taskEnded}
+	for _, tt := range []struct {
+		name        string
+		err         error
+		refreshes   bool
+		wantStatus  TaskStatus
+		wantRetries int
+		wantGap     time.Duration
+	}{
+		{name: "not found", err: &assistant.APIError{StatusCode: http.StatusNotFound}, wantStatus: TaskFailed},
+		{name: "bad request", err: &assistant.APIError{StatusCode: http.StatusBadRequest}, wantStatus: TaskFailed},
+		{name: "forbidden", err: &assistant.APIError{StatusCode: http.StatusForbidden}, wantStatus: TaskFailed},
+		{name: "rejected API keys", err: &assistant.APIError{StatusCode: http.StatusUnauthorized}, wantStatus: TaskFailed},
+		{name: "reauth required", err: fmt.Errorf("refresh: %w", auth.ErrReauthRequired), refreshes: true, wantStatus: TaskFailed},
+		{name: "session replaced", err: fmt.Errorf("refresh: %w", auth.ErrSessionReplaced), refreshes: true, wantStatus: TaskFailed},
+		{name: "stream rejected", err: fmt.Errorf("%w: missing header", assistant.ErrStreamRejected), wantStatus: TaskFailed},
+		{
+			name:        "refreshable unauthorized retries",
+			err:         &assistant.APIError{StatusCode: http.StatusUnauthorized},
+			refreshes:   true,
+			wantStatus:  TaskDone,
+			wantRetries: 1,
+			wantGap:     time.Second,
+		},
+		{
+			name:        "honors Retry-After",
+			err:         &assistant.APIError{StatusCode: http.StatusTooManyRequests, RetryAfter: 15 * time.Second},
+			wantStatus:  TaskDone,
+			wantRetries: 1,
+			wantGap:     15 * time.Second,
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				backend := &taskBackend{
+					attachments: [][]assistant.Message{{}, doneAttachment},
+					errs:        []error{tt.err},
+					refreshes:   tt.refreshes,
+				}
+				e, events := newTaskEngine(t, backend)
 
-	collect(turnEvents(e, context.Background(), TurnInput{Message: "investigate"}))
-	task := waitTasks(t, events, taskEnds)[0]
-	if task.Status != TaskFailed || !errors.Is(task.Err, notFound) {
-		t.Errorf("task = %+v, want failed with the refusal", task)
+				collect(turnEvents(e, context.Background(), TurnInput{Message: "investigate"}))
+				task := waitTasks(t, events, taskEnds)[0]
+				if task.Status != tt.wantStatus {
+					t.Fatalf("status = %v, want %v (err = %v)", task.Status, tt.wantStatus, task.Err)
+				}
+				if tt.wantStatus == TaskFailed && !errors.Is(task.Err, tt.err) {
+					t.Fatalf("err = %v, want %v", task.Err, tt.err)
+				}
+				if got := len(backend.attached()); got != tt.wantRetries+1 {
+					t.Fatalf("attachments = %d, want %d", got, tt.wantRetries+1)
+				}
+				if tt.wantGap > 0 {
+					backend.mu.Lock()
+					gap := backend.at[1].Sub(backend.at[0])
+					backend.mu.Unlock()
+					if gap != tt.wantGap {
+						t.Fatalf("retry gap = %s, want %s", gap, tt.wantGap)
+					}
+				}
+			})
+		})
 	}
 }
 

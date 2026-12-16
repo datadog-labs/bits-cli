@@ -263,6 +263,9 @@ func (t *Transcript) replaceTurn(refold func()) map[BlockID]BlockID {
 	t.blocks = t.blocks[:start]
 	for _, b := range removed {
 		delete(t.index, b.ID)
+		if id := b.ToolCallID(); id != "" {
+			delete(t.inputPreviews, id)
+		}
 	}
 	t.hasOpen, t.accumulator, t.accumulatorID = false, nil, BlockID{}
 	refold()

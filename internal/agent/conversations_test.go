@@ -419,6 +419,99 @@ func TestConversationLoadIgnoresActiveTurnButInstallRejectsIt(t *testing.T) {
 	}
 }
 
+func TestConversationChangeClearsSessionGrantsAndKeepsPermissionsMode(t *testing.T) {
+	tests := []struct {
+		name         string
+		change       func(*Engine) error
+		wantPrevious string
+	}{
+		{
+			name:         "new conversation",
+			change:       func(e *Engine) error { return e.NewConversation() },
+			wantPrevious: "first",
+		},
+		{
+			name: "install conversation",
+			change: func(e *Engine) error {
+				return e.InstallConversation(context.Background(), &Conversation{
+					id:         testConversationID,
+					transcript: NewTranscript(),
+				})
+			},
+			wantPrevious: "",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			backend := &scriptBackend{
+				rounds: [][]assistant.Message{
+					{clientCallMsg("write-1", "write", `{}`)},
+					{textMsg("a1", "first done")},
+					{clientCallMsg("write-2", "write", `{}`)},
+					{textMsg("a2", "second done")},
+				},
+			}
+			e := New(backend, Config{ConversationID: "first"})
+			defer e.Close()
+			tools := writeTools(t, true, written)
+
+			granted := false
+			events := drain(t, e, TurnInput{Message: "first", Tools: tools}, func(ev Event) {
+				if granted {
+					return
+				}
+				for _, b := range ev.State.PendingApprovals() {
+					if b.ToolCallID() == "write-1" {
+						granted = true
+						if err := e.GrantSessionFor("write-1"); err != nil {
+							t.Errorf("GrantSessionFor: %v", err)
+						}
+					}
+				}
+			})
+			if !granted || events[len(events)-1].Kind != EventDone {
+				t.Fatalf("first turn granted=%v events=%v", granted, kinds(events))
+			}
+
+			if err := tt.change(e); err != nil {
+				t.Fatal(err)
+			}
+			if got := e.PreviousConversationID(); got != tt.wantPrevious {
+				t.Fatalf("PreviousConversationID() = %q, want %q", got, tt.wantPrevious)
+			}
+
+			askedAgain := false
+			events = drain(t, e, TurnInput{Message: "second", Tools: tools}, func(ev Event) {
+				if askedAgain {
+					return
+				}
+				for _, b := range ev.State.PendingApprovals() {
+					if b.ToolCallID() == "write-2" {
+						askedAgain = true
+						if err := e.Decide("write-2", ApprovalAllowOnce); err != nil {
+							t.Errorf("Decide: %v", err)
+						}
+					}
+				}
+			})
+			if !askedAgain || events[len(events)-1].Kind != EventDone {
+				t.Fatalf("second turn askedAgain=%v events=%v, want session grant cleared", askedAgain, kinds(events))
+			}
+
+			// PermissionsMode is session-scoped and survives conversation changes.
+			if err := e.SetPermissionsMode(ModeSkipPermissions); err != nil {
+				t.Fatal(err)
+			}
+			if err := tt.change(e); err != nil {
+				t.Fatal(err)
+			}
+			if got := e.PermissionsMode(); got != ModeSkipPermissions {
+				t.Fatalf("PermissionsMode() = %q, want %q", got, ModeSkipPermissions)
+			}
+		})
+	}
+}
+
 // This opt-in test proves the engine reset contract against the real Assistant
 // API: no explicit create call is needed, the next turn gets a distinct ID, and
 // both persisted conversations remain independently loadable. Both disposable
