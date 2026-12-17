@@ -332,8 +332,21 @@ func (c *Client) newRequest(ctx context.Context, method, path string, body any) 
 	deleteManagedHeaders(req.Header)
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Datadog-Bits-Surface", "cli")
+	// A custom User-Agent stands for another client, so the terminal headers,
+	// which repeat our User-Agent tokens one fact per header for backend
+	// metrics, go only with the User-Agent built here.
 	if req.Header.Get("User-Agent") == "" {
-		req.Header.Set("User-Agent", UserAgent())
+		env := terminal.Detect(os.Getenv)
+		req.Header.Set("User-Agent", userAgent(env))
+		if env.Terminal != "" {
+			req.Header.Set("X-Datadog-Bits-Cli-Terminal", env.Terminal)
+		}
+		if env.Multiplexer != "" {
+			req.Header.Set("X-Datadog-Bits-Cli-Multiplexer", env.Multiplexer)
+		}
+		if env.SSH {
+			req.Header.Set("X-Datadog-Bits-Cli-Remote", "ssh")
+		}
 	}
 	if c.TokenSource != nil {
 		token, err := c.TokenSource.AccessToken(ctx)

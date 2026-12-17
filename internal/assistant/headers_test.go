@@ -4,7 +4,9 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"os"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -77,6 +79,7 @@ func TestParseCustomHeadersRejectsManagedHeaders(t *testing.T) {
 		"DD-APPLICATION-KEY=leak",
 		"content-type=text/plain",
 		"x-datadog-bits-surface=browser",
+		"X-Datadog-Bits-Cli-Terminal=spoofed",
 		// Go sends the host from the request URL, so accepting this would be a
 		// silent no-op.
 		"host=backend.example",
@@ -145,4 +148,50 @@ func TestManagedHeadersWinOverUnvalidatedCustomHeaders(t *testing.T) {
 		"Dd-Api-Key":    {"attacker"},
 	}
 	_, _ = c.CurrentUser(context.Background())
+}
+
+// The terminal headers carry only what the environment says: absent when it
+// identifies nothing, even if a custom header bypassed ParseCustomHeaders, and
+// absent beside a custom User-Agent, which stands for another client.
+func TestRequestCarriesTerminalHeaders(t *testing.T) {
+	ghosttyTmuxSSH := map[string]string{"TERM": "tmux-256color", "TERM_PROGRAM": "tmux", "TMUX": "/tmp/tmux-501/default,1,0", "GHOSTTY_RESOURCES_DIR": "/Applications/Ghostty.app/Contents/Resources/ghostty", "SSH_TTY": "/dev/pts/0"}
+	for name, tc := range map[string]struct {
+		env       map[string]string
+		userAgent string
+		want      map[string]string
+	}{
+		"custom user agent": {env: ghosttyTmuxSSH, userAgent: "other-client/1.0", want: map[string]string{}},
+		"unidentified":      {env: map[string]string{}, want: map[string]string{}},
+		"ghostty in tmux over ssh": {
+			env:  ghosttyTmuxSSH,
+			want: map[string]string{"X-Datadog-Bits-Cli-Terminal": "ghostty", "X-Datadog-Bits-Cli-Multiplexer": "tmux", "X-Datadog-Bits-Cli-Remote": "ssh"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			for _, kv := range os.Environ() {
+				// Windows lists per-drive directories as =C:=C:\dir, with no key.
+				if key, _, _ := strings.Cut(kv, "="); key != "" {
+					t.Setenv(key, "")
+				}
+			}
+			for key, value := range tc.env {
+				t.Setenv(key, value)
+			}
+			c := testClient(t, func(w http.ResponseWriter, r *http.Request) {
+				for _, header := range []string{"X-Datadog-Bits-Cli-Terminal", "X-Datadog-Bits-Cli-Multiplexer", "X-Datadog-Bits-Cli-Remote"} {
+					if got := r.Header.Get(header); got != tc.want[header] {
+						t.Errorf("%s = %q, want %q", header, got, tc.want[header])
+					}
+				}
+				_, _ = fmt.Fprint(w, `{"data":{"id":"u","type":"user","attributes":{}}}`)
+			})
+			c.CustomHeaders = http.Header{"X-Datadog-Bits-Cli-Terminal": {"spoofed"}}
+			if tc.userAgent != "" {
+				c.CustomHeaders.Set("User-Agent", tc.userAgent)
+			}
+			if _, err := c.CurrentUser(context.Background()); err != nil {
+				t.Fatalf("CurrentUser: %v", err)
+			}
+		})
+	}
 }
