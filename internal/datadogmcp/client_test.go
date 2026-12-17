@@ -35,6 +35,9 @@ func TestAuthTransport(t *testing.T) {
 			transport.token = source
 		}
 		transport.next = transportFunc(func(r *http.Request) (*http.Response, error) {
+			if r.Header.Get("User-Agent") != assistant.UserAgent() {
+				t.Fatalf("User-Agent = %q, want %q", r.Header.Get("User-Agent"), assistant.UserAgent())
+			}
 			if oauth {
 				if r.Header.Get("Authorization") != "Bearer test-token" || r.Header.Get("DD-API-KEY") != "" {
 					t.Fatal("incorrect OAuth headers")

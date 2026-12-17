@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -18,7 +19,9 @@ import (
 	"time"
 	"uuid"
 
+	"github.com/datadog-labs/bits-cli/internal/terminal"
 	"github.com/datadog-labs/bits-cli/internal/textsafe"
+	"github.com/datadog-labs/bits-cli/internal/version"
 )
 
 // testConversationID names the conversation of a test turn.
@@ -1238,8 +1241,9 @@ func TestNewRequest_SetsOAuthBearerWithoutAPIKeys(t *testing.T) {
 }
 
 func TestNewRequest_SetsHeaders(t *testing.T) {
-	var gotAPI, gotApp, gotContentType, gotSurface string
+	var gotAPI, gotApp, gotContentType, gotSurface, gotUserAgent string
 	c := testClient(t, func(w http.ResponseWriter, r *http.Request) {
+		gotUserAgent = r.Header.Get("User-Agent")
 		gotAPI = r.Header.Get("DD-API-KEY")
 		gotApp = r.Header.Get("DD-APPLICATION-KEY")
 		gotContentType = r.Header.Get("Content-Type")
@@ -1258,6 +1262,33 @@ func TestNewRequest_SetsHeaders(t *testing.T) {
 	}
 	if gotSurface != "cli" {
 		t.Errorf("X-Datadog-Bits-Surface = %q, want cli", gotSurface)
+	}
+	if gotUserAgent != UserAgent() {
+		t.Errorf("User-Agent = %q, want %q", gotUserAgent, UserAgent())
+	}
+}
+
+// The backend reads the product before the first space, so an unidentified
+// terminal sends exactly what earlier releases did.
+func TestUserAgent(t *testing.T) {
+	legacy := fmt.Sprintf("bits-cli/%s (%s/%s)", version.Build(), runtime.GOOS, runtime.GOARCH)
+	for name, tc := range map[string]struct {
+		env  terminal.Env
+		want string
+	}{
+		"unidentified": {env: terminal.Env{}, want: legacy},
+		"terminal":     {env: terminal.Env{Terminal: "rex"}, want: legacy + " term/rex"},
+		"every dimension": {
+			env:  terminal.Env{Terminal: "ghostty", Multiplexer: "tmux", SSH: true},
+			want: legacy + " term/ghostty mux/tmux ssh",
+		},
+		"ssh only": {env: terminal.Env{SSH: true}, want: legacy + " ssh"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := userAgent(tc.env); got != tc.want {
+				t.Fatalf("userAgent() = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
 

@@ -205,7 +205,7 @@ type mcpAuthTransport struct {
 
 func (t *mcpAuthTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	req = req.Clone(req.Context())
-	req.Header.Set("User-Agent", "bits-cli/"+version.Build())
+	req.Header.Set("User-Agent", assistant.UserAgent())
 	req.Header.Set("X-Datadog-MCP-Referrer-Name", "bits-cli")
 	req.Header.Set("X-Datadog-MCP-Referrer-Version", version.Build())
 	if t.token != nil {
