@@ -358,21 +358,6 @@ func TestAppleScriptString(t *testing.T) {
 	}
 }
 
-func TestTerminalFor(t *testing.T) {
-	cases := []struct{ termProgram, want string }{
-		{"iTerm.app", iTerm2},
-		{"Apple_Terminal", appleTerminal},
-		{"tmux", ""},
-		{"vscode", ""},
-		{"", ""},
-	}
-	for _, tc := range cases {
-		if got := terminalFor(tc.termProgram); got != tc.want {
-			t.Errorf("terminalFor(%q) = %q, want %q", tc.termProgram, got, tc.want)
-		}
-	}
-}
-
 func TestInfoPlist(t *testing.T) {
 	got := infoPlist(1)
 	path := filepath.Join("testdata", "Info.plist")

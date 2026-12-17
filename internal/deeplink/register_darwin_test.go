@@ -413,3 +413,28 @@ func logLaunchServices(t *testing.T) []string {
 	t.Logf("%d Launch Services records mention the handler", len(records))
 	return records
 }
+
+func TestLinkTerminal(t *testing.T) {
+	for name, tc := range map[string]struct {
+		env  map[string]string
+		want string
+	}{
+		"terminal": {env: map[string]string{"TERM_PROGRAM": "Apple_Terminal"}, want: appleTerminal},
+		"iterm2":   {env: map[string]string{"TERM_PROGRAM": "iTerm.app"}, want: iTerm2},
+		// Screen keeps TERM_PROGRAM; tmux replaces it, leaving markers that may
+		// name the terminal its server started in.
+		"iterm2 in screen":      {env: map[string]string{"TERM_PROGRAM": "iTerm.app", "STY": "123.ttys000.host"}, want: iTerm2},
+		"iterm2 marker in tmux": {env: map[string]string{"TERM_PROGRAM": "tmux", "ITERM_SESSION_ID": "w0t0p0:ABC"}, want: ""},
+		"iterm2 kitty terminfo": {env: map[string]string{"TERM_PROGRAM": "iTerm.app", "TERM": "xterm-kitty"}, want: iTerm2},
+		"unknown":               {env: map[string]string{"TERM_PROGRAM": "vscode"}, want: ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			for key, value := range tc.env {
+				t.Setenv(key, value)
+			}
+			if got := linkTerminal(); got != tc.want {
+				t.Fatalf("linkTerminal() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}

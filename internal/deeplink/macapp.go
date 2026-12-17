@@ -181,24 +181,6 @@ func validShell(shell, etcShells string) bool {
 	return false
 }
 
-// terminalFor maps TERM_PROGRAM to the terminal links open in:
-//
-//	iTerm.app      → iTerm2
-//	Apple_Terminal → Terminal
-//	anything else  → "", which keeps the previous terminal (Terminal at first)
-//
-// NOTE: a first registration from an unknown terminal stamps "", so a later
-// chat in Terminal rebuilds the same applet once.
-func terminalFor(termProgram string) string {
-	switch termProgram {
-	case "iTerm.app":
-		return iTerm2
-	case "Apple_Terminal":
-		return appleTerminal
-	}
-	return ""
-}
-
 // handlerScript is the applet's source. It never echoes a refused link, which
 // comes from outside and may be crafted to mislead, and opens no terminal for
 // it or once bits is gone, which would only show a shell error. The -- keeps a
