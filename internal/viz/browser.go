@@ -1,13 +1,26 @@
 package viz
 
 import (
+	"cmp"
+	"context"
+	"errors"
 	"fmt"
+	"log/slog"
 	"os"
+	"os/exec"
 	"path"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
+	"sync"
+	"syscall"
+	"time"
 
+	"github.com/chromedp/cdproto/cdp"
+	"github.com/chromedp/cdproto/fetch"
+	"github.com/chromedp/cdproto/network"
+	"github.com/chromedp/cdproto/target"
 	"github.com/chromedp/chromedp"
 )
 
@@ -250,4 +263,411 @@ func browserEnv(goos string, lookup func(string) (string, bool)) []string {
 		}
 	}
 	return env
+}
+
+// launchOptions let tests trust a local TLS fixture server.
+type launchOptions struct {
+	extraTrustedSuffixes []string
+	ignoreCertErrors     bool
+}
+
+// workers runs goroutines that a CDP event listener must not block on, and
+// joins them on stop.
+type workers struct {
+	mu      sync.Mutex
+	stopped bool
+	wg      sync.WaitGroup
+}
+
+func (w *workers) spawn(fn func()) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.stopped {
+		return false
+	}
+	w.wg.Go(fn)
+	return true
+}
+
+// stop rejects new work, calls cancel to end running work, and waits for it.
+func (w *workers) stop(cancel func()) {
+	w.mu.Lock()
+	w.stopped = true
+	w.mu.Unlock()
+	cancel()
+	w.wg.Wait()
+}
+
+// browser is one headless Chromium process shared by every tab.
+type browser struct {
+	ctx    context.Context // ends when Chromium exits or its connection drops
+	cancel func()          // stops Chromium and waits for it to exit
+	// contextID is the ephemeral BrowserContext every tab opens in.
+	contextID        cdp.BrowserContextID
+	trustedSuffixes  []string
+	trustedHosts     []string
+	ignoreCertErrors bool
+	// foreground is a one-token semaphore. headless=new paints only the
+	// foreground tab and a new tab takes the front, so tab creation and each
+	// BringToFront-to-capture sequence hold the token.
+	foreground chan struct{}
+	fetches    workers
+	hostsMu    sync.Mutex
+	hostPages  map[cdp.FrameID]string // each tab's main frame and the host page it serves
+}
+
+// startBrowser starts Chromium with document requests paused at the browser
+// level, so the allowlist covers every tab's main frame and every cross-site
+// iframe target without disabling site isolation.
+func startBrowser(lifetime, startup context.Context, binary string, config browserConfig, opts launchOptions) (*browser, error) {
+	if err := cmp.Or(startup.Err(), lifetime.Err()); err != nil {
+		return nil, err
+	}
+	trustedHosts, err := normalizeTrustedHosts(config.TrustedHosts)
+	if err != nil {
+		return nil, err
+	}
+	allocCtx, allocCancel := chromedp.NewExecAllocator(lifetime, browserAllocatorOptions(binary, opts.ignoreCertErrors)...)
+	// chromedp logs protocol errors, such as events for a tab that just
+	// closed, to the standard logger, which would write over the terminal.
+	ctx, cancel := chromedp.NewContext(allocCtx, chromedp.WithLogf(logBrowser), chromedp.WithErrorf(logBrowser))
+	b := &browser{
+		ctx: ctx,
+		// chromedp v0.24.8's cancel funcs can block if invoked more than once
+		// when allocation ends before Chrome starts.
+		cancel: sync.OnceFunc(func() {
+			cancel()
+			allocCancel()
+		}),
+		trustedSuffixes:  trustedDomainSuffixes(opts.extraTrustedSuffixes),
+		trustedHosts:     trustedHosts,
+		ignoreCertErrors: opts.ignoreCertErrors,
+		foreground:       make(chan struct{}, 1),
+		hostPages:        make(map[cdp.FrameID]string),
+	}
+	// Bound startup without tying the browser's lifetime to the startup context.
+	stopStartup := context.AfterFunc(startup, b.cancel)
+	if err := b.start(); err != nil {
+		stopStartup()
+		b.close()
+		if startup.Err() != nil {
+			return nil, startup.Err()
+		}
+		if lifetime.Err() != nil {
+			return nil, lifetime.Err()
+		}
+		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, chromedp.ErrStartTimeout) {
+			return nil, err
+		}
+		if errors.Is(err, context.Canceled) {
+			err = errors.New("browser exited before it started")
+		}
+		return nil, &startError{err: err}
+	}
+	if !stopStartup() {
+		b.close()
+		return nil, startup.Err()
+	}
+	return b, nil
+}
+
+// start runs Chromium and creates the BrowserContext its tabs share, which
+// Chromium disposes of when its connection to Bits ends.
+//
+// NOTE: tabs share one HTTP cache, so a cold tab does not download the app
+// again, and also the app's cookies and localStorage. Every tab shows the same
+// login's data, and no credentials reach Chromium.
+func (b *browser) start() error {
+	// The first Do starts Chrome and binds its lifetime to b.ctx.
+	if err := chromedp.Do(b.ctx); err != nil {
+		return err
+	}
+	if err := chromedp.ListenBrowser(b.ctx, b.onEvent); err != nil {
+		return err
+	}
+	if _, err := chromedp.CallBrowser(b.ctx, fetch.Enable, fetch.EnableParams{
+		Patterns: []*fetch.RequestPattern{{
+			URLPattern:   "*",
+			ResourceType: network.ResourceTypeDocument,
+			RequestStage: fetch.RequestStageRequest,
+		}},
+	}); err != nil {
+		return err
+	}
+	dispose := true
+	created, err := chromedp.CallBrowser(b.ctx, target.CreateBrowserContext, target.CreateBrowserContextParams{
+		DisposeOnDetach: &dispose,
+	})
+	if err != nil {
+		return err
+	}
+	b.contextID = created.BrowserContextID
+	return nil
+}
+
+func logBrowser(format string, args ...any) {
+	slog.Debug("visualization browser: " + fmt.Sprintf(format, args...))
+}
+
+func (b *browser) exited() bool {
+	return b.ctx.Err() != nil
+}
+
+func (b *browser) close() {
+	b.fetches.stop(b.cancel)
+}
+
+// front waits for the foreground token; the caller returns it with leave.
+func (b *browser) front(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	select {
+	case b.foreground <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (b *browser) leave() {
+	<-b.foreground
+}
+
+// newTab opens an about:blank tab in the shared BrowserContext, in a window
+// of its own, and attaches to it. A tab that did not attach is closed.
+func (b *browser) newTab(startup context.Context) (context.Context, context.CancelFunc, error) {
+	id, err := b.newTarget(startup)
+	if err != nil {
+		return nil, nil, err
+	}
+	tabCtx, cancel := chromedp.NewContext(b.ctx, chromedp.WithTargetID(id))
+	stopStartup := context.AfterFunc(startup, cancel)
+	err = chromedp.Do(tabCtx)
+	if stopStartup() && err == nil {
+		return tabCtx, cancel, nil
+	}
+	// Canceling a context that has not attached yet leaves its target open.
+	b.closeTarget(id)
+	cancel()
+	return nil, nil, cmp.Or(err, startup.Err())
+}
+
+// newTarget creates a tab under the foreground token, since a new target
+// takes the front. The browser bounds the call rather than ctx, so a
+// canceled ctx cannot lose the reply that names the target to close.
+func (b *browser) newTarget(ctx context.Context) (target.ID, error) {
+	if err := b.front(ctx); err != nil {
+		return "", err
+	}
+	defer b.leave()
+	createCtx, cancel := context.WithTimeout(b.ctx, 10*time.Second)
+	defer cancel()
+	newWindow := true
+	created, err := chromedp.CallBrowser(createCtx, target.CreateTarget, target.CreateTargetParams{
+		URL:              "about:blank",
+		BrowserContextID: b.contextID,
+		NewWindow:        &newWindow,
+	})
+	if err != nil {
+		return "", err
+	}
+	return created.TargetID, nil
+}
+
+func (b *browser) closeTarget(id target.ID) {
+	ctx, cancel := context.WithTimeout(b.ctx, 2*time.Second)
+	defer cancel()
+	if _, err := chromedp.CallBrowser(ctx, target.CloseTarget, target.CloseTargetParams{TargetID: id}); err != nil {
+		slog.Debug("visualization tab not closed", "error", err)
+	}
+}
+
+func (b *browser) onEvent(ev any) {
+	if e, ok := ev.(*fetch.EventRequestPaused); ok {
+		b.fetches.spawn(func() { b.handleFetch(e) })
+	}
+}
+
+// handleFetch serves each tab's host page to its main frame, which may load
+// nothing else, and lets other frames load only trusted HTTPS documents.
+func (b *browser) handleFetch(e *fetch.EventRequestPaused) {
+	if e.Request == nil {
+		return
+	}
+	b.hostsMu.Lock()
+	hostHTML, mainFrame := b.hostPages[e.FrameID]
+	b.hostsMu.Unlock()
+	var err error
+	switch {
+	case mainFrame && isHostPageURL(e.Request.URL):
+		_, err = chromedp.CallBrowser(b.ctx, fetch.FulfillRequest, fetch.FulfillRequestParams{
+			RequestID:    e.RequestID,
+			ResponseCode: 200,
+			ResponseHeaders: []*fetch.HeaderEntry{
+				{Name: "Content-Type", Value: "text/html; charset=utf-8"},
+			},
+			Body: []byte(hostHTML),
+		})
+	case !mainFrame && isTrustedURL(e.Request.URL, b.trustedSuffixes, b.trustedHosts):
+		_, err = chromedp.CallBrowser(b.ctx, fetch.ContinueRequest, fetch.ContinueRequestParams{
+			RequestID: e.RequestID,
+		})
+	default:
+		_, err = chromedp.CallBrowser(b.ctx, fetch.FailRequest, fetch.FailRequestParams{
+			RequestID:   e.RequestID,
+			ErrorReason: network.ErrorReasonBlockedByClient,
+		})
+	}
+	if err != nil {
+		slog.Debug("visualization browser request not answered", "error", err)
+	}
+}
+
+// launchError keeps cancellation, and reports a tab or browser that went away
+// before the tab opened as a start failure.
+func launchError(lifetime, startup context.Context, err error) error {
+	if startup.Err() != nil {
+		return startup.Err()
+	}
+	if lifetime.Err() != nil {
+		return lifetime.Err()
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, chromedp.ErrTargetDetached) {
+		return &startError{err: errors.New("visualization tab closed before it opened")}
+	}
+	return err
+}
+
+// chromium runs one browser for every tab. It starts the browser for the
+// first tab, and again once the browser exited.
+type chromium struct {
+	config  browserConfig
+	options launchOptions
+	// gate is a 1-token semaphore, unlike a mutex cancellable, that
+	// serializes browser starts.
+	gate    chan struct{}
+	browser *browser // the running browser, kept once it opened a tab; gate guards it
+}
+
+func newChromium(config browserConfig, options launchOptions) *chromium {
+	return &chromium{config: config, options: options, gate: make(chan struct{}, 1)}
+}
+
+// tab opens a tab in the shared browser, starting one when none runs.
+func (c *chromium) tab(lifetime, startup context.Context) (context.Context, context.CancelFunc, error) {
+	if err := cmp.Or(startup.Err(), lifetime.Err()); err != nil {
+		return nil, nil, err
+	}
+	select {
+	case c.gate <- struct{}{}:
+	case <-startup.Done():
+		return nil, nil, startup.Err()
+	case <-lifetime.Done():
+		return nil, nil, lifetime.Err()
+	}
+	if b := c.browser; b != nil && !b.exited() {
+		<-c.gate
+		tabCtx, cancel, err := b.newTab(startup)
+		if err != nil {
+			return nil, nil, launchError(lifetime, startup, err)
+		}
+		return tabCtx, cancel, nil
+	}
+	defer func() { <-c.gate }()
+	if c.browser != nil {
+		c.browser.close()
+		c.browser = nil
+	}
+	binaries, err := findBrowsers(runtime.GOOS, c.config.BrowserPath, os.Getenv, exec.LookPath, os.Stat)
+	if err != nil {
+		return nil, nil, &startError{err: err}
+	}
+	return c.start(lifetime, startup, binaries)
+}
+
+// start tries each binary until one opens a first tab. A browser that cannot
+// is closed, so the next installed candidate can be tried. If every one
+// fails, the first failure that may pass on a later try wins, so the session
+// keeps rendering locally. Callers hold gate.
+//
+// NOTE: holding gate until the first tab opens means a second cold tab waits
+// once behind the first (cancellably via startup). Only publishing a browser
+// proven to open a tab eliminates multi-binary retirement state,
+// failed-browser maps, and concurrent restart races.
+func (c *chromium) start(lifetime, startup context.Context, binaries []string) (context.Context, context.CancelFunc, error) {
+	var lastErr, retryableErr error
+	for _, binary := range binaries {
+		b, err := startBrowser(lifetime, startup, binary, c.config, c.options)
+		if err == nil {
+			var tabCtx context.Context
+			var cancel context.CancelFunc
+			if tabCtx, cancel, err = b.newTab(startup); err == nil {
+				c.browser = b
+				return tabCtx, cancel, nil
+			}
+			b.close()
+			err = launchError(lifetime, startup, err)
+		}
+		lastErr = err
+		if retryableErr == nil && !browserCannotRun(err) {
+			retryableErr = err
+		}
+		if startup.Err() != nil || lifetime.Err() != nil {
+			return nil, nil, err
+		}
+	}
+	return nil, nil, cmp.Or(retryableErr, lastErr)
+}
+
+// close stops the browser; a later tab starts another.
+func (c *chromium) close() {
+	c.gate <- struct{}{}
+	if c.browser != nil {
+		c.browser.close()
+		c.browser = nil
+	}
+	<-c.gate
+}
+
+// permanentStartSubstrings identify Chromium startup failures that cannot
+// succeed on retry (such as sandbox restrictions in root containers, missing
+// shared libraries, or incompatible binaries).
+//
+// NOTE: matches common English Chromium/OS loader diagnostics; enterprise
+// DevTools policy denials or non-English Win32 loader messages fall back to
+// retryable failures rather than adding platform-specific errno files.
+var permanentStartSubstrings = []string{
+	"--no-sandbox",
+	"sandbox",
+	"cannot open shared object",
+	"error while loading shared libraries",
+	"exec format error",
+	"bad cpu type in executable",
+	"not a valid win32 application",
+	"not compatible with the version of windows",
+	"bad exe format",
+}
+
+// browserCannotRun reports whether err shows Chromium cannot run here: it is
+// missing or not executable, or the loader or sandbox refused it. Any other
+// start failure, such as a system short of resources or an unexplained early
+// exit (an OOM kill), may pass on a later try.
+func browserCannotRun(err error) bool {
+	var start *startError
+	if !errors.As(err, &start) {
+		return false
+	}
+	switch {
+	case errors.Is(start.err, os.ErrNotExist) || errors.Is(start.err, exec.ErrNotFound) || errors.Is(start.err, syscall.ENOEXEC):
+		return true
+	case errors.Is(start.err, os.ErrPermission) || errors.Is(start.err, syscall.EISDIR) || errors.Is(start.err, syscall.ENOTDIR):
+		return true
+	case slices.ContainsFunc(transientStart, func(e error) bool { return errors.Is(start.err, e) }):
+		return false
+	}
+	msg := strings.ToLower(start.err.Error())
+	return slices.ContainsFunc(permanentStartSubstrings, func(sub string) bool {
+		return strings.Contains(msg, sub)
+	})
 }

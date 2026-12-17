@@ -3,15 +3,20 @@ package viz
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
+	"syscall"
 	"testing"
 	"time"
 
+	"github.com/chromedp/cdproto/target"
 	"github.com/chromedp/chromedp"
 )
 
@@ -251,5 +256,375 @@ func TestBrowserAllocatorOptions(t *testing.T) {
 		if strings.HasPrefix(arg, "--no-sandbox") || strings.HasPrefix(arg, "--remote-debugging-port") || strings.HasPrefix(arg, "--ignore-certificate-errors") {
 			t.Errorf("browser args %q include %q", args, arg)
 		}
+	}
+}
+
+func TestBrowserCannotRun(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		want bool
+	}{
+		{&startError{err: fmt.Errorf("exec: %w", os.ErrNotExist)}, true},
+		{&startError{err: exec.ErrNotFound}, true},
+		{&startError{err: syscall.EACCES}, true},
+		{&startError{err: errors.New("No usable sandbox! Update your kernel")}, true},
+		{&startError{err: errors.New("error while loading shared libraries: libnss3.so")}, true},
+		{&startError{err: syscall.EAGAIN}, false},
+		{&startError{err: errors.New("browser exited before it started")}, false},
+		{chromedp.ErrStartTimeout, false},
+		{context.DeadlineExceeded, false},
+		{errors.New("not a start failure: sandbox"), false},
+	} {
+		if got := browserCannotRun(tc.err); got != tc.want {
+			t.Errorf("browserCannotRun(%v) = %v, want %v", tc.err, got, tc.want)
+		}
+	}
+}
+
+func fakeBrowser(t *testing.T, content string, mode os.FileMode) string {
+	t.Helper()
+	binary := filepath.Join(t.TempDir(), "chrome")
+	if runtime.GOOS == "windows" {
+		binary += ".exe"
+	}
+	if content != "" {
+		if err := os.WriteFile(binary, []byte(content), mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return binary
+}
+
+// Each failed browser is tried in turn. A failure that may pass later wins
+// over one that cannot, so the session keeps local rendering for later tabs.
+func TestStartBrowserFallback(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix executable permissions and shell scripts")
+	}
+	missing := fakeBrowser(t, "", 0)
+	notExecutable := fakeBrowser(t, "not an executable", 0o644)
+	exits := fakeBrowser(t, "#!/bin/sh\nexit 1\n", 0o755)
+	for _, tc := range []struct {
+		name      string
+		binaries  []string
+		cannotRun bool
+	}{
+		{"missing", []string{missing}, true},
+		{"not executable", []string{notExecutable}, true},
+		{"early exit", []string{exits}, false},
+		{"last failure that cannot pass", []string{missing, notExecutable}, true},
+		{"failure that may pass wins", []string{exits, notExecutable}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newChromium(browserConfig{}, launchOptions{})
+			defer c.close()
+			c.gate <- struct{}{}
+			_, _, err := c.start(context.Background(), context.Background(), tc.binaries)
+			<-c.gate
+			if err == nil {
+				t.Fatal("start unexpectedly succeeded")
+			}
+			if got := browserCannotRun(err); got != tc.cannotRun {
+				t.Fatalf("browserCannotRun = %v, want %v (err=%v)", got, tc.cannotRun, err)
+			}
+			if c.browser != nil {
+				t.Fatal("kept a browser that never ran")
+			}
+		})
+	}
+
+	t.Run("missing override", func(t *testing.T) {
+		c := newChromium(browserConfig{BrowserPath: missing}, launchOptions{})
+		defer c.close()
+		if _, _, err := c.tab(context.Background(), context.Background()); !browserCannotRun(err) {
+			t.Fatalf("tab with a missing BrowserPath = %v, want a browser that cannot run", err)
+		}
+	})
+}
+
+func TestLaunchStartupCancelDoesNotHang(t *testing.T) {
+	t.Run("already canceled", func(t *testing.T) {
+		binary := fakeBrowser(t, "#!/bin/sh\n", 0o755)
+		startup, cancel := context.WithCancel(context.Background())
+		cancel()
+
+		done := make(chan error, 1)
+		go func() {
+			_, err := startBrowser(context.Background(), startup, binary, browserConfig{}, launchOptions{})
+			done <- err
+		}()
+		select {
+		case err := <-done:
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("err = %v, want context.Canceled", err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("startBrowser hung on canceled startup context")
+		}
+	})
+
+	t.Run("canceled while starting", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("POSIX shell fixture")
+		}
+		binary := fakeBrowser(t, "#!/bin/sh\nsleep 30\n", 0o755)
+		startup, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		done := make(chan error, 1)
+		go func() {
+			_, err := startBrowser(context.Background(), startup, binary, browserConfig{}, launchOptions{})
+			done <- err
+		}()
+		time.AfterFunc(50*time.Millisecond, cancel)
+
+		select {
+		case err := <-done:
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("err = %v, want context.Canceled", err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("startBrowser hung when startup context was canceled during exec allocation")
+		}
+	})
+}
+
+func requireChromeIntegration(t *testing.T) string {
+	t.Helper()
+	if os.Getenv("BITS_VIZ_CHROME_TEST") != "1" {
+		t.Skip("set BITS_VIZ_CHROME_TEST=1 to run real Chromium integration tests")
+	}
+	found, err := findBrowsers(runtime.GOOS, os.Getenv("BITS_BROWSER"), os.Getenv, exec.LookPath, os.Stat)
+	if err != nil {
+		t.Fatalf("no Chromium browser found: %v", err)
+	}
+	return found[0]
+}
+
+// targetEvents reports the browser's targets as they are destroyed.
+func targetEvents(t *testing.T, b *browser, fn func(ev any)) {
+	t.Helper()
+	if _, err := chromedp.CallBrowser(b.ctx, target.SetDiscoverTargets, target.SetDiscoverTargetsParams{Discover: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := chromedp.ListenBrowser(b.ctx, fn); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// waitDestroyed waits for Chromium to destroy id: it answers CloseTarget
+// before the target is gone.
+func waitDestroyed(t *testing.T, destroyed <-chan target.ID, id target.ID) {
+	t.Helper()
+	timeout := time.After(10 * time.Second)
+	for {
+		select {
+		case got := <-destroyed:
+			if got == id {
+				return
+			}
+		case <-timeout:
+			t.Fatalf("target %s was not destroyed", id)
+		}
+	}
+}
+
+// pages lists the browser's page targets by id.
+func pages(t *testing.T, b *browser) map[target.ID]*target.Info {
+	t.Helper()
+	res, err := chromedp.CallBrowser(b.ctx, target.GetTargets, target.GetTargetsParams{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := make(map[target.ID]*target.Info)
+	for _, info := range res.TargetInfos {
+		if info.Type == "page" {
+			found[info.TargetID] = info
+		}
+	}
+	return found
+}
+
+func tabTarget(tabCtx context.Context) target.ID {
+	return chromedp.FromContext(tabCtx).Target.TargetID
+}
+
+// Every tab opens in one BrowserContext of one browser, apart from the
+// browser's default context, and closes on its own.
+func TestChromeSharedContext(t *testing.T) {
+	binary := requireChromeIntegration(t)
+	lifetime, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	c := newChromium(browserConfig{BrowserPath: binary}, launchOptions{})
+	defer c.close()
+
+	tabs := make([]context.Context, 3)
+	closes := make([]context.CancelFunc, len(tabs))
+	errs := make([]error, len(tabs))
+	var wg sync.WaitGroup
+	for i := range tabs {
+		wg.Go(func() { tabs[i], closes[i], errs[i] = c.tab(lifetime, lifetime) })
+	}
+	wg.Wait()
+	if err := errors.Join(errs...); err != nil {
+		t.Fatal(err)
+	}
+	b := c.browser
+	if b == nil || b.contextID == "" {
+		t.Fatal("no browser with a shared BrowserContext")
+	}
+	for _, tabCtx := range tabs {
+		if chromedp.FromContext(tabCtx).Browser != chromedp.FromContext(b.ctx).Browser {
+			t.Fatal("tabs started more than one browser")
+		}
+	}
+	destroyed := make(chan target.ID, 16)
+	targetEvents(t, b, func(ev any) {
+		if e, ok := ev.(*target.EventTargetDestroyed); ok {
+			select {
+			case destroyed <- e.TargetID:
+			default:
+			}
+		}
+	})
+
+	listed := pages(t, b)
+	initial := listed[tabTarget(b.ctx)]
+	if initial == nil || initial.BrowserContextID == b.contextID {
+		t.Fatalf("the browser's first page %+v shares the tabs' BrowserContext", initial)
+	}
+	for _, tabCtx := range tabs {
+		if info := listed[tabTarget(tabCtx)]; info == nil || info.BrowserContextID != b.contextID {
+			t.Fatalf("tab %+v is not in the shared BrowserContext %s", info, b.contextID)
+		}
+	}
+
+	closed := tabTarget(tabs[0])
+	closes[0]()
+	waitDestroyed(t, destroyed, closed)
+	listed = pages(t, b)
+	if listed[closed] != nil || listed[tabTarget(tabs[1])] == nil || listed[tabTarget(tabs[2])] == nil {
+		t.Fatalf("closing one tab did not leave the others: %v", listed)
+	}
+
+	process := chromedp.FromContext(b.ctx).Browser.Process()
+	c.close()
+	if !b.exited() || tabs[1].Err() == nil {
+		t.Fatal("the browser or its tabs survived close")
+	}
+	if runtime.GOOS != "windows" {
+		if err := process.Signal(syscall.Signal(0)); !errors.Is(err, os.ErrProcessDone) {
+			t.Fatalf("browser process after close: %v", err)
+		}
+	}
+}
+
+// A startup canceled at any step before the tab attached leaves no tab.
+func TestChromePreAttachCancelLeavesNoTab(t *testing.T) {
+	binary := requireChromeIntegration(t)
+	lifetime, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	b, err := startBrowser(lifetime, lifetime, binary, browserConfig{}, launchOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.close()
+
+	var mu sync.Mutex
+	var stopAt func(ev any) bool
+	var stopStartup context.CancelFunc
+	created := make(chan target.ID, 16)
+	destroyed := make(chan target.ID, 16)
+	// The context also holds its windows' UI and component extension targets.
+	inContext := func(info *target.Info) bool {
+		return info != nil && info.Type == "page" && info.BrowserContextID == b.contextID
+	}
+	targetEvents(t, b, func(ev any) {
+		switch e := ev.(type) {
+		case *target.EventTargetCreated:
+			if inContext(e.TargetInfo) {
+				created <- e.TargetInfo.TargetID
+			}
+		case *target.EventTargetDestroyed:
+			destroyed <- e.TargetID
+		}
+		mu.Lock()
+		if stopAt != nil && stopAt(ev) {
+			stopStartup()
+		}
+		mu.Unlock()
+	})
+
+	for _, tc := range []struct {
+		name   string
+		stopAt func(ev any) bool // nil: before the tab is created
+	}{
+		{"before the target", nil},
+		{"once the target exists", func(ev any) bool {
+			e, ok := ev.(*target.EventTargetCreated)
+			return ok && inContext(e.TargetInfo)
+		}},
+		{"while attaching", func(ev any) bool {
+			e, ok := ev.(*target.EventAttachedToTarget)
+			return ok && inContext(e.TargetInfo)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			startup, stop := context.WithCancel(lifetime)
+			defer stop()
+			mu.Lock()
+			stopAt, stopStartup = tc.stopAt, stop
+			mu.Unlock()
+			if tc.stopAt == nil {
+				stop()
+			}
+
+			tabCtx, closeTab, err := b.newTab(startup)
+			mu.Lock()
+			stopAt = nil
+			mu.Unlock()
+			if err == nil {
+				closeTab()
+				t.Fatalf("tab %s opened after its startup was canceled", tabTarget(tabCtx))
+			}
+			select {
+			case id := <-created:
+				waitDestroyed(t, destroyed, id)
+			default:
+				if tc.stopAt != nil {
+					t.Fatal("no target was created")
+				}
+			}
+			for _, info := range pages(t, b) {
+				if inContext(info) {
+					t.Fatalf("canceled startup left tab %+v", info)
+				}
+			}
+		})
+	}
+}
+
+// A browser that cannot start gives way to the next one found.
+func TestChromeFallsBackToNextBrowser(t *testing.T) {
+	binary := requireChromeIntegration(t)
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX shell fixture")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	c := newChromium(browserConfig{}, launchOptions{})
+	defer c.close()
+	c.gate <- struct{}{}
+	tabCtx, closeTab, err := c.start(ctx, ctx, []string{fakeBrowser(t, "#!/bin/sh\nexit 1\n", 0o755), binary})
+	<-c.gate
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeTab()
+	if c.browser == nil || chromedp.FromContext(tabCtx).Browser != chromedp.FromContext(c.browser.ctx).Browser {
+		t.Fatal("the browser that opened the tab was not kept")
+	}
+	if _, err := chromedp.CallBrowser(c.browser.ctx, target.GetTargetInfo, target.GetTargetInfoParams{TargetID: tabTarget(tabCtx)}); err != nil {
+		t.Fatalf("the tab is not open: %v", err)
 	}
 }
