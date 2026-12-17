@@ -28,20 +28,16 @@ const (
 
 // tab is one browser tab hosting a view's app; *cdpTab implements it.
 type tab interface {
-	present(ctx context.Context, app assistant.AppPayload, theme tabTheme) error
+	present(ctx context.Context, app assistant.AppPayload, theme Theme) error
 	snapshot(ctx context.Context, settle time.Duration) ([]byte, error)
 	close()
 }
 
-// browserTabs opens views' tabs in one browser; *chromium implements it.
+// browserTabs opens views' tabs in one browser, until close; *chromium
+// implements it.
 type browserTabs interface {
-	open(lifetime, startup context.Context, theme tabTheme, tools toolCaller) (tab, error)
-}
-
-// viewAPI is what workers ask of the Assistant.
-type viewAPI interface {
-	API
-	RenderSnapshot(context.Context, assistant.SnapshotOptions) ([]byte, error)
+	open(lifetime, startup context.Context, theme Theme, tools toolCaller) (tab, error)
+	close()
 }
 
 // outcome is how a worker's task ended; the actor turns it into a Phase or a
@@ -107,12 +103,10 @@ type task struct {
 	kind    taskKind
 	ctx     context.Context // Drop and Close cancel it
 	route   route
-	request Request  // the payload to show
-	theme   tabTheme // the theme to draw it in
-	expired bool     // the app's relay answered gone
-	api     viewAPI
-	legacy  toolCaller // direct MCP for legacy charts
-	tabs    browserTabs
+	request Request // the payload to show, and the theme to draw it in
+	expired bool    // the app's relay answered gone
+	backend Backend
+	tabs    browserTabs // routeBrowser
 }
 
 // report ends a task.
@@ -128,6 +122,7 @@ type report struct {
 // worker runs one view's tasks off the actor, one at a time, and owns its
 // tab. Closing in ends it, and it closes the tab.
 type worker struct {
+	id       ViewID
 	in       chan task       // one task per report: sends never block
 	reports  chan<- report   // the actor's
 	lifetime context.Context // tabs live until the client closes
@@ -136,8 +131,8 @@ type worker struct {
 	gone     atomic.Bool     // the relay answered gone, as the tab's tool calls set
 }
 
-func newWorker(lifetime context.Context, reports chan<- report) *worker {
-	return &worker{in: make(chan task, 1), reports: reports, lifetime: lifetime}
+func newWorker(id ViewID, lifetime context.Context, reports chan<- report) *worker {
+	return &worker{id: id, in: make(chan task, 1), reports: reports, lifetime: lifetime}
 }
 
 func (w *worker) run() {
@@ -188,26 +183,26 @@ func (w *worker) loadBrowser(t task) report {
 		err      error
 	)
 	if t.request.LegacyWidget != nil {
-		if t.legacy == nil {
+		if t.backend.CallLegacyTool == nil {
 			return reportError(errUnshown, nil)
 		}
-		tools = t.legacy
+		tools = t.backend.CallLegacyTool
 	} else {
 		app, restored, tools, err = w.prepare(ctx, t)
 		if err != nil {
 			return reportError(err, restored)
 		}
 	}
-	opened, err := t.tabs.open(w.lifetime, ctx, t.theme, tools)
+	opened, err := t.tabs.open(w.lifetime, ctx, t.request.Theme, tools)
 	if err != nil {
 		return reportError(err, restored)
 	}
 	w.tab, w.relay = opened, app.RelayHandle
 	if t.request.LegacyWidget != nil {
-		app, err = fetchLegacyWidget(ctx, t.legacy, t.request.LegacyWidget)
+		app, err = fetchLegacyWidget(ctx, t.backend.CallLegacyTool, t.request.LegacyWidget)
 	}
 	if err == nil {
-		err = opened.present(ctx, app, t.theme)
+		err = opened.present(ctx, app, t.request.Theme)
 	}
 	var data []byte
 	if err == nil {
@@ -219,7 +214,7 @@ func (w *worker) loadBrowser(t task) report {
 	}
 	var frame *Snapshot
 	if err == nil {
-		frame, err = NewSnapshot(data, Availability{Available: true})
+		frame, err = NewSnapshot(data)
 	}
 	if err != nil {
 		w.closeTab()
@@ -237,7 +232,7 @@ func (w *worker) prepare(ctx context.Context, t task) (app assistant.AppPayload,
 		if !r.CanRestore() {
 			return app, nil, nil, errUnshown
 		}
-		if app, err = restoreApp(ctx, t.api, r); err != nil {
+		if app, err = restoreApp(ctx, t.backend.API, r); err != nil {
 			return app, nil, nil, err
 		}
 		restored = &app
@@ -245,7 +240,7 @@ func (w *worker) prepare(ctx context.Context, t task) (app assistant.AppPayload,
 			return app, restored, nil, errUnshown
 		}
 	}
-	return app, restored, w.relayTools(t.api, app.RelayHandle), nil
+	return app, restored, w.relayTools(t.backend.API, app.RelayHandle), nil
 }
 
 // relayTools sends the tab's tool calls through the app's relay session, and
@@ -286,7 +281,7 @@ func (w *worker) loadSnapshot(t task) report {
 	} else {
 		chart = r.App.Summary().Chart
 		if len(r.App.Result) == 0 && r.CanRestore() {
-			app, err := restoreApp(ctx, t.api, r)
+			app, err := restoreApp(ctx, t.backend.API, r)
 			if err != nil {
 				return reportError(err, nil)
 			}
@@ -297,11 +292,11 @@ func (w *worker) loadSnapshot(t task) report {
 	if chart == nil {
 		return report{outcome: unshown, app: restored}
 	}
-	data, err := renderSnapshot(ctx, t.api, *chart, t.theme.Dark)
+	data, err := renderSnapshot(ctx, t.backend.API, *chart, t.request.Theme.Dark)
 	if err != nil {
 		return reportError(err, restored)
 	}
-	frame, err := NewSnapshot(data, Availability{})
+	frame, err := NewSnapshot(data)
 	if err != nil {
 		return report{outcome: retryable, reason: "Datadog returned an unreadable image.", app: restored}
 	}

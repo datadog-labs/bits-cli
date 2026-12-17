@@ -11,11 +11,11 @@ func TestRenderHostHTML(t *testing.T) {
 		FrameURL: "https://api.datadoghq.com/api/unstable/dataviz-mcp-ui",
 		Version:  "1.2.3",
 	}
-	first, err := renderHostHTML(cfg, tabTheme{Dark: true, Background: "#22252f"}, suffixes)
+	first, err := renderHostHTML(cfg, Theme{Dark: true, Background: "#22252f"}, suffixes)
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := renderHostHTML(cfg, tabTheme{Dark: false}, suffixes)
+	second, err := renderHostHTML(cfg, Theme{Dark: false}, suffixes)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -55,7 +55,7 @@ func TestRenderHostHTML(t *testing.T) {
 	}
 
 	// Host version is JSON-encoded so quotes and </script> cannot break out of JS.
-	tricky, err := renderHostHTML(browserConfig{FrameURL: cfg.FrameURL, Version: "1.0';alert(1)//</script>"}, tabTheme{Dark: true}, suffixes)
+	tricky, err := renderHostHTML(browserConfig{FrameURL: cfg.FrameURL, Version: "1.0';alert(1)//</script>"}, Theme{Dark: true}, suffixes)
 	if err != nil {
 		t.Fatalf("unexpected error for tricky version: %v", err)
 	}
@@ -63,7 +63,7 @@ func TestRenderHostHTML(t *testing.T) {
 		t.Errorf("version was not safely JSON-encoded in host HTML")
 	}
 
-	staging, err := renderHostHTML(browserConfig{FrameURL: "https://api.staging.test/app", TrustedHosts: []string{"API.staging.test"}}, tabTheme{}, suffixes)
+	staging, err := renderHostHTML(browserConfig{FrameURL: "https://api.staging.test/app", TrustedHosts: []string{"API.staging.test"}}, Theme{}, suffixes)
 	if err != nil {
 		t.Fatalf("exact trusted host: %v", err)
 	}
@@ -81,7 +81,7 @@ func TestRenderHostHTML(t *testing.T) {
 		{FrameURL: `https://api.datadoghq.com/app;script-src *`},
 		{FrameURL: "https://api.datadoghq.com/app", TrustedHosts: []string{"*.staging.test"}},
 	} {
-		if _, err := renderHostHTML(bad, tabTheme{Dark: true}, suffixes); err == nil {
+		if _, err := renderHostHTML(bad, Theme{Dark: true}, suffixes); err == nil {
 			t.Errorf("renderHostHTML(%+v) unexpectedly succeeded", bad)
 		}
 	}

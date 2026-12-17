@@ -319,7 +319,7 @@ func TestStartBrowserFallback(t *testing.T) {
 			c := newChromium(browserConfig{}, launchOptions{})
 			defer c.close()
 			c.gate <- struct{}{}
-			_, err := c.start(context.Background(), context.Background(), tc.binaries, "", tabTheme{}, nil)
+			_, err := c.start(context.Background(), context.Background(), tc.binaries, "", Theme{}, nil)
 			<-c.gate
 			if err == nil {
 				t.Fatal("start unexpectedly succeeded")
@@ -336,7 +336,7 @@ func TestStartBrowserFallback(t *testing.T) {
 	t.Run("missing override", func(t *testing.T) {
 		c := newChromium(browserConfig{FrameURL: "https://api.datadoghq.com/api/unstable/dataviz-mcp-ui", BrowserPath: missing}, launchOptions{})
 		defer c.close()
-		if _, err := c.tab(context.Background(), context.Background(), tabTheme{}, nil); !browserCannotRun(err) {
+		if _, err := c.tab(context.Background(), context.Background(), Theme{}, nil); !browserCannotRun(err) {
 			t.Fatalf("tab with a missing BrowserPath = %v, want a browser that cannot run", err)
 		}
 	})
@@ -464,7 +464,7 @@ func TestChromeSharedContext(t *testing.T) {
 	var wg sync.WaitGroup
 	for i := range tabs {
 		tools := &fixtureTools{lookup: `{}`}
-		wg.Go(func() { tabs[i], errs[i] = c.tab(lifetime, lifetime, tabTheme{Dark: true}, tools.call) })
+		wg.Go(func() { tabs[i], errs[i] = c.tab(lifetime, lifetime, Theme{Dark: true}, tools.call) })
 	}
 	wg.Wait()
 	if err := errors.Join(errs...); err != nil {
@@ -617,7 +617,7 @@ func TestChromeFallsBackToNextBrowser(t *testing.T) {
 	defer cancel()
 	c := newChromium(cfg, fixtureOptions)
 	defer c.close()
-	theme := tabTheme{Dark: true}
+	theme := Theme{Dark: true}
 	hostHTML, err := renderHostHTML(cfg, theme, trustedDomainSuffixes(fixtureOptions.extraTrustedSuffixes))
 	if err != nil {
 		t.Fatal(err)

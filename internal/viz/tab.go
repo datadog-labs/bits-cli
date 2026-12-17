@@ -35,6 +35,33 @@ const (
 	linkClickWindow = 5 * time.Second
 )
 
+// A still waits for its tab to be quiet for snapshotSettleDelay, checking
+// every snapshotSettlePoll. Tests shorten both.
+var (
+	snapshotSettleDelay = 3 * time.Second
+	snapshotSettlePoll  = 100 * time.Millisecond
+)
+
+// toolCaller answers the app's tool calls with MCP CallToolResults. It must
+// support concurrent calls and honor cancellation. Credentials stay with it,
+// never in the browser.
+type toolCaller func(ctx context.Context, name string, arguments json.RawMessage) (json.RawMessage, error)
+
+// wireMessage is one JSON-RPC message between Bits and the app.
+type wireMessage struct {
+	JSONRPC string          `json:"jsonrpc,omitempty"`
+	ID      json.RawMessage `json:"id,omitempty"`
+	Method  string          `json:"method,omitempty"`
+	Params  json.RawMessage `json:"params,omitempty"`
+	Result  json.RawMessage `json:"result,omitempty"`
+	Error   *wireError      `json:"error,omitempty"`
+}
+
+type wireError struct {
+	Code    int    `json:"code"`
+	Message string `json:"message"`
+}
+
 // transparentBackgroundParams sends an explicit alpha=0. cdproto's cdp.RGBA
 // tags A with omitzero, which drops 0 and causes Chrome to default alpha to 1.
 type transparentBackgroundParams struct {
@@ -75,7 +102,7 @@ type cdpTab struct {
 	appliedHeight  int64
 	resizing       bool
 	resizeFn       func(ctx context.Context, height int64) error
-	theme          tabTheme
+	theme          Theme
 	shutdownMu     sync.Mutex
 	shutdownReason string
 	links          chan string  // a link the app asked to open after a click
@@ -84,7 +111,7 @@ type cdpTab struct {
 
 // openTab opens a tab serving hostHTML and returns once its app initialized.
 // Errors are raw; callers classify them with launchError.
-func (b *browser) openTab(startup context.Context, hostHTML string, theme tabTheme, tools toolCaller) (*cdpTab, error) {
+func (b *browser) openTab(startup context.Context, hostHTML string, theme Theme, tools toolCaller) (*cdpTab, error) {
 	tabCtx, tabCancel, err := b.newTab(startup)
 	if err != nil {
 		return nil, err
@@ -355,7 +382,7 @@ func (t *cdpTab) reply(response wireMessage) {
 }
 
 // present shows app: the frame calls tools until it settles.
-func (t *cdpTab) present(ctx context.Context, app assistant.AppPayload, theme tabTheme) error {
+func (t *cdpTab) present(ctx context.Context, app assistant.AppPayload, theme Theme) error {
 	callCtx, cancel := t.deriveCallContext(ctx)
 	defer cancel()
 
@@ -501,7 +528,7 @@ func (t *cdpTab) setViewportHeight(ctx context.Context, height int64) error {
 
 // syncTheme switches the app's theme and background in place. The tab must
 // be ready: the app only hears of a change after it initialized.
-func (t *cdpTab) syncTheme(ctx context.Context, theme tabTheme) error {
+func (t *cdpTab) syncTheme(ctx context.Context, theme Theme) error {
 	if t.theme == theme {
 		return nil
 	}

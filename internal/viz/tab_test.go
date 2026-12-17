@@ -16,6 +16,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/datadog-labs/bits-cli/internal/assistant"
 )
 
 func TestPrepareJSCall(t *testing.T) {
@@ -179,6 +181,24 @@ func startFixtureServer(t *testing.T) *httptest.Server {
 	return srv
 }
 
+const lookupError = `{"isError":true,"content":[{"type":"text","text":"lookup failed"}]}`
+
+// presentedApp is a relayed app the fixture shows.
+var presentedApp = assistant.AppPayload{
+	ToolCallID: "call", ToolName: "show_ui", ToolInput: json.RawMessage(`{"q":1}`),
+	ResourceURI: DatavizURI, RelayHandle: "h", Result: json.RawMessage(`{"structuredContent":{}}`),
+}
+
+func shortSnapshotSettle(t *testing.T) {
+	t.Helper()
+	prevDelay, prevPoll := snapshotSettleDelay, snapshotSettlePoll
+	snapshotSettleDelay = 50 * time.Millisecond
+	snapshotSettlePoll = 5 * time.Millisecond
+	t.Cleanup(func() {
+		snapshotSettleDelay, snapshotSettlePoll = prevDelay, prevPoll
+	})
+}
+
 var fixtureOptions = launchOptions{extraTrustedSuffixes: []string{".127.0.0.1"}, ignoreCertErrors: true}
 
 func fixtureConfig(srv *httptest.Server, binary string) browserConfig {
@@ -218,7 +238,7 @@ func TestChromeEndToEnd(t *testing.T) {
 	// A relayed app: the frame calls a tool before it initializes, and
 	// reports a failed lookup in its own view.
 	relay := &fixtureTools{lookup: lookupError}
-	theme := tabTheme{Dark: true}
+	theme := Theme{Dark: true}
 	tab, err := c.tab(ctx, ctx, theme, relay.call)
 	if err != nil {
 		t.Fatal(err)
@@ -298,8 +318,8 @@ func TestChromeThemeInPlace(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	light := tabTheme{Background: "#f2f3f5"}
-	dark := tabTheme{Dark: true, Background: "#22252f"}
+	light := Theme{Background: "#f2f3f5"}
+	dark := Theme{Dark: true, Background: "#22252f"}
 	tools := &fixtureTools{lookup: `{}`}
 	tab, err := c.tab(ctx, ctx, light, tools.call)
 	if err != nil {
@@ -311,7 +331,7 @@ func TestChromeThemeInPlace(t *testing.T) {
 	if _, err := tab.snapshot(ctx, snapshotSettleDelay); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []tabTheme{dark, light, dark} {
+	for _, want := range []Theme{dark, light, dark} {
 		if err := tab.syncTheme(ctx, want); err != nil {
 			t.Fatal(err)
 		}
@@ -355,7 +375,7 @@ func TestTabOutlivesStartupContext(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer b.close()
-	theme := tabTheme{Dark: true}
+	theme := Theme{Dark: true}
 	hostHTML, err := renderHostHTML(cfg, theme, b.trustedSuffixes)
 	if err != nil {
 		t.Fatal(err)

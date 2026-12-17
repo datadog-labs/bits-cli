@@ -31,13 +31,7 @@ func trustedDomainSuffixes(extra []string) []string {
 	return append(slices.Clone(defaultTrustedDomainSuffixes), extra...)
 }
 
-// tabTheme is the terminal surface a tab matches.
-type tabTheme struct {
-	Dark       bool
-	Background string // CSS color for --color-background-primary; "" is transparent
-}
-
-func (t tabTheme) cssBackground() string {
+func (t Theme) cssBackground() string {
 	return cmp.Or(strings.TrimSpace(t.Background), "transparent")
 }
 
@@ -138,7 +132,7 @@ func deriveCSPFrameSrc(frameSrc string, suffixes, hosts []string) (string, error
 
 // renderHostHTML renders a tab's host page, with a fresh CSP nonce, framing
 // config.FrameURL.
-func renderHostHTML(config browserConfig, theme tabTheme, suffixes []string) (string, error) {
+func renderHostHTML(config browserConfig, theme Theme, suffixes []string) (string, error) {
 	hosts, err := normalizeTrustedHosts(config.TrustedHosts)
 	if err != nil {
 		return "", err

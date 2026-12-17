@@ -1,6 +1,6 @@
-// Package datadogmcp connects legacy chart viewers to Datadog's read-only MCP
-// tools using Bits credentials. Remove this connection when legacy charts no
-// longer need a ddviz path.
+// Package datadogmcp connects legacy charts to Datadog's read-only MCP tools
+// using Bits credentials. Remove this connection when legacy charts no longer
+// render through the local browser.
 package datadogmcp
 
 import (
@@ -147,7 +147,7 @@ func (c *Client) CallTool(ctx context.Context, params *mcp.CallToolParams) (*mcp
 	return result, err
 }
 
-// CallToolJSON supplies the MCP result envelope used by ddviz.
+// CallToolJSON supplies the MCP result envelope legacy charts render.
 func (c *Client) CallToolJSON(ctx context.Context, name string, arguments json.RawMessage) (json.RawMessage, error) {
 	result, err := c.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: arguments})
 	if err != nil {

@@ -75,10 +75,10 @@ func TestWidgetBadgeCentersOverImage(t *testing.T) {
 		t.Fatalf("narrow box lost its spinner:\n%s", ansi.Strip(narrow))
 	}
 
-	// A long title gives way before the action's icon does.
-	title := strings.Split(ansi.Strip(renderWidgetView(WidgetView{Title: strings.Repeat("CPU ", 30), Action: WidgetOpen}, renderContext{width: 40, sty: sty})), "\n")[0]
-	if !strings.HasSuffix(strings.TrimRight(title, " "), "… ⧉") || ansi.StringWidth(title) > 40 {
-		t.Fatalf("title %q lost its icon or overflowed", title)
+	// A long title gives way before the action does.
+	title := strings.Split(ansi.Strip(renderWidgetView(WidgetView{Title: strings.Repeat("CPU ", 30), Action: WidgetRetry}, renderContext{width: 40, sty: sty})), "\n")[0]
+	if !strings.HasSuffix(strings.TrimRight(title, " "), "… · Retry") || ansi.StringWidth(title) > 40 {
+		t.Fatalf("title %q lost its action or overflowed", title)
 	}
 }
 

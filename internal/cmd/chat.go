@@ -22,7 +22,6 @@ import (
 	loginui "github.com/datadog-labs/bits-cli/internal/tui/login"
 	"github.com/datadog-labs/bits-cli/internal/update"
 	"github.com/datadog-labs/bits-cli/internal/version"
-	"github.com/datadog-labs/bits-cli/internal/viz"
 	"github.com/datadog-labs/bits-cli/internal/workspace"
 )
 
@@ -237,12 +236,18 @@ func startupModel(ctx context.Context, opts ChatOptions, local localResources, u
 }
 
 // connectChat returns c with a new engine and the reads its backend offers.
-func connectChat(ctx context.Context, opts ChatOptions, ws *workspace.Workspace, store auth.CredentialStore, c tui.Config, widgets *chatWidgets) (tui.Config, error) {
+func connectChat(ctx context.Context, opts ChatOptions, ws *workspace.Workspace, store auth.CredentialStore, c tui.Config) (tui.Config, error) {
 	engine, b, client, err := newEngineWithBackend(ctx, opts, ws, store)
 	if err != nil {
 		return c, err
 	}
+	widgets, err := newChatWidgets(opts, store)
+	if err != nil {
+		engine.Close()
+		return c, err
+	}
 	widgets.bind(client)
+	c.Visualization = widgets
 	c.Engine = engine
 	c.Entities, _ = b.(tui.EntitySearcher)
 	c.Catalog, _ = b.(cards.Catalog)
@@ -260,16 +265,10 @@ func startupModelWithStore(ctx context.Context, opts ChatOptions, store auth.Cre
 	if err != nil {
 		return nil, err
 	}
-	widgets, err := newChatWidgets(opts, store)
-	if err != nil {
+	if _, err := vizMode(os.Getenv(EnvViz)); err != nil {
 		return nil, err
 	}
-	var widgetClient viz.Client
-	if widgets != nil {
-		widgetClient = widgets
-	}
 	config := tui.Config{
-		Visualization: widgetClient,
 		Tools:         toolSet,
 		ToolUI:        toolUI,
 		Commands:      local.backgroundCommands(),
@@ -308,7 +307,7 @@ func startupModelWithStore(ctx context.Context, opts ChatOptions, store auth.Cre
 	// An engine lives as long as the chat: runChat cancels ctx on every exit
 	// path, including logout and errors, which closes it.
 	build := func(buildCtx context.Context) (*tui.Model, error) {
-		c, err := connectChat(buildCtx, opts, local.workspace, store, config, widgets)
+		c, err := connectChat(buildCtx, opts, local.workspace, store, config)
 		if err != nil {
 			return nil, err
 		}

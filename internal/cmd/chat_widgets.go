@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/url"
 	"os"
 	"strings"
@@ -17,147 +18,122 @@ import (
 	"github.com/datadog-labs/bits-cli/internal/viz"
 )
 
-// chatWidgets owns the renderer and authenticates with the chat's credentials
-// on the operation worker. The renderer uses ddviz or Datadog snapshots.
+// chatWidgets shows the transcript's Datadog views with the chat's login. It
+// embeds the client the TUI drives, and closes the direct MCP connection,
+// which the client's tabs call, after the client.
 type chatWidgets struct {
-	mu        sync.Mutex
-	opts      ChatOptions
-	store     auth.CredentialStore
-	bound     *assistant.Client // shared with the chat engine so widgets stay pinned to the same login
-	local     bool              // ddviz runs here; otherwise Datadog renders snapshots
-	client    viz.Client
-	legacyMCP *datadogmcp.Client
-	closed    bool
+	*viz.Client
+	opts  ChatOptions
+	store auth.CredentialStore
+
+	mu     sync.Mutex
+	bound  *assistant.Client  // the engine's client, so widgets keep its login
+	legacy *datadogmcp.Client // opened by the first connect that can
 }
 
-// EnvViz selects the widget renderer: auto (the default) prefers ddviz, which
-// also opens the interactive panel; snapshot always uses Datadog snapshots;
-// off shows widgets as links.
-const EnvViz = "BITS_VIZ"
+const (
+	// EnvViz selects the renderer: auto (the default) tries a local Chromium
+	// browser, then Datadog snapshots; snapshot uses snapshots; off shows
+	// links.
+	EnvViz = "BITS_VIZ"
+	// EnvBrowser overrides Chromium discovery with an executable path or a
+	// command name on PATH.
+	EnvBrowser = "BITS_BROWSER"
+)
 
 func newChatWidgets(opts ChatOptions, store auth.CredentialStore) (*chatWidgets, error) {
-	renderer, err := vizRenderer(os.Getenv(EnvViz))
-	if err != nil || renderer == "off" {
+	mode, err := vizMode(os.Getenv(EnvViz))
+	if err != nil {
 		return nil, err
 	}
-	return &chatWidgets{opts: opts, store: store, local: renderer == "auto" && viz.Supported()}, nil
+	w := &chatWidgets{opts: opts, store: store}
+	w.Client = viz.New(viz.Config{Mode: mode, Connect: w.connect, BrowserPath: os.Getenv(EnvBrowser), Version: version.Build()})
+	return w, nil
 }
 
-// bind pins widget requests to the chat engine's authenticated Assistant
-// client so widgets cannot diverge onto a different login after startup.
-func (c *chatWidgets) bind(client *assistant.Client) {
-	if c == nil || client == nil {
+func vizMode(value string) (viz.Mode, error) {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "", "auto":
+		return viz.Browser, nil
+	case "snapshot":
+		return viz.Snapshots, nil
+	case "off":
+		return viz.Links, nil
+	}
+	return viz.Links, fmt.Errorf("%s: unknown renderer %q; use auto, snapshot, or off", EnvViz, value)
+}
+
+// bind pins widgets to the chat engine's client, so they cannot diverge onto
+// another login after startup.
+func (w *chatWidgets) bind(client *assistant.Client) {
+	if client == nil {
 		return
 	}
-	c.mu.Lock()
-	c.bound = client
-	c.mu.Unlock()
+	w.mu.Lock()
+	w.bound = client
+	w.mu.Unlock()
 }
 
-func vizRenderer(value string) (string, error) {
-	switch renderer := strings.ToLower(strings.TrimSpace(value)); renderer {
-	case "", "auto":
-		return "auto", nil
-	case "snapshot", "off":
-		return renderer, nil
-	default:
-		return "", fmt.Errorf("%s: unknown renderer %q; use auto, snapshot, or off", EnvViz, value)
-	}
-}
-
-// errUnsupportedSite marks a site that serves no visualizations: a reason to
-// fall back to links, not a failure to report.
-var errUnsupportedSite = errors.New("site does not serve visualizations")
-
-func (c *chatWidgets) get(ctx context.Context) (viz.Client, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.closed {
-		return nil, context.Canceled
-	}
-	if c.client != nil {
-		return c.client, nil
-	}
-	api := c.bound
-	if api == nil {
+// connect runs on the client's connector goroutine.
+func (w *chatWidgets) connect(ctx context.Context) (viz.Backend, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	api := w.bound
+	if api == nil { // the fake backend has no Assistant client: use the stored login
 		var err error
-		api, err = NewAuthenticatedClient(ctx, clientOptions(c.opts, c.store))
-		if err != nil {
-			return nil, err
+		if api, err = NewAuthenticatedClient(ctx, clientOptions(w.opts, w.store)); err != nil {
+			return viz.Backend{}, err
 		}
+		w.bound = api
 	}
-	if !c.local {
-		c.client = viz.NewRemote(api)
-		return c.client, nil
+	backend := viz.Backend{API: api}
+	// A site outside the frame catalog may still serve snapshots.
+	if frame, hosts, ok := frameURL(api.BaseURL); ok {
+		backend.FrameURL, backend.TrustedHosts = frame, hosts
 	}
-	frame, err := frameURL(api.BaseURL)
-	if err != nil {
-		return nil, err
+	if w.legacy == nil {
+		// Without a direct MCP endpoint, legacy charts use snapshots.
+		legacy, err := datadogmcp.New(api)
+		if err != nil {
+			slog.Debug("legacy charts use snapshots", "error", err)
+		}
+		w.legacy = legacy
 	}
-	config := viz.Config{API: api, FrameURL: frame, Version: version.Build()}
-	// The direct MCP connection is only used by legacy charts and opens lazily.
-	// Sites without a direct MCP endpoint can still serve relayed apps.
-	if legacy, err := datadogmcp.New(api); err == nil {
-		c.legacyMCP = legacy
-		config.CallLegacyTool = legacy.CallToolJSON
+	if w.legacy != nil {
+		backend.CallLegacyTool = w.legacy.CallToolJSON
 	}
-	c.client = viz.New(config)
-	return c.client, nil
+	return backend, nil
 }
 
-// frameURL is the dataviz app ddviz frames. ddviz trusts only the hosts in
-// the site catalog, over https, and nothing else of the base URL reaches it.
-func frameURL(baseURL string) (string, error) {
+// frameURL is the dataviz app the local browser frames: only catalog hosts,
+// over https, and nothing else of the base URL. It also returns the exact API
+// and web hostnames, so configured staging sites work without wildcards.
+func frameURL(baseURL string) (string, []string, bool) {
 	u, err := url.Parse(baseURL)
 	if err != nil {
-		return "", errors.Join(errUnsupportedSite, err)
+		return "", nil, false
 	}
-	if _, trusted := site.WebHostForAssistantHost(u.Hostname()); !trusted || u.Scheme != "https" || u.User != nil {
-		return "", errUnsupportedSite
+	webHost, trusted := site.WebHostForAssistantHost(u.Hostname())
+	if !trusted || u.Scheme != "https" || u.User != nil {
+		return "", nil, false
 	}
-	return (&url.URL{Scheme: "https", Host: u.Host, Path: "/api/unstable/dataviz-mcp-ui"}).String(), nil
+	hosts := []string{u.Hostname()}
+	if webHost != "" && webHost != u.Hostname() {
+		hosts = append(hosts, webHost)
+	}
+	return (&url.URL{Scheme: "https", Host: u.Host, Path: "/api/unstable/dataviz-mcp-ui"}).String(), hosts, true
 }
 
-func widgetsFailure(err error) viz.Status {
-	switch {
-	case errors.Is(err, context.Canceled):
-		return viz.Status{Phase: viz.Canceled}
-	case errors.Is(err, errUnsupportedSite):
-		return viz.Status{Phase: viz.Unavailable, Reason: "Visualizations are not available on this site."}
+// Close stops the client, whose tabs may still call the direct MCP
+// connection, then closes that connection.
+func (w *chatWidgets) Close() error {
+	err := w.Client.Close()
+	w.mu.Lock()
+	legacy := w.legacy
+	w.legacy = nil
+	w.mu.Unlock()
+	if legacy != nil {
+		err = errors.Join(err, legacy.Close())
 	}
-	return viz.Status{Phase: viz.Failed, Reason: "Visualization access could not be initialized.", Retry: viz.RetryAllowed}
-}
-
-// Render and Open rely on viz to bound each operation once connected.
-func (c *chatWidgets) Render(ctx context.Context, r viz.Request) viz.Result {
-	client, err := c.get(ctx)
-	if err != nil {
-		return viz.Result{Status: widgetsFailure(err)}
-	}
-	return client.Render(ctx, r)
-}
-
-func (c *chatWidgets) Open(ctx context.Context, r viz.Request) viz.Result {
-	client, err := c.get(ctx)
-	if err != nil {
-		return viz.Result{Status: widgetsFailure(err)}
-	}
-	return client.Open(ctx, r)
-}
-
-func (c *chatWidgets) Interactive() bool { return c.local }
-
-func (c *chatWidgets) Close() error {
-	c.mu.Lock()
-	c.closed = true
-	client, legacy := c.client, c.legacyMCP
-	c.mu.Unlock()
-	if client == nil {
-		return nil
-	}
-	if legacy == nil {
-		return client.Close()
-	}
-	// Viewers may still be making calls through the direct connection.
-	return errors.Join(client.Close(), legacy.Close())
+	return err
 }

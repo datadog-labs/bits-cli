@@ -265,6 +265,14 @@ func browserEnv(goos string, lookup func(string) (string, bool)) []string {
 	return env
 }
 
+// startError keeps a failure to start the browser apart from one in a tab
+// it opened.
+type startError struct{ err error }
+
+func (e *startError) Error() string { return e.err.Error() }
+
+func (e *startError) Unwrap() error { return e.err }
+
 // launchOptions let tests trust a local TLS fixture server.
 type launchOptions struct {
 	extraTrustedSuffixes []string
@@ -569,7 +577,7 @@ func newChromium(config browserConfig, options launchOptions) *chromium {
 
 // tab opens a tab hosting the app in the shared browser, starting one when
 // none runs, and returns once the app initialized.
-func (c *chromium) tab(lifetime, startup context.Context, theme tabTheme, tools toolCaller) (*cdpTab, error) {
+func (c *chromium) tab(lifetime, startup context.Context, theme Theme, tools toolCaller) (*cdpTab, error) {
 	if err := cmp.Or(startup.Err(), lifetime.Err()); err != nil {
 		return nil, err
 	}
@@ -605,6 +613,15 @@ func (c *chromium) tab(lifetime, startup context.Context, theme tabTheme, tools 
 	return c.start(lifetime, startup, binaries, hostHTML, theme, tools)
 }
 
+// open is tab for workers, which only need a tab.
+func (c *chromium) open(lifetime, startup context.Context, theme Theme, tools toolCaller) (tab, error) {
+	t, err := c.tab(lifetime, startup, theme, tools)
+	if err != nil {
+		return nil, err
+	}
+	return t, nil
+}
+
 // start tries each binary until one runs a first tab's app. A browser that
 // cannot is closed, so the next installed candidate can be tried. If every
 // one fails, the first failure that may pass on a later try wins, so the
@@ -614,7 +631,7 @@ func (c *chromium) tab(lifetime, startup context.Context, theme tabTheme, tools 
 // second cold tab waits once behind the first (cancellably via startup). Only
 // publishing a browser proven to open a tab eliminates multi-binary
 // retirement state, failed-browser maps, and concurrent restart races.
-func (c *chromium) start(lifetime, startup context.Context, binaries []string, hostHTML string, theme tabTheme, tools toolCaller) (*cdpTab, error) {
+func (c *chromium) start(lifetime, startup context.Context, binaries []string, hostHTML string, theme Theme, tools toolCaller) (*cdpTab, error) {
 	var lastErr, retryableErr error
 	for _, binary := range binaries {
 		b, err := startBrowser(lifetime, startup, binary, c.config, c.options)
@@ -666,6 +683,9 @@ var permanentStartSubstrings = []string{
 	"not compatible with the version of windows",
 	"bad exe format",
 }
+
+// transientStart are exec errors from a system short of resources.
+var transientStart = []error{syscall.EAGAIN, syscall.ENOMEM, syscall.ETXTBSY, syscall.EMFILE, syscall.ENFILE}
 
 // browserCannotRun reports whether err shows Chromium cannot run here: it is
 // missing or not executable, or the loader or sandbox refused it. Any other

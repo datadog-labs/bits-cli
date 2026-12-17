@@ -1,10 +1,8 @@
 package viz
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
-	"errors"
 	"strconv"
 	"time"
 
@@ -52,16 +50,4 @@ func fetchLegacyWidget(ctx context.Context, call toolCaller, widget *assistant.L
 	}
 	// Only the frame's presentation fields are needed for this direct result.
 	return assistant.AppPayload{ToolName: name, ToolInput: input, Result: raw}, nil
-}
-
-func (c *localClient) fetchLegacyWidget(ctx context.Context, widget *assistant.LegacyWidget) (assistant.AppPayload, Status) {
-	app, err := fetchLegacyWidget(ctx, c.callLegacyTool, widget)
-	var known *outcomeError
-	switch {
-	case err == nil:
-		return app, Status{Phase: Succeeded}
-	case errors.As(err, &known):
-		return assistant.AppPayload{}, Status{Phase: Failed, Reason: cmp.Or(known.reason, notShown.Reason), Retry: RetryNotUseful}
-	}
-	return assistant.AppPayload{}, failure(err)
 }

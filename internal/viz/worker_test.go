@@ -44,16 +44,17 @@ func (f *fakeAssistant) RenderSnapshot(_ context.Context, o assistant.SnapshotOp
 	return f.snapshot(o)
 }
 
-// fakeTab presents apps and captures with its tabs' snapshot func.
+// fakeTab presents apps and captures with its tabs' capture func.
 type fakeTab struct {
-	theme     tabTheme
+	theme     Theme
 	tools     toolCaller
 	capture   func(context.Context, *fakeTab) ([]byte, error)
 	presented assistant.AppPayload
 	closes    atomic.Int32
+	closed    chan struct{} // closed by the first close
 }
 
-func (f *fakeTab) present(_ context.Context, app assistant.AppPayload, theme tabTheme) error {
+func (f *fakeTab) present(_ context.Context, app assistant.AppPayload, theme Theme) error {
 	f.presented, f.theme = app, theme
 	return nil
 }
@@ -65,7 +66,21 @@ func (f *fakeTab) snapshot(ctx context.Context, _ time.Duration) ([]byte, error)
 	return f.capture(ctx, f)
 }
 
-func (f *fakeTab) close() { f.closes.Add(1) }
+func (f *fakeTab) close() {
+	if f.closes.Add(1) == 1 {
+		close(f.closed)
+	}
+}
+
+// waitClosed fails unless the tab closes before a guard.
+func (f *fakeTab) waitClosed(t *testing.T) {
+	t.Helper()
+	select {
+	case <-f.closed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("tab not closed")
+	}
+}
 
 // fakeTabs opens fake tabs, or fails with err.
 type fakeTabs struct {
@@ -73,17 +88,30 @@ type fakeTabs struct {
 	err     error
 	capture func(context.Context, *fakeTab) ([]byte, error)
 	opened  []*fakeTab
+	closed  bool // the browser
+	early   int  // tabs still open when the browser closed
 }
 
-func (f *fakeTabs) open(_, _ context.Context, theme tabTheme, tools toolCaller) (tab, error) {
+func (f *fakeTabs) open(_, _ context.Context, theme Theme, tools toolCaller) (tab, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.err != nil {
 		return nil, f.err
 	}
-	t := &fakeTab{theme: theme, tools: tools, capture: f.capture}
+	t := &fakeTab{theme: theme, tools: tools, capture: f.capture, closed: make(chan struct{})}
 	f.opened = append(f.opened, t)
 	return t, nil
+}
+
+func (f *fakeTabs) close() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.closed = true
+	for _, t := range f.opened {
+		if t.closes.Load() == 0 {
+			f.early++
+		}
+	}
 }
 
 func (f *fakeTabs) tabs() []*fakeTab {
@@ -97,7 +125,7 @@ func (f *fakeTabs) tabs() []*fakeTab {
 func startWorker(t *testing.T) func(task) report {
 	t.Helper()
 	reports := make(chan report)
-	w := newWorker(context.Background(), reports)
+	w := newWorker(1, context.Background(), reports)
 	done := make(chan struct{})
 	go func() {
 		w.run()
@@ -118,6 +146,15 @@ func startWorker(t *testing.T) func(task) report {
 		}
 		return r
 	}
+}
+
+func legacyWidgetRequest(t *testing.T, definition string) Request {
+	t.Helper()
+	var content assistant.Content
+	if err := json.Unmarshal([]byte(`{"type":"widget_def","widget_def":`+definition+`}`), &content); err != nil {
+		t.Fatal(err)
+	}
+	return Request{LegacyWidget: content.Widget}
 }
 
 // A legacy chart's tab calls tools through direct MCP, and an app's through
@@ -158,7 +195,7 @@ func TestLegacyAndRelayViewersKeepTheirCallbackRoutes(t *testing.T) {
 	app := Request{App: assistant.AppPayload{ResourceURI: DatavizURI, Result: json.RawMessage(`{}`), RelayHandle: "h"}}
 	saved := Request{App: assistant.AppPayload{ResourceURI: DatavizURI, Restorable: true}, ConversationID: "conv", MessageID: "app"}
 	for i, req := range []Request{legacy, legacy, app, saved, legacy} {
-		r := run(task{kind: taskLoad, request: req, api: api, legacy: direct, tabs: tabs})
+		r := run(task{kind: taskLoad, request: req, backend: Backend{API: api, CallLegacyTool: direct}, tabs: tabs})
 		if req.CanRestore() {
 			if r.outcome != failed || r.reason != "MCP apps are not enabled" {
 				t.Fatalf("restore with the app gate off = %+v", r)
@@ -264,10 +301,10 @@ func TestLoadOutcomes(t *testing.T) {
 			name: "legacy chart without browser skips direct MCP",
 			task: task{
 				request: legacyWidgetRequest(t, `{"type":"timeseries"}`),
-				legacy: func(context.Context, string, json.RawMessage) (json.RawMessage, error) {
+				backend: Backend{CallLegacyTool: func(context.Context, string, json.RawMessage) (json.RawMessage, error) {
 					t.Fatal("legacy MCP called without a browser")
 					return nil, nil
-				},
+				}},
 			},
 			openErr: &startError{err: os.ErrNotExist}, want: report{outcome: noBrowser},
 		},
@@ -315,7 +352,7 @@ func TestLoadOutcomes(t *testing.T) {
 				},
 			}
 			tabs := &fakeTabs{err: tc.openErr, capture: tc.capture}
-			tc.task.kind, tc.task.api, tc.task.tabs = taskLoad, api, tabs
+			tc.task.kind, tc.task.backend.API, tc.task.tabs = taskLoad, api, tabs
 			got := startWorker(t)(tc.task)
 			if got.outcome != tc.want.outcome || got.reason != tc.want.reason || got.gone != tc.want.gone || (got.frame != nil) != (tc.want.outcome == shown) {
 				t.Errorf("report = %+v, want %+v", got, tc.want)
