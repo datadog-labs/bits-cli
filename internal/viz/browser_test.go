@@ -319,7 +319,7 @@ func TestStartBrowserFallback(t *testing.T) {
 			c := newChromium(browserConfig{}, launchOptions{})
 			defer c.close()
 			c.gate <- struct{}{}
-			_, _, err := c.start(context.Background(), context.Background(), tc.binaries)
+			_, err := c.start(context.Background(), context.Background(), tc.binaries, "", tabTheme{}, nil)
 			<-c.gate
 			if err == nil {
 				t.Fatal("start unexpectedly succeeded")
@@ -334,9 +334,9 @@ func TestStartBrowserFallback(t *testing.T) {
 	}
 
 	t.Run("missing override", func(t *testing.T) {
-		c := newChromium(browserConfig{BrowserPath: missing}, launchOptions{})
+		c := newChromium(browserConfig{FrameURL: "https://api.datadoghq.com/api/unstable/dataviz-mcp-ui", BrowserPath: missing}, launchOptions{})
 		defer c.close()
-		if _, _, err := c.tab(context.Background(), context.Background()); !browserCannotRun(err) {
+		if _, err := c.tab(context.Background(), context.Background(), tabTheme{}, nil); !browserCannotRun(err) {
 			t.Fatalf("tab with a missing BrowserPath = %v, want a browser that cannot run", err)
 		}
 	})
@@ -453,17 +453,18 @@ func tabTarget(tabCtx context.Context) target.ID {
 // browser's default context, and closes on its own.
 func TestChromeSharedContext(t *testing.T) {
 	binary := requireChromeIntegration(t)
+	srv := startFixtureServer(t)
 	lifetime, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	c := newChromium(browserConfig{BrowserPath: binary}, launchOptions{})
+	c := newChromium(fixtureConfig(srv, binary), fixtureOptions)
 	defer c.close()
 
-	tabs := make([]context.Context, 3)
-	closes := make([]context.CancelFunc, len(tabs))
+	tabs := make([]*cdpTab, 3)
 	errs := make([]error, len(tabs))
 	var wg sync.WaitGroup
 	for i := range tabs {
-		wg.Go(func() { tabs[i], closes[i], errs[i] = c.tab(lifetime, lifetime) })
+		tools := &fixtureTools{lookup: `{}`}
+		wg.Go(func() { tabs[i], errs[i] = c.tab(lifetime, lifetime, tabTheme{Dark: true}, tools.call) })
 	}
 	wg.Wait()
 	if err := errors.Join(errs...); err != nil {
@@ -473,8 +474,8 @@ func TestChromeSharedContext(t *testing.T) {
 	if b == nil || b.contextID == "" {
 		t.Fatal("no browser with a shared BrowserContext")
 	}
-	for _, tabCtx := range tabs {
-		if chromedp.FromContext(tabCtx).Browser != chromedp.FromContext(b.ctx).Browser {
+	for _, tab := range tabs {
+		if tab.browser != b {
 			t.Fatal("tabs started more than one browser")
 		}
 	}
@@ -493,23 +494,23 @@ func TestChromeSharedContext(t *testing.T) {
 	if initial == nil || initial.BrowserContextID == b.contextID {
 		t.Fatalf("the browser's first page %+v shares the tabs' BrowserContext", initial)
 	}
-	for _, tabCtx := range tabs {
-		if info := listed[tabTarget(tabCtx)]; info == nil || info.BrowserContextID != b.contextID {
+	for _, tab := range tabs {
+		if info := listed[tabTarget(tab.tabCtx)]; info == nil || info.BrowserContextID != b.contextID {
 			t.Fatalf("tab %+v is not in the shared BrowserContext %s", info, b.contextID)
 		}
 	}
 
-	closed := tabTarget(tabs[0])
-	closes[0]()
+	closed := tabTarget(tabs[0].tabCtx)
+	tabs[0].close()
 	waitDestroyed(t, destroyed, closed)
 	listed = pages(t, b)
-	if listed[closed] != nil || listed[tabTarget(tabs[1])] == nil || listed[tabTarget(tabs[2])] == nil {
+	if listed[closed] != nil || listed[tabTarget(tabs[1].tabCtx)] == nil || listed[tabTarget(tabs[2].tabCtx)] == nil {
 		t.Fatalf("closing one tab did not leave the others: %v", listed)
 	}
 
 	process := chromedp.FromContext(b.ctx).Browser.Process()
 	c.close()
-	if !b.exited() || tabs[1].Err() == nil {
+	if !b.exited() || !tabs[1].exited() {
 		t.Fatal("the browser or its tabs survived close")
 	}
 	if runtime.GOOS != "windows" {
@@ -610,21 +611,26 @@ func TestChromeFallsBackToNextBrowser(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("POSIX shell fixture")
 	}
+	srv := startFixtureServer(t)
+	cfg := fixtureConfig(srv, binary)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	c := newChromium(browserConfig{}, launchOptions{})
+	c := newChromium(cfg, fixtureOptions)
 	defer c.close()
+	theme := tabTheme{Dark: true}
+	hostHTML, err := renderHostHTML(cfg, theme, trustedDomainSuffixes(fixtureOptions.extraTrustedSuffixes))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tools := &fixtureTools{lookup: `{}`}
 	c.gate <- struct{}{}
-	tabCtx, closeTab, err := c.start(ctx, ctx, []string{fakeBrowser(t, "#!/bin/sh\nexit 1\n", 0o755), binary})
+	tab, err := c.start(ctx, ctx, []string{fakeBrowser(t, "#!/bin/sh\nexit 1\n", 0o755), binary}, hostHTML, theme, tools.call)
 	<-c.gate
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer closeTab()
-	if c.browser == nil || chromedp.FromContext(tabCtx).Browser != chromedp.FromContext(c.browser.ctx).Browser {
-		t.Fatal("the browser that opened the tab was not kept")
-	}
-	if _, err := chromedp.CallBrowser(c.browser.ctx, target.GetTargetInfo, target.GetTargetInfoParams{TargetID: tabTarget(tabCtx)}); err != nil {
-		t.Fatalf("the tab is not open: %v", err)
+	defer tab.close()
+	if c.browser == nil || tab.browser != c.browser {
+		t.Fatal("the browser that ran the tab was not kept")
 	}
 }

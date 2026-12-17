@@ -483,6 +483,19 @@ func (b *browser) closeTarget(id target.ID) {
 	}
 }
 
+// serve gives a tab's main frame its host page.
+func (b *browser) serve(frame cdp.FrameID, hostHTML string) {
+	b.hostsMu.Lock()
+	b.hostPages[frame] = hostHTML
+	b.hostsMu.Unlock()
+}
+
+func (b *browser) forget(frame cdp.FrameID) {
+	b.hostsMu.Lock()
+	delete(b.hostPages, frame)
+	b.hostsMu.Unlock()
+}
+
 func (b *browser) onEvent(ev any) {
 	if e, ok := ev.(*fetch.EventRequestPaused); ok {
 		b.fetches.spawn(func() { b.handleFetch(e) })
@@ -554,25 +567,31 @@ func newChromium(config browserConfig, options launchOptions) *chromium {
 	return &chromium{config: config, options: options, gate: make(chan struct{}, 1)}
 }
 
-// tab opens a tab in the shared browser, starting one when none runs.
-func (c *chromium) tab(lifetime, startup context.Context) (context.Context, context.CancelFunc, error) {
+// tab opens a tab hosting the app in the shared browser, starting one when
+// none runs, and returns once the app initialized.
+func (c *chromium) tab(lifetime, startup context.Context, theme tabTheme, tools toolCaller) (*cdpTab, error) {
 	if err := cmp.Or(startup.Err(), lifetime.Err()); err != nil {
-		return nil, nil, err
+		return nil, err
+	}
+	// Each tab's host page has its own CSP nonce.
+	hostHTML, err := renderHostHTML(c.config, theme, trustedDomainSuffixes(c.options.extraTrustedSuffixes))
+	if err != nil {
+		return nil, err
 	}
 	select {
 	case c.gate <- struct{}{}:
 	case <-startup.Done():
-		return nil, nil, startup.Err()
+		return nil, startup.Err()
 	case <-lifetime.Done():
-		return nil, nil, lifetime.Err()
+		return nil, lifetime.Err()
 	}
 	if b := c.browser; b != nil && !b.exited() {
 		<-c.gate
-		tabCtx, cancel, err := b.newTab(startup)
+		t, err := b.openTab(startup, hostHTML, theme, tools)
 		if err != nil {
-			return nil, nil, launchError(lifetime, startup, err)
+			return nil, launchError(lifetime, startup, err)
 		}
-		return tabCtx, cancel, nil
+		return t, nil
 	}
 	defer func() { <-c.gate }()
 	if c.browser != nil {
@@ -581,30 +600,29 @@ func (c *chromium) tab(lifetime, startup context.Context) (context.Context, cont
 	}
 	binaries, err := findBrowsers(runtime.GOOS, c.config.BrowserPath, os.Getenv, exec.LookPath, os.Stat)
 	if err != nil {
-		return nil, nil, &startError{err: err}
+		return nil, &startError{err: err}
 	}
-	return c.start(lifetime, startup, binaries)
+	return c.start(lifetime, startup, binaries, hostHTML, theme, tools)
 }
 
-// start tries each binary until one opens a first tab. A browser that cannot
-// is closed, so the next installed candidate can be tried. If every one
-// fails, the first failure that may pass on a later try wins, so the session
-// keeps rendering locally. Callers hold gate.
+// start tries each binary until one runs a first tab's app. A browser that
+// cannot is closed, so the next installed candidate can be tried. If every
+// one fails, the first failure that may pass on a later try wins, so the
+// session keeps rendering locally. Callers hold gate.
 //
-// NOTE: holding gate until the first tab opens means a second cold tab waits
-// once behind the first (cancellably via startup). Only publishing a browser
-// proven to open a tab eliminates multi-binary retirement state,
-// failed-browser maps, and concurrent restart races.
-func (c *chromium) start(lifetime, startup context.Context, binaries []string) (context.Context, context.CancelFunc, error) {
+// NOTE: holding gate until the first tab's host page initializes means a
+// second cold tab waits once behind the first (cancellably via startup). Only
+// publishing a browser proven to open a tab eliminates multi-binary
+// retirement state, failed-browser maps, and concurrent restart races.
+func (c *chromium) start(lifetime, startup context.Context, binaries []string, hostHTML string, theme tabTheme, tools toolCaller) (*cdpTab, error) {
 	var lastErr, retryableErr error
 	for _, binary := range binaries {
 		b, err := startBrowser(lifetime, startup, binary, c.config, c.options)
 		if err == nil {
-			var tabCtx context.Context
-			var cancel context.CancelFunc
-			if tabCtx, cancel, err = b.newTab(startup); err == nil {
+			var t *cdpTab
+			if t, err = b.openTab(startup, hostHTML, theme, tools); err == nil {
 				c.browser = b
-				return tabCtx, cancel, nil
+				return t, nil
 			}
 			b.close()
 			err = launchError(lifetime, startup, err)
@@ -614,10 +632,10 @@ func (c *chromium) start(lifetime, startup context.Context, binaries []string) (
 			retryableErr = err
 		}
 		if startup.Err() != nil || lifetime.Err() != nil {
-			return nil, nil, err
+			return nil, err
 		}
 	}
-	return nil, nil, cmp.Or(retryableErr, lastErr)
+	return nil, cmp.Or(retryableErr, lastErr)
 }
 
 // close stops the browser; a later tab starts another.
