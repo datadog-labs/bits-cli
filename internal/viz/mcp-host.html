@@ -1,0 +1,234 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'nonce-{{CSP_NONCE}}'; style-src 'unsafe-inline'; frame-src {{CSP_FRAME_SRC}}; form-action 'none'; base-uri 'none';"
+    />
+    <title>Dataviz MCP Host</title>
+    <style>
+      /* Structural reset — predictable layout inside the headless viewport */
+      * {
+        margin: 0;
+        padding: 0;
+        box-sizing: border-box;
+      }
+      html,
+      body {
+        height: 100%;
+        background: transparent;
+        overflow: hidden;
+      }
+
+      /* Full-bleed iframe wrapper; hidden until the MCP app signals initialized */
+      .iframe-container {
+        position: relative;
+        width: 100%;
+        height: 100%;
+        overflow: hidden;
+        opacity: 0;
+      }
+      .iframe-container.visible {
+        opacity: 1;
+      }
+
+      iframe {
+        width: 100%;
+        height: 100%;
+        border: none;
+        background: transparent;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="iframe-container">
+      <iframe
+        id="app-frame"
+        src="{{FRAME_SRC}}"
+        sandbox="allow-scripts allow-same-origin"
+        allowtransparency="true"
+      ></iframe>
+    </div>
+
+    <script nonce="{{CSP_NONCE}}">
+      const PROTOCOL_VERSION = '2026-01-26';
+      const MAX_BRIDGE_MESSAGE_BYTES = 32 * 1024 * 1024;
+
+      // ── Native Bridge (CDP Runtime.addBinding) ──
+
+      function sendToNative(msg) {
+          if (typeof window.nativeBridge !== 'function') return;
+          const serialized = JSON.stringify(msg);
+          if (serialized.length > MAX_BRIDGE_MESSAGE_BYTES) return;
+          window.nativeBridge(serialized);
+      }
+
+      // ── Host → JS Callbacks (called via CDP Runtime.evaluate) ──
+
+      // The app applies the new theme and background in place. Before it
+      // initializes, the change only updates the context ui/initialize sends.
+      function handleThemeChanged(payload) {
+          if (!payload || !payload.theme) return;
+          theme = payload.theme;
+          if (typeof payload.background === 'string') {
+              backgroundColor = payload.background || 'transparent';
+          }
+          if (isInitialized) {
+              sendNotification('ui/notifications/host-context-changed', getHostContext());
+          }
+      }
+
+      let isInitialized = false;
+      let theme = {{THEME}};
+      let backgroundColor = {{BACKGROUND_COLOR}};
+      let toolInfo = null;
+
+      const frame = document.getElementById('app-frame');
+      // May be redirected by the time the iframe loads, so it is refreshed
+      // from the first trusted message received (see isTrustedOrigin below).
+      let frameOrigin = new URL({{FRAME_SRC_JS}}).origin;
+
+      const TRUSTED_DOMAIN_SUFFIXES = {{TRUSTED_DOMAIN_SUFFIXES}};
+      const TRUSTED_HOSTS = {{TRUSTED_HOSTS}};
+
+      function isTrustedOrigin(origin) {
+          let url;
+          try {
+              url = new URL(origin);
+          } catch (e) {
+              return false;
+          }
+          if (url.protocol !== 'https:') return false;
+          const host = url.hostname.toLowerCase();
+          if (TRUSTED_HOSTS.includes(host)) return true;
+          return TRUSTED_DOMAIN_SUFFIXES.some(
+              (suffix) => host === suffix.slice(1) || host.endsWith(suffix)
+          );
+      }
+
+      // ── Host Context ──
+
+      // The view is always inline. Its height is a maximum, never fixed, so
+      // the app keeps reporting its content size for the viewport to fit.
+      function getHostContext() {
+          return {
+              ...(toolInfo ? { toolInfo: toolInfo } : {}),
+              theme: theme,
+              displayMode: 'inline',
+              availableDisplayModes: ['inline'],
+              containerDimensions: { width: frame.clientWidth, maxHeight: frame.clientHeight },
+              userAgent: navigator.userAgent,
+              safeAreaInsets: {
+                top: 0,
+                left: 0,
+                right: 0,
+                bottom: 0
+              },
+              platform: 'desktop',
+              'datadog/presentation': { padding: 'sm' },
+              // Charts from inline tools otherwise collapse into a pill a still cannot open.
+              'datadog/inline-chart-presentation': 'expanded',
+              styles: { variables: { '--color-background-primary': backgroundColor } },
+          };
+      }
+
+      // ── Message Sending (host → iframe) ──
+
+      // Go names the tool once; the host keeps it in every later context.
+      function sendToApp(msg) {
+          if (msg.method === 'ui/notifications/host-context-changed' && msg.params && msg.params.toolInfo) {
+              toolInfo = msg.params.toolInfo;
+              msg = { jsonrpc: '2.0', method: msg.method, params: getHostContext() };
+          }
+          frame.contentWindow.postMessage(msg, frameOrigin);
+      }
+
+      function sendNotification(method, params) {
+          sendToApp({ jsonrpc: '2.0', method, params });
+      }
+
+      function sendResponse(id, result) {
+          sendToApp({ jsonrpc: '2.0', id, result });
+      }
+
+      // ── Message Handling (iframe → host) ──
+
+      function handleMessage(event) {
+          if (event.source !== frame.contentWindow) return;
+          if (!isTrustedOrigin(event.origin)) return;
+          frameOrigin = event.origin;
+
+          const msg = event.data;
+          if (!msg || msg.jsonrpc !== '2.0') return;
+
+          const { id, method } = msg;
+          switch (method) {
+              // ── Handled locally by the host ──
+
+              case 'ui/initialize':
+                  sendResponse(id, {
+                      protocolVersion: PROTOCOL_VERSION,
+                      hostCapabilities: {
+                          openLinks: {},
+                          serverTools: {},
+                      },
+                      hostInfo: {
+                          name: {{HOST_NAME}},
+                          version: {{HOST_VERSION}},
+                      },
+                      hostContext: getHostContext(),
+                  });
+                  return;
+
+              case 'ui/request-display-mode':
+                  sendResponse(id, { mode: 'inline' });
+                  return;
+
+              // ── Handled locally + forwarded to native ──
+
+              case 'ui/notifications/initialized':
+                  if (!isInitialized) {
+                      isInitialized = true;
+                      document.querySelector('.iframe-container').classList.add('visible');
+                  }
+                  break;
+          }
+
+          // Forward the original JSON-RPC message to native as-is.
+          sendToNative(msg);
+      }
+
+      function shutdown(reason) {
+          sendToNative({
+            jsonrpc: '2.0',
+            method: 'ui/shutdown',
+            params: { reason }
+          });
+      }
+
+      // ── Initialization ──
+
+      window.addEventListener('message', handleMessage);
+
+      // Cold Chromium/CDN loads need more time before the host watchdog.
+      const INIT_TIMEOUT_MS = 30_000;
+      frame.addEventListener('error', () => {
+          shutdown('Failed to load MCP app: ' + frame.src);
+      });
+      setTimeout(() => {
+          if (!isInitialized) {
+              shutdown('MCP app did not initialize within ' + INIT_TIMEOUT_MS + 'ms (' + frame.src + ')');
+          }
+      }, INIT_TIMEOUT_MS);
+
+      const resizeObserver = new ResizeObserver(() => {
+          if (isInitialized) {
+              sendNotification('ui/notifications/host-context-changed', getHostContext());
+          }
+      });
+      resizeObserver.observe(frame);
+    </script>
+  </body>
+</html>

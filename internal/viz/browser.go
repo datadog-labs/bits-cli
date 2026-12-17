@@ -19,6 +19,14 @@ const (
 	defaultDeviceScaleFactor = 2.0
 )
 
+// browserConfig is what one login's browser frames and how it starts.
+type browserConfig struct {
+	FrameURL     string   // the dataviz app over HTTPS
+	TrustedHosts []string // exact hostnames trusted besides production suffixes
+	Version      string   // the host version apps see
+	BrowserPath  string   // an executable path or command name; "" discovers
+}
+
 type browserCandidate struct {
 	path  string // absolute path or path relative to a base env var
 	env   string // optional base env var (e.g. HOME, PROGRAMFILES)
