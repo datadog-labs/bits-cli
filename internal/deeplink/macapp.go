@@ -25,6 +25,12 @@ const (
 	wezterm       = "com.github.wez.wezterm"
 	kitty         = "net.kovidgoyal.kitty"
 	alacritty     = "org.alacritty"
+	rex           = "com.superlogical.rex"
+	// rexBinary is the path of the Rex CLI bundled in Rex.app.
+	//
+	// NOTE: Rex documents that its app bundles the CLI but not where; this
+	// path awaits confirmation on a Mac.
+	rexBinary = "Contents/MacOS/rex"
 	// linkChars are the only characters Build emits: url.Values escapes
 	// everything else and turns spaces into +. The applet refuses any other
 	// character before the link reaches a shell.
@@ -63,6 +69,11 @@ var terminals = map[string]struct {
 	// shell rather than typing the command into one, so registration records
 	// which shell that is.
 	loginShell bool
+	// binary is the path, inside the terminal's bundle, of the program the
+	// run block starts, or "". The applet counts the terminal as installed
+	// only when that file exists too, so a bundle without it falls back to
+	// Terminal.
+	binary string
 }{
 	appleTerminal: {"terminal", "Terminal", terminalCommand, `	tell application id "com.apple.Terminal"
 		activate
@@ -87,11 +98,11 @@ var terminals = map[string]struct {
 		else
 			do script theCommand
 		end if
-	end tell`, false},
-	iTerm2: {"iterm2", "iTerm", itermCommand, `	tell application id "com.googlecode.iterm2"
+	end tell`, false, ""},
+	iTerm2: {"iterm2", "iTerm", loginCommand(""), `	tell application id "com.googlecode.iterm2"
 		activate
 		create window with default profile command theCommand
-	end tell`, true},
+	end tell`, true, ""},
 	// Ghostty types the command into the user's shell, as Terminal does.
 	// initial input is written to the shell as is, and return presses Enter.
 	//
@@ -108,7 +119,7 @@ var terminals = map[string]struct {
 			set initial input of theConfig to theCommand & return
 			new window with configuration theConfig
 		end tell
-	end try`, false},
+	end try`, false, ""},
 	// cmux runs no command of the applet's choosing when it creates a window,
 	// and its socket accepts only processes cmux started, so typing the command
 	// into the new window's shell is the only route: perform action sends
@@ -131,10 +142,20 @@ var terminals = map[string]struct {
 				delay 0.1
 			end repeat
 		end tell
-	end try`, false},
-	wezterm:   {"wezterm", "", openCommand(wezterm, "start -- "), openRun, true},
-	kitty:     {"kitty", "", openCommand(kitty, ""), openRun, true},
-	alacritty: {"alacritty", "", openCommand(alacritty, "-e "), openRun, true},
+	end try`, false, ""},
+	wezterm:   {"wezterm", "", loginCommand("/usr/bin/open -n -b " + wezterm + " --args start -- "), openRun, true, ""},
+	kitty:     {"kitty", "", loginCommand("/usr/bin/open -n -b " + kitty + " --args "), openRun, true, ""},
+	alacritty: {"alacritty", "", loginCommand("/usr/bin/open -n -b " + alacritty + " --args -e "), openRun, true, ""},
+	// Rex's CLI opens a new window, focused, running the command, and
+	// starts Rex's local server if it is not running. theCommand holds the
+	// CLI's arguments; the run block finds the CLI in the installed app when
+	// the link is clicked, since commandFor fails only for a bad link.
+	// --shell=none runs the login shell command as is. do shell script waits
+	// until the command's output closes, so the output goes to /dev/null: a
+	// server the CLI starts must not keep it open and hold up the applet.
+	rex: {"rex", "", loginCommand(" run --shell=none -- "), `	try
+		do shell script quoted form of (appPath("com.superlogical.rex") & "` + rexBinary + `") & theCommand & " >/dev/null 2>&1"
+	end try`, true, rexBinary},
 }
 
 // openRun runs theCommand, an open command line. An error ends the link
@@ -164,36 +185,20 @@ func cmuxCommand(executable, _ string) (string, error) {
 	return appleScriptString(strings.ReplaceAll(exe+" deep-link -- ", `\`, `\\`)) + " & quoted form of theURL", nil
 }
 
-// openCommand returns the command of a terminal started with open, which
-// passes args and then the login shell command of itermCommand to a new
-// instance of the terminal; without -n, open ignores the arguments when the
-// terminal is already running. do shell script runs the command with sh,
-// which reads each quoted form as one word.
-//
-// NOTE: the paths obey loginParts' rules, which sh does not need, so one
-// quoting serves both.
-//
-// NOTE: each link starts another instance of the terminal, with its own Dock
-// icon in kitty and Alacritty.
-func openCommand(bundleID, args string) func(executable, shell string) (string, error) {
-	return func(executable, shell string) (string, error) {
-		outer, inner, suffix, err := loginParts(executable, shell)
-		if err != nil {
-			return "", err
-		}
-		return fmt.Sprintf("%s & quoted form of (%s & quoted form of theURL & %s)",
-			appleScriptString("/usr/bin/open -n -b "+bundleID+" --args "+args+outer), appleScriptString(inner), appleScriptString(suffix)), nil
-	}
-}
-
-// itermCommand runs bits through shell, the user's login shell, which reads
-// the user's startup files: a command iTerm2 runs itself starts with the
-// environment of the GUI session, without what .zprofile or .zshrc export.
-// -i makes zsh read .zshrc. After bits the inner command execs the shell as a
-// login shell, so the window stays open with bits' output as Terminal's
-// does. The AppleScript wraps the inner command, with the link's quoted form,
-// in one more quoted form so it reaches the shell as one -c argument; it is
-// parsed by sh, bash, zsh, dash, ksh and fish alike.
+// loginCommand returns a command that runs bits through shell, the user's
+// login shell, after prefix: nothing for iTerm2, which runs the command
+// itself, and the program and its arguments for a terminal run with do shell
+// script. The login shell reads the user's startup files: a command a
+// terminal runs itself starts with the environment of the GUI session,
+// without what .zprofile or .zshrc export. -i makes zsh read .zshrc. After
+// bits the inner command execs the shell as a login shell, so the window
+// stays open with bits' output as Terminal's does. The AppleScript wraps the
+// inner command, with the link's quoted form, in one more quoted form so it
+// reaches the shell as one -c argument; it is parsed by sh, bash, zsh, dash,
+// ksh and fish alike. do shell script runs the whole command with sh, which
+// reads each quoted form as one word. The terminals started with open get a
+// new instance of the terminal; without -n, open ignores the arguments when
+// the terminal is already running.
 //
 // NOTE: with -i the shell runs its interactive startup files before bits, so
 // their banners and update prompts appear first, and one that execs tmux or
@@ -201,13 +206,21 @@ func openCommand(bundleID, args string) func(executable, shell string) (string, 
 //
 // NOTE: the shell exec'ed after bits does not get iTerm2's automatic shell
 // integration, which iTerm2 adds only to a shell it starts itself.
-func itermCommand(executable, shell string) (string, error) {
-	outer, inner, suffix, err := loginParts(executable, shell)
-	if err != nil {
-		return "", err
+//
+// NOTE: the paths obey loginParts' rules, which only iTerm2 needs, so one
+// quoting serves every terminal.
+//
+// NOTE: each link starts another instance of the terminals started with
+// open, with its own Dock icon in kitty and Alacritty.
+func loginCommand(prefix string) func(executable, shell string) (string, error) {
+	return func(executable, shell string) (string, error) {
+		outer, inner, suffix, err := loginParts(executable, shell)
+		if err != nil {
+			return "", err
+		}
+		return fmt.Sprintf("%s & quoted form of (%s & quoted form of theURL & %s)",
+			appleScriptString(prefix+outer), appleScriptString(inner), appleScriptString(suffix)), nil
 	}
-	return fmt.Sprintf("%s & quoted form of (%s & quoted form of theURL & %s)",
-		appleScriptString(outer), appleScriptString(inner), appleScriptString(suffix)), nil
 }
 
 // loginParts returns the literal parts of the iTerm2 command: outer, then the
@@ -260,7 +273,7 @@ func loginQuote(p string) (string, error) {
 	return shellQuote(p)
 }
 
-// loginShells are the shells itermCommand's quoting and flags work for: csh
+// loginShells are the shells loginCommand's quoting and flags work for: csh
 // and tcsh take -l only alone, and nushell and PowerShell quote differently.
 var loginShells = []string{"sh", "bash", "zsh", "fish", "dash", "ksh"}
 
@@ -284,10 +297,12 @@ func validShell(shell, etcShells string) bool {
 
 // detected maps the environment of the chat that registers links to the
 // terminal it runs in: the first row whose TERM_PROGRAM matches and whose
-// env, if any, is set wins. cmux sets Ghostty's TERM_PROGRAM, so its row
-// comes first. kitty and Alacritty set no TERM_PROGRAM, so their markers
-// count only when it is empty: a tmux server they started passes them on to
-// its panes, but tmux sets TERM_PROGRAM.
+// env, if any, is set wins. cmux sets Ghostty's TERM_PROGRAM, and Rex, also
+// built on Ghostty's terminal, may too, so their rows come first. kitty and
+// Alacritty set no TERM_PROGRAM, so their markers count only when it is
+// empty: a tmux server they started passes them on to its panes, but tmux
+// sets TERM_PROGRAM. Rex documents no TERM_PROGRAM, so it is also known by
+// REX_APP, which Rex's own apps set in their terminals.
 //
 // NOTE: a terminal started from another terminal's shell inherits its
 // TERM_PROGRAM, and tmux before 3.2 passes on the server's.
@@ -296,12 +311,15 @@ func validShell(shell, etcShells string) bool {
 // chat in Warp keeps the previous terminal.
 var detected = []struct{ termProgram, env, terminal string }{
 	{"ghostty", "CMUX_WORKSPACE_ID", cmux},
+	{"ghostty", "REX_APP", rex},
 	{"ghostty", "", ghostty},
 	{"iTerm.app", "", iTerm2},
 	{"Apple_Terminal", "", appleTerminal},
 	{"WezTerm", "", wezterm},
 	{"", "KITTY_WINDOW_ID", kitty},
 	{"", "ALACRITTY_WINDOW_ID", alacritty},
+	{"rex", "", rex},
+	{"", "REX_APP", rex},
 }
 
 // terminalFor returns the terminal links open in, read from the environment
@@ -403,7 +421,7 @@ func handlerScript(executable, terminal, shell string) (string, error) {
 		}
 		open = fmt.Sprintf("\tif installed(%s) then\n%s\n\telse\n\t\tset theCommand to %s\n%s\n\tend if",
 			appleScriptString(id), indent(open), fallback, indent(openBlock(appleTerminal)))
-		handlers = installedHandler
+		handlers = installedHandler(t.binary)
 	}
 	ids := make([]string, 0, len(linkChars))
 	for _, r := range linkChars {
@@ -462,11 +480,19 @@ end commandFor
 %[6]s`, open, appleScriptString(executable), appleScriptString(scheme+"://"), strings.Join(ids, ", "), command, handlers), nil
 }
 
-// installedHandler reports whether the application with bundleID is
-// installed. exists application id raises an error for a missing app rather
-// than answering false, so a failed lookup counts as not installed. name is
-// answered locally, without launching the app or sending it an event.
-const installedHandler = `
+// installedHandler is the installed handler of the applet, which reports
+// whether the application with bundleID is installed, and with binary, a
+// path in its bundle, whether that file exists. exists application id raises
+// an error for a missing app rather than answering false, so a failed lookup
+// counts as not installed. name is answered locally, without launching the
+// app or sending it an event.
+//
+// With binary it also holds appPath, the path of the app's bundle, ending in
+// /. Launch Services answers it through NSWorkspace: AppleScript's path to
+// application id may launch the app and wait for it.
+func installedHandler(binary string) string {
+	if binary == "" {
+		return `
 on installed(bundleID)
 	try
 		name of application id bundleID
@@ -476,6 +502,30 @@ on installed(bundleID)
 	end try
 end installed
 `
+	}
+	return fmt.Sprintf(`
+on installed(bundleID)
+	try
+		name of application id bundleID
+		(POSIX file (appPath(bundleID) & %s)) as alias
+		return true
+	on error
+		return false
+	end try
+end installed
+
+on appPath(bundleID)
+	set thePath to do shell script "/usr/bin/osascript -l JavaScript -e " & quoted form of %s & " " & quoted form of bundleID
+	if thePath is "" then error "not installed"
+	return thePath
+end appPath
+`, appleScriptString(binary), appleScriptString(appPathScript))
+}
+
+// appPathScript prints the path of the app with the bundle id in its first
+// argument, ending in /, or nothing when no app has it. It is one line, since
+// the applet's source goes to osacompile line by line.
+const appPathScript = `function run(argv) { ObjC.import("AppKit"); const app = $.NSWorkspace.sharedWorkspace.URLForApplicationWithBundleIdentifier(argv[0]); return app.isNil() ? "" : app.path.js + "/"; }`
 
 // openBlock is the part of the applet that opens a window in terminal id
 // running theCommand: the probe for a terminal the applet sends Apple Events

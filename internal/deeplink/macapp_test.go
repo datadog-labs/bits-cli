@@ -24,8 +24,8 @@ func inLinkChars(link string) bool {
 
 func TestHandlerScript(t *testing.T) {
 	const exe = `/Users/me/My "Tools"/it's/bits`
-	// iTerm2 and the terminals started with open cannot run a bits path
-	// containing '.
+	// The terminals that run bits through the login shell cannot run a bits
+	// path containing '.
 	const loginExe = `/Users/me/My "Tools"/bits`
 	cases := []struct {
 		exe      string
@@ -40,6 +40,7 @@ func TestHandlerScript(t *testing.T) {
 		{loginExe, wezterm, "handler-wezterm.applescript"},
 		{loginExe, kitty, "handler-kitty.applescript"},
 		{loginExe, alacritty, "handler-alacritty.applescript"},
+		{loginExe, rex, "handler-rex.applescript"},
 	}
 	for _, tc := range cases {
 		got, err := handlerScript(tc.exe, tc.terminal, "/bin/zsh")
@@ -96,12 +97,12 @@ func TestHandlerScript(t *testing.T) {
 		{exe, "com.example.terminal"},
 		{exe, iTerm2},
 	}
-	for _, terminal := range []string{appleTerminal, iTerm2, ghostty, cmux, wezterm, kitty, alacritty} {
+	for _, terminal := range []string{appleTerminal, iTerm2, ghostty, cmux, wezterm, kitty, alacritty, rex} {
 		for _, exe := range []string{`/Users/me/a\b/bits`, "/Users/me/a\nb/bits", "/Users/me/a\u202eb/bits", "/Users/me/a\xffb/bits"} {
 			bad = append(bad, struct{ exe, terminal string }{exe, terminal})
 		}
 	}
-	for _, terminal := range []string{wezterm, kitty, alacritty} {
+	for _, terminal := range []string{wezterm, kitty, alacritty, rex} {
 		for _, exe := range []string{"/Users/me/it's/bits", "/Users/me/a$$b/bits"} {
 			bad = append(bad, struct{ exe, terminal string }{exe, terminal})
 		}
@@ -332,27 +333,53 @@ func toolArgs(t *testing.T, path string) []string {
 	return strings.Split(strings.TrimSuffix(string(raw), "\x00"), "\x00")
 }
 
-// launchCommand runs command, the open command line of a terminal started
-// with open, through sh with a fake open. open must get -n -b id --args, then
-// args, then login with -l -i -c and one command, which launchCommand
-// returns.
-func launchCommand(t *testing.T, command, id string, args []string, login string) string {
+// launchCommand runs line, the shell command line that starts a terminal
+// run with do shell script, through sh with a fake in place of program, the
+// program the line starts with. The fake must get args, then login with -l
+// -i -c and one command, which launchCommand returns.
+func launchCommand(t *testing.T, line, program string, args []string, login string) string {
 	t.Helper()
-	rest, ok := strings.CutPrefix(command, "/usr/bin/open ")
+	rest, ok := strings.CutPrefix(line, quotedForm(program))
+	// Only a program whose path needs no quoting, such as open, may appear
+	// unquoted.
+	if !ok && !strings.ContainsAny(program, " '") {
+		rest, ok = strings.CutPrefix(line, program+" ")
+		rest = " " + rest
+	}
 	if !ok {
-		t.Fatalf("command %q does not run open", command)
+		t.Fatalf("command %q does not run %s", line, program)
 	}
-	open := filepath.Join(filepath.Dir(login), "open")
-	loggingTool(t, open)
-	if out, err := exec.Command("/bin/sh", "-c", quotedForm(open)+" "+rest).CombinedOutput(); err != nil {
-		t.Fatalf("sh -c %q: %v: %s", command, err, out)
+	fake := filepath.Join(filepath.Dir(login), "program")
+	loggingTool(t, fake)
+	if out, err := exec.Command("/bin/sh", "-c", quotedForm(fake)+rest).CombinedOutput(); err != nil {
+		t.Fatalf("sh -c %q: %v: %s", line, err, out)
 	}
-	got := toolArgs(t, open)
-	want := slices.Concat([]string{"-n", "-b", id, "--args"}, args, []string{login, "-l", "-i", "-c"})
+	got := toolArgs(t, fake)
+	want := slices.Concat(args, []string{login, "-l", "-i", "-c"})
 	if len(got) != len(want)+1 || !slices.Equal(got[:len(want)], want) {
-		t.Fatalf("open got %q, want %q and one command", got, want)
+		t.Fatalf("%s got %q, want %q and one command", program, got, want)
 	}
 	return got[len(want)]
+}
+
+// rexApp stands for the Rex app the applet finds when a link is clicked. Its
+// space and quote make sure the applet quotes the path it finds.
+const rexApp = "/Users/me/My Apps/Rex 'b'.app/"
+
+// shellLine is the command line terminal's run block passes to do shell
+// script for command, the value of theCommand, with Rex installed at rexApp.
+func shellLine(t *testing.T, terminal, command string) string {
+	t.Helper()
+	run := terminals[terminal].run
+	_, expr, ok := strings.Cut(run, "do shell script ")
+	expr, _, found := strings.Cut(expr, "\n")
+	if !ok || !found {
+		t.Fatalf("%s runs no shell command:\n%s", terminal, run)
+	}
+	return evalCommand(t, expr, map[string]string{
+		"theCommand":                      command,
+		`appPath("com.superlogical.rex")`: rexApp,
+	})
 }
 
 // checkLoginCommand runs inner, a login shell command, in every shell
@@ -380,20 +407,23 @@ func checkLoginCommand(t *testing.T, inner, exe, login, link string) {
 	}
 }
 
-// launches are the terminals started with open and the arguments that come
-// before the login shell command.
+// launches are the terminals run with do shell script, the program each
+// command line starts, and the arguments it must get before the login shell
+// command.
 var launches = []struct {
 	terminal string
+	program  string
 	args     []string
 }{
-	{wezterm, []string{"start", "--"}},
-	{kitty, nil},
-	{alacritty, []string{"-e"}},
+	{wezterm, "/usr/bin/open", []string{"-n", "-b", wezterm, "--args", "start", "--"}},
+	{kitty, "/usr/bin/open", []string{"-n", "-b", kitty, "--args"}},
+	{alacritty, "/usr/bin/open", []string{"-n", "-b", alacritty, "--args", "-e"}},
+	{rex, rexApp + rexBinary, []string{"run", "--shell=none", "--"}},
 }
 
-// Whatever the bits path and the link hold, a terminal started with open must
-// get the login shell command as one argument, and the shell must run bits
-// with exactly deep-link -- and the link.
+// Whatever the bits path and the link hold, a terminal run with do shell
+// script must get the login shell command as one argument, and the shell
+// must run bits with exactly deep-link -- and the link.
 func TestLaunchCommand(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("runs commands through a POSIX sh")
@@ -423,7 +453,8 @@ func TestLaunchCommand(t *testing.T) {
 				if err != nil {
 					t.Fatalf("command(%q) for %s: %v", exe, tc.terminal, err)
 				}
-				got := launchCommand(t, evalCommand(t, expr, map[string]string{"theURL": link}), tc.terminal, tc.args, login)
+				line := shellLine(t, tc.terminal, evalCommand(t, expr, map[string]string{"theURL": link}))
+				got := launchCommand(t, line, tc.program, tc.args, login)
 				if inner != "" && got != inner {
 					t.Fatalf("%s gets %q, another terminal %q", tc.terminal, got, inner)
 				}
@@ -694,7 +725,11 @@ func TestTerminalFor(t *testing.T) {
 		{map[string]string{"TERM_PROGRAM": "Apple_Terminal", "ALACRITTY_WINDOW_ID": "1"}, appleTerminal},
 		{map[string]string{"TERM_PROGRAM": "tmux"}, ""},
 		{map[string]string{"TERM_PROGRAM": "WarpTerminal"}, ""},
-		{map[string]string{"TERM_PROGRAM": "rex"}, ""},
+		{map[string]string{"TERM_PROGRAM": "rex"}, rex},
+		{map[string]string{"REX_APP": "/Applications/Rex.app"}, rex},
+		{map[string]string{"TERM_PROGRAM": "ghostty", "REX_APP": "/Applications/Rex.app"}, rex},
+		{map[string]string{"TERM_PROGRAM": "tmux", "REX_APP": "/Applications/Rex.app"}, ""},
+		{map[string]string{"BITS_DEEP_LINK_TERMINAL": "rex"}, rex},
 		{map[string]string{"TERM_PROGRAM": "vscode"}, ""},
 		{map[string]string{"CMUX_WORKSPACE_ID": "w1"}, ""},
 		{map[string]string{}, ""},

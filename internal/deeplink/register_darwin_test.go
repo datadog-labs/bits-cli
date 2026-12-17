@@ -153,10 +153,10 @@ func TestBuildApp(t *testing.T) {
 	}
 }
 
-// The applets of terminals started with open compile without the terminal
-// installed. Each still refuses bad links, and the command it builds with
-// AppleScript's own quoted form starts the terminal with the login shell
-// command that runs bits.
+// The applets of terminals run with do shell script compile without the
+// terminal installed. Each still refuses bad links, and the command it builds
+// with AppleScript's own quoted form starts the terminal with the login
+// shell command that runs bits.
 func TestBuildLaunchApp(t *testing.T) {
 	root := t.TempDir()
 	// The paths cannot hold ', which loginParts refuses.
@@ -188,7 +188,7 @@ func TestBuildLaunchApp(t *testing.T) {
 			if err != nil {
 				t.Fatalf("commandFor(%q): %v", accepted, err)
 			}
-			checkLoginCommand(t, launchCommand(t, command, tc.terminal, tc.args, login), exe, login, accepted)
+			checkLoginCommand(t, launchCommand(t, shellLine(t, tc.terminal, command), tc.program, tc.args, login), exe, login, accepted)
 		}
 		for _, rejected := range []string{link + "&q=$(touch canary)", link + "&q='", link + "&q=a b", "https://open?conversation=" + id} {
 			if command, err := callApplet(app, "commandFor(item 2 of argv)", rejected); err == nil {
@@ -197,11 +197,33 @@ func TestBuildLaunchApp(t *testing.T) {
 		}
 	}
 	// The applet falls back to Terminal when installed answers false, which
-	// it must do for a missing app rather than raise an error.
-	app := filepath.Join(root, kitty, appName)
-	for _, tc := range []struct{ id, want string }{{"com.example.none", "false"}, {appleTerminal, "true"}} {
+	// it must do for a missing app rather than raise an error, and, for a
+	// terminal whose bundled program it runs, for a missing program.
+	for _, tc := range []struct {
+		terminal, id, want string
+	}{
+		{kitty, "com.example.none", "false"},
+		{kitty, appleTerminal, "true"},
+		{rex, "com.example.none", "false"},
+		{rex, appleTerminal, "false"},
+	} {
+		app := filepath.Join(root, tc.terminal, appName)
 		if got, err := callApplet(app, "installed(item 2 of argv)", tc.id); err != nil || got != tc.want {
-			t.Errorf("installed(%q) = %q, %v; want %s", tc.id, got, err, tc.want)
+			t.Errorf("%s installed(%q) = %q, %v; want %s", tc.terminal, tc.id, got, err, tc.want)
+		}
+	}
+	// installed finds a bundled program that exists, here a file every
+	// Terminal.app holds.
+	for _, tc := range []struct{ binary, want string }{{"Contents/Info.plist", "true"}, {"Contents/MacOS/none", "false"}} {
+		app := filepath.Join(root, "installed", tc.want, appName)
+		if err := os.MkdirAll(filepath.Dir(app), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := buildApp(ctx, app, []byte(installedHandler(tc.binary))); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := callApplet(app, "installed(item 2 of argv)", appleTerminal); err != nil || got != tc.want {
+			t.Errorf("installed(%q) with %s = %q, %v; want %s", appleTerminal, tc.binary, got, err, tc.want)
 		}
 	}
 }
