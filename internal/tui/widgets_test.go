@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"image"
 	"image/png"
+	"math"
 	"net/url"
 	"slices"
 	"strings"
@@ -16,6 +17,7 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/charmbracelet/x/ansi/kitty"
 
@@ -36,6 +38,8 @@ type widgetTestClient struct {
 	dropped []viz.ViewID
 	retried []viz.ViewID
 	themes  []viz.Theme
+	inputs  []viz.Input // every Pointer, for any view
+	rested  []viz.ViewID
 	events  chan viz.Event // optional; nil returns a closed channel
 	closed  bool
 }
@@ -51,6 +55,16 @@ func (c *widgetTestClient) Drop(id viz.ViewID)  { c.dropped = append(c.dropped, 
 func (c *widgetTestClient) Retry(id viz.ViewID) { c.retried = append(c.retried, id) }
 
 func (c *widgetTestClient) SetTheme(_ viz.ViewID, t viz.Theme) { c.themes = append(c.themes, t) }
+
+func (c *widgetTestClient) Pointer(_ viz.ViewID, in viz.Input) { c.inputs = append(c.inputs, in) }
+func (c *widgetTestClient) Rest(id viz.ViewID)                 { c.rested = append(c.rested, id) }
+
+// takeInputs returns the pointer input sent since the last call.
+func (c *widgetTestClient) takeInputs() []viz.Input {
+	in := c.inputs
+	c.inputs = nil
+	return in
+}
 
 func (c *widgetTestClient) Events() <-chan viz.Event {
 	if c.events != nil {
@@ -419,52 +433,57 @@ func TestWidgetInlineImage(t *testing.T) {
 	}
 }
 
+// The next event is read only once the terminal took a frame's write, which
+// sync enqueues for a still and a live chart writes under the pointer.
 func TestFramePacingWaitsForDrain(t *testing.T) {
-	ch := make(chan viz.Event, 1)
-	client := &widgetTestClient{events: ch}
-	m, id, _ := widgetModel(t, client, graphics.Supported, timeseries)
-	defer m.Detach()
-	view := m.widgets.entries[id].view
-	ch <- still(t, view, timeseries.Summary())
-
-	_, cmd := m.Update(widgetEventMsg{&viz.Event{
-		View:  view,
-		State: viz.State{Phase: viz.Still, Summary: timeseries.Summary()},
-		Frame: snapshotOf(t, 820, 450),
-	}})
-	var raw tea.RawMsg
-	var gotEvent bool
-	var collect func(tea.Cmd)
-	collect = func(c tea.Cmd) {
-		if c == nil {
-			return
-		}
-		switch msg := c().(type) {
-		case tea.BatchMsg:
-			for _, sub := range msg {
-				collect(sub)
+	for name, live := range map[string]bool{"still": false, "live": true} {
+		t.Run(name, func(t *testing.T) {
+			m, client, e, _ := liveModel(t)
+			ev := still(t, e.view, timeseries.Summary())
+			if live {
+				goLive(t, m, client)
+				ev = liveEvent(t, e.view, 820, 300)
 			}
-		case tea.RawMsg:
-			raw = msg
-		case widgetEventMsg:
-			gotEvent = true
-		}
-	}
-	collect(cmd)
-	if raw.Msg == "" {
-		t.Fatal("frame event did not enqueue a Kitty write")
-	}
-	if gotEvent {
-		t.Fatal("next listen fired before the Kitty write drained")
-	}
-	// Draining the write releases the paced listen command.
-	drained, handled := m.terminal.images.Handle(raw)
-	if !handled {
-		t.Fatal("image queue did not handle its own write")
-	}
-	collect(drained)
-	if !gotEvent {
-		t.Fatal("draining the Kitty write did not release the next listen")
+			ch := make(chan viz.Event, 1)
+			client.events = ch
+			ch <- still(t, e.view, timeseries.Summary())
+
+			_, cmd := m.Update(widgetEventMsg{&ev})
+			var raw tea.RawMsg
+			var gotEvent bool
+			var collect func(tea.Cmd)
+			collect = func(c tea.Cmd) {
+				if c == nil || isTickCmd(c) {
+					return
+				}
+				switch msg := c().(type) {
+				case tea.BatchMsg:
+					for _, sub := range msg {
+						collect(sub)
+					}
+				case tea.RawMsg:
+					raw = msg
+				case widgetEventMsg:
+					gotEvent = true
+				}
+			}
+			collect(cmd)
+			if !strings.Contains(fmt.Sprint(raw.Msg), fmt.Sprintf("a=T,f=100,t=d,U=1,q=1,i=%d,", e.image.ID)) {
+				t.Fatalf("frame event did not enqueue its Kitty write: %.80q", fmt.Sprint(raw.Msg))
+			}
+			if gotEvent {
+				t.Fatal("next listen fired before the Kitty write drained")
+			}
+			// Draining the write releases the paced listen command.
+			drained, handled := m.terminal.images.Handle(raw)
+			if !handled {
+				t.Fatal("image queue did not handle its own write")
+			}
+			collect(drained)
+			if !gotEvent {
+				t.Fatal("draining the Kitty write did not release the next listen")
+			}
+		})
 	}
 }
 
@@ -774,4 +793,290 @@ func TestTurnCapabilities(t *testing.T) {
 			t.Fatalf("turn context without renderer:\n%s\nwant <visualizations>unsupported</visualizations>", backend.opts.CustomUserContext)
 		}
 	})
+}
+
+// liveModel shows a still the local browser drew at the top of a transcript
+// that scrolls on below it.
+func liveModel(t *testing.T) (*Model, *widgetTestClient, *widgetEntry, *[]string) {
+	t.Helper()
+	client := &widgetTestClient{}
+	m, id, opened := widgetModel(t, client, graphics.Supported, timeseries)
+	t.Cleanup(m.Detach)
+	m.state.Blocks = append(m.state.Blocks, agent.Block{
+		ID:       agent.BlockID{Key: "filler"},
+		Kind:     assistant.KindText,
+		Role:     assistant.RoleAssistant,
+		Complete: true,
+		Markdown: &assistant.MarkdownPayload{Content: strings.Repeat("filler\n\n", 40)},
+	})
+	m.syncTranscript()
+	m.list.ScrollToTop()
+	m.Update(struct{}{})
+	e := m.widgets.entries[id]
+	deliver(m, still(t, e.view, timeseries.Summary()))
+	return m, client, e, opened
+}
+
+// step updates the model with msg and runs what follows, returning what the
+// terminal received.
+func step(m *Model, msg tea.Msg) string {
+	_, cmd := m.Update(msg)
+	return runWidgetTasks(m, cmd)
+}
+
+// liveEvent is a live frame of view, width x height.
+func liveEvent(t *testing.T, view viz.ViewID, width, height int) viz.Event {
+	t.Helper()
+	return viz.Event{View: view, State: viz.State{Phase: viz.Live, Summary: timeseries.Summary()}, Frame: snapshotOf(t, width, height)}
+}
+
+// chartCell finds the screen cell at col, row of the chart's image.
+func chartCell(t *testing.T, m *Model, col, row int) image.Point {
+	t.Helper()
+	for y := range m.list.Height() {
+		for x := range m.list.Width() {
+			if hit, ok := m.list.WidgetImageAt(x, y); ok && hit.Col == col && hit.Row == row {
+				return m.frame.transcript.Min.Add(image.Pt(x, y))
+			}
+		}
+	}
+	t.Fatalf("no image cell %d,%d in:\n%s", col, row, ansi.Strip(m.list.Document()))
+	return image.Point{}
+}
+
+// goLive rests the pointer on the chart's center cell until it goes live.
+func goLive(t *testing.T, m *Model, client *widgetTestClient) image.Point {
+	t.Helper()
+	center := chartCell(t, m, 40, 8)
+	step(m, tea.MouseMotionMsg{X: center.X, Y: center.Y})
+	step(m, widgetDwellMsg{m.widgets.pointer})
+	if in := client.takeInputs(); len(in) != 1 || in[0].Kind != viz.Move {
+		t.Fatalf("inputs = %+v, want the hover that starts the session", in)
+	}
+	return center
+}
+
+// near compares a fraction to the four decimals a test computes by hand.
+func near(a, b float64) bool { return math.Abs(a-b) < 1e-4 }
+
+// A chart goes live once the pointer rests on it for one visit: a sweep or a
+// visit that ended starts nothing. A click goes live at once, but never
+// forwards the press: it would land on a chart the user has yet to see live.
+func TestDwellAndClickGoLive(t *testing.T) {
+	t.Run("dwell", func(t *testing.T) {
+		m, client, e, _ := liveModel(t)
+		// An 80x16 box of 2:1 cells paints the 820x450 still 58.31 cells wide
+		// from 10.84: cell 40, 8's center is at (29.66/58.31, 17/32).
+		if e.image.Columns != 80 || e.image.Rows != 16 {
+			t.Fatalf("image box = %dx%d, want 80x16", e.image.Columns, e.image.Rows)
+		}
+		center := chartCell(t, m, 40, 8)
+		step(m, tea.MouseMotionMsg{X: center.X, Y: center.Y})
+		first := m.widgets.pointer
+		step(m, tea.MouseMotionMsg{X: 0, Y: m.frame.transcript.Max.Y - 1})
+		step(m, tea.MouseMotionMsg{X: center.X, Y: center.Y})
+		step(m, widgetDwellMsg{first})
+		if len(client.inputs) != 0 {
+			t.Fatalf("a dwell from an earlier visit made the chart live: %+v", client.inputs)
+		}
+		step(m, widgetDwellMsg{m.widgets.pointer})
+		in := client.takeInputs()
+		if len(in) != 1 || in[0].Kind != viz.Move || !near(in[0].X, 0.5086) || !near(in[0].Y, 0.53125) {
+			t.Fatalf("inputs = %+v, want a hover at the center", in)
+		}
+		step(m, widgetDwellMsg{m.widgets.pointer})
+		if len(client.inputs) != 0 {
+			t.Fatalf("a second dwell sent %+v", client.inputs)
+		}
+	})
+	t.Run("click", func(t *testing.T) {
+		m, client, _, _ := liveModel(t)
+		center := chartCell(t, m, 40, 8)
+		step(m, tea.MouseClickMsg{Button: tea.MouseLeft, X: center.X, Y: center.Y})
+		if in := client.takeInputs(); len(in) != 1 || in[0].Kind != viz.Move {
+			t.Fatalf("inputs = %+v, want only the hover that starts the session", in)
+		}
+		if m.selection.selecting() || m.selection.selected() {
+			t.Fatal("a click on the chart selected text")
+		}
+	})
+	t.Run("dwell during redraw", func(t *testing.T) {
+		m, client, e, _ := liveModel(t)
+		center := chartCell(t, m, 40, 8)
+		step(m, tea.MouseMotionMsg{X: center.X, Y: center.Y})
+		p := m.widgets.pointer
+		// A theme redraw puts the view in Loading before the 80ms dwell fires.
+		deliver(m, viz.Event{View: e.view, State: viz.State{Phase: viz.Loading, Summary: timeseries.Summary()}})
+		step(m, widgetDwellMsg{p})
+		if len(client.inputs) != 0 || p.live {
+			t.Fatalf("dwell during Loading went live: inputs=%+v live=%v", client.inputs, p.live)
+		}
+		// Completing the redraw paints the new still and resumes the deferred hover.
+		rethemed := snapshotOf(t, 820, 450)
+		raw := deliver(m, viz.Event{View: e.view, State: viz.State{Phase: viz.Still, Summary: timeseries.Summary()}, Frame: rethemed})
+		if e.stored != rethemed || !strings.Contains(raw, fmt.Sprintf("i=%d,", e.image.ID)) {
+			t.Fatalf("rethemed still was not painted: stored=%v raw=%q", e.stored == rethemed, raw)
+		}
+		if in := client.takeInputs(); len(in) != 1 || in[0].Kind != viz.Move || !p.live {
+			t.Fatalf("deferred hover did not resume after redraw: inputs=%+v live=%v", in, p.live)
+		}
+	})
+	t.Run("snapshot", func(t *testing.T) {
+		m, client, e, _ := liveModel(t)
+		var data bytes.Buffer
+		if err := png.Encode(&data, image.NewRGBA(image.Rect(0, 0, 820, 450))); err != nil {
+			t.Fatal(err)
+		}
+		remote, err := viz.NewSnapshot(data.Bytes(), false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		deliver(m, viz.Event{View: e.view, State: viz.State{Phase: viz.Still}, Frame: remote})
+		center := chartCell(t, m, 40, 8)
+		step(m, tea.MouseClickMsg{Button: tea.MouseLeft, X: center.X, Y: center.Y})
+		step(m, widgetDwellMsg{m.widgets.pointer})
+		if len(client.inputs) != 0 || m.widgets.pointer != nil {
+			t.Fatalf("a Datadog snapshot went live: %+v", client.inputs)
+		}
+	})
+}
+
+// A live chart takes the pointer where it lands on the painted frame. A press
+// beside the frame lands nowhere, a move there lands on its edge, and the
+// wheel and keys stay with the transcript and the composer.
+func TestLiveChartTakesOnlyThePointer(t *testing.T) {
+	m, client, e, _ := liveModel(t)
+	center := goLive(t, m, client)
+	// The 820x900 frame paints 29.16 cells wide from 25.42 in the 80x16 box.
+	deliver(m, liveEvent(t, e.view, 820, 900))
+	client.takeInputs()
+	margin := chartCell(t, m, 2, 8)
+	step(m, tea.MouseMotionMsg{X: margin.X, Y: margin.Y})
+	step(m, tea.MouseClickMsg{Button: tea.MouseLeft, X: margin.X, Y: margin.Y})
+	step(m, tea.MouseMotionMsg{X: center.X, Y: center.Y})
+	step(m, tea.MouseClickMsg{Button: tea.MouseLeft, X: center.X, Y: center.Y})
+	step(m, tea.MouseReleaseMsg{Button: tea.MouseLeft, X: center.X, Y: center.Y})
+	step(m, tea.KeyPressMsg{Code: 'a', Text: "a"})
+	in := client.takeInputs()
+	kinds := make([]viz.InputKind, len(in))
+	for i, input := range in {
+		kinds[i] = input.Kind
+	}
+	if !slices.Equal(kinds, []viz.InputKind{viz.Move, viz.Move, viz.Press, viz.Release}) || in[0].X != 0 || in[2].Button != viz.ButtonLeft {
+		t.Fatalf("inputs = %+v, want an edge move, then a click at the center", in)
+	}
+	if !near(in[2].X, 0.5171) || !near(in[2].Y, 0.53125) || in[3].X != in[2].X {
+		t.Fatalf("click at %v, %v", in[2].X, in[2].Y)
+	}
+	if m.selection.selecting() || m.editor.Value() != "a" {
+		t.Fatalf("selecting = %v, composer = %q", m.selection.selecting(), m.editor.Value())
+	}
+	top := m.list.VisibleSurface().Top
+	step(m, tea.MouseWheelMsg{Button: tea.MouseWheelDown, X: center.X, Y: center.Y})
+	if len(client.inputs) != 0 || m.list.VisibleSurface().Top == top {
+		t.Fatalf("the wheel reached the chart (%+v) or did not scroll", client.inputs)
+	}
+}
+
+// Live frames replace the still in its own image, in a box that keeps its
+// size under the pointer. A frame of another size remaps the hover where the
+// pointer rests; once the pointer leaves, the box takes the last frame's size
+// without sending its pixels again.
+func TestLiveFramesDrawInPlace(t *testing.T) {
+	m, client, e, _ := liveModel(t)
+	goLive(t, m, client)
+	box := e.image
+	// The 820x300 frame paints the box's width, 29.27 rows tall from 1.37.
+	raw := deliver(m, liveEvent(t, e.view, 820, 300))
+	if !strings.Contains(raw, fmt.Sprintf("a=T,f=100,t=d,U=1,q=1,i=%d,p=1,c=80,r=16", box.ID)) || e.image != box {
+		t.Fatalf("frame not drawn in the chart's box %+v: %.120q", e.image, raw)
+	}
+	in := client.takeInputs()
+	if len(in) != 1 || in[0].Kind != viz.Move || !near(in[0].X, 0.50625) || !near(in[0].Y, 0.53417) {
+		t.Fatalf("inputs after resize = %+v, want the hover remapped to 0.50625, 0.53417", in)
+	}
+	if raw := deliver(m, liveEvent(t, e.view, 820, 300)); !strings.Contains(raw, fmt.Sprintf("i=%d,", box.ID)) || len(client.inputs) != 0 {
+		t.Fatalf("a frame of the same size wrote %.80q and sent %+v", raw, client.inputs)
+	}
+
+	raw = step(m, tea.MouseMotionMsg{X: 0, Y: m.frame.transcript.Max.Y - 1})
+	if !slices.Equal(client.rested, []viz.ViewID{e.view}) {
+		t.Fatalf("rested = %v", client.rested)
+	}
+	if e.image.Rows >= box.Rows || strings.Contains(raw, "a=T") || !strings.Contains(raw, fmt.Sprintf("a=p,U=1,q=1,i=%d,", box.ID)) {
+		t.Fatalf("left chart's box %+v: %.80q", e.image, raw)
+	}
+	rest := still(t, e.view, timeseries.Summary())
+	if raw := deliver(m, rest); e.stored != rest.Frame || !strings.Contains(raw, fmt.Sprintf("a=T,f=100,t=d,U=1,q=1,i=%d,", box.ID)) {
+		t.Fatalf("the chart at rest was not stored: %.80q", raw)
+	}
+}
+
+// Every way the pointer can stop pointing at a live chart rests it once.
+func TestLeaveRestsOnce(t *testing.T) {
+	for name, leave := range map[string]func(m *Model){
+		"pointer moves off": func(m *Model) { step(m, tea.MouseMotionMsg{X: 0, Y: m.frame.transcript.Max.Y - 1}) },
+		"focus lost":        func(m *Model) { step(m, tea.BlurMsg{}) },
+		"scroll":            func(m *Model) { m.list.ScrollBy(1); step(m, struct{}{}) },
+		"relayout":          func(m *Model) { step(m, tea.WindowSizeMsg{Width: 60, Height: 40}) },
+		"too small":         func(m *Model) { step(m, tea.WindowSizeMsg{Width: 100, Height: 4}) },
+		"cell aspect":       func(m *Model) { step(m, uv.CellSizeEvent{Width: 10, Height: 22}) },
+		"exit card":         func(m *Model) { m.openExitCard(); step(m, struct{}{}) },
+		"completion menu":   func(m *Model) { m.editor.Update(tea.PasteMsg{Content: "/status"}); step(m, struct{}{}) },
+		"follow control": func(m *Model) {
+			at := m.frame.follow.Min.Add(image.Pt(2, 1))
+			step(m, tea.MouseMotionMsg{X: at.X, Y: at.Y})
+		},
+		"block removed": func(m *Model) {
+			m.state.Blocks = m.state.Blocks[1:]
+			m.syncTranscript()
+			step(m, struct{}{})
+		},
+		"conversation changed": func(m *Model) { m.conversationEpoch++; step(m, struct{}{}) },
+		"logging out":          func(m *Model) { m.op.kind = opLogout; step(m, struct{}{}) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			m, client, e, _ := liveModel(t)
+			goLive(t, m, client)
+			deliver(m, liveEvent(t, e.view, 820, 900))
+			if name == "follow control" && m.frame.follow.Empty() {
+				t.Fatal("no follow control")
+			}
+			leave(m)
+			step(m, struct{}{})
+			if !slices.Equal(client.rested, []viz.ViewID{e.view}) || m.widgets.pointer != nil {
+				t.Fatalf("rested = %v, pointer = %+v", client.rested, m.widgets.pointer)
+			}
+		})
+	}
+}
+
+// A link a chart opens after a click goes to the browser only while its view
+// exists, and only if it is a Datadog page.
+func TestLiveChartLinks(t *testing.T) {
+	m, client, e, opened := liveModel(t)
+	goLive(t, m, client)
+	step(m, tea.MouseMotionMsg{X: 0, Y: m.frame.transcript.Max.Y - 1})
+	for _, link := range []string{"https://evil.example.com/", "https://app.datadoghq.com/dash/1"} {
+		deliver(m, viz.Event{View: e.view, State: viz.State{Phase: viz.Still}, Link: link})
+	}
+	if !slices.Equal(*opened, []string{"https://app.datadoghq.com/dash/1"}) {
+		t.Fatalf("opened %q", *opened)
+	}
+	// A conversation switch while too small keeps entries until resized, so a
+	// trailing link from the old conversation must still be ignored.
+	m.frame.tooSmall = true
+	m.conversationEpoch++
+	deliver(m, viz.Event{View: e.view, State: viz.State{Phase: viz.Still}, Link: "https://app.datadoghq.com/dash/stale"})
+	if len(*opened) != 1 {
+		t.Fatalf("a stale conversation opened %q", *opened)
+	}
+	m.frame.tooSmall = false
+	m.state.Blocks = m.state.Blocks[1:]
+	m.syncTranscript()
+	step(m, struct{}{})
+	deliver(m, viz.Event{View: e.view, State: viz.State{Phase: viz.Still}, Link: "https://app.datadoghq.com/dash/2"})
+	if len(*opened) != 1 {
+		t.Fatalf("a dropped view opened %q", *opened)
+	}
 }

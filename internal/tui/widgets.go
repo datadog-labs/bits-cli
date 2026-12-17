@@ -3,6 +3,7 @@ package tui
 import (
 	"bytes"
 	"cmp"
+	"image"
 	"log/slog"
 	"time"
 
@@ -26,6 +27,8 @@ type Visualizer interface {
 	Drop(viz.ViewID)
 	Retry(viz.ViewID)
 	SetTheme(viz.ViewID, viz.Theme)
+	Pointer(viz.ViewID, viz.Input)
+	Rest(viz.ViewID)
 	Events() <-chan viz.Event
 	Close() error
 }
@@ -62,6 +65,16 @@ func (m *Model) turnCapabilities() env.Capabilities {
 }
 
 func (m *Model) syncWidgets() tea.Cmd {
+	if !m.chartsTakePointer() {
+		m.widgets.leave()
+	} else if p := m.widgets.pointer; p != nil {
+		redrawing := !p.live && p.entry.state != nil && p.entry.state.Phase == viz.Loading && m.widgets.mode == viz.Browser
+		if !m.widgets.canGoLive(p.entry) && !redrawing {
+			m.widgets.leave()
+		} else if over, _ := m.frame.at(m.frame.transcript.Min.Add(p.at)); over != regionTranscript {
+			m.widgets.leave()
+		}
+	}
 	switch {
 	case m.op.loggingOut() || m.loggedOut:
 		// Until the program quits, nothing may start with revoked credentials.
@@ -72,21 +85,46 @@ func (m *Model) syncWidgets() tea.Cmd {
 		return m.widgets.nextListen(m.terminal.images)
 	}
 	theme := viz.Theme{Dark: m.terminal.styles.IsDark}
-	cmd := m.widgets.sync(m.terminal.images, m.list, m.widgetsInline(), theme, m.conversationEpoch, m.state.ConversationID)
+	cmd := m.widgets.sync(m.terminal.images, m.list, m.widgetsInline(), theme, m.conversationEpoch, m.state.ConversationID, m.terminal.graphics.CellAspect())
 	return tea.Batch(cmd, m.widgets.nextListen(m.terminal.images))
 }
 
 // applyWidgetEvent records the client's event and marks whether the next
-// listen must wait for the terminal to finish writing the frame that
-// syncWidgets enqueues.
+// listen must wait for the terminal to finish writing its frame, which a live
+// chart draws here and syncWidgets otherwise enqueues. It opens a page the
+// user clicked in a chart: the browser vetted the page against the chart's
+// trusted hosts; Bits opens only Datadog's.
 func (m *Model) applyWidgetEvent(msg widgetEventMsg) tea.Cmd {
 	if msg.event == nil || m.widgets.closed {
 		return nil // closed, or quitting: never listen again
 	}
-	m.widgets.event(*msg.event)
+	draw, link := m.widgets.event(*msg.event, m.terminal.graphics.FileTransport(), m.terminal.graphics.CellAspect())
 	m.widgets.listening = false
 	m.widgets.pace = msg.event.Frame != nil
-	return nil
+	cmd := m.terminal.images.Enqueue(draw)
+	if link != "" && m.widgets.epoch == m.conversationEpoch && !m.op.loggingOut() && !m.loggedOut && datadogLink(link, m.engine.WebOrigin()) {
+		cmd = tea.Batch(cmd, m.openBrowser(link, ""))
+	}
+	return cmd
+}
+
+// chartsTakePointer reports whether the chart under the pointer may go live:
+// the terminal paints it, the transcript is on screen and uncovered, and no
+// text selection holds the pointer.
+func (m *Model) chartsTakePointer() bool {
+	return m.mode == ModeChat && m.terminal.focused && m.terminal.graphics.Support == graphics.Supported &&
+		!m.frame.tooSmall && !m.exitCard.open && !m.frame.replaced && !m.editor.MenuOpen() && !m.selection.selecting()
+}
+
+// chartMouse routes the pointer to the chart under it; see widgets.mouse.
+func (m *Model) chartMouse(msg tea.MouseMsg, over region, at image.Point) (tea.Cmd, bool) {
+	var hit *chat.WidgetImageHit
+	if over == regionTranscript && m.chartsTakePointer() {
+		if h, ok := m.list.WidgetImageAt(at.X, at.Y); ok {
+			hit = &h
+		}
+	}
+	return m.widgets.mouse(msg, hit, at, m.terminal.graphics.CellAspect())
 }
 
 // quitWith frees the images this session stored in the terminal and resets the
@@ -117,6 +155,8 @@ type widgets struct {
 	entries   map[agent.BlockID]*widgetEntry
 	epoch     uint64
 	nextID    viz.ViewID
+	// pointer is the chart under the pointer while charts may take it.
+	pointer *chartPointer
 }
 
 // widgetEntry is one app revision shown as one view.
@@ -168,19 +208,36 @@ func (w *widgets) listen() tea.Cmd {
 	}
 }
 
-// event records a view's state and pixels; sync draws them.
-func (w *widgets) event(ev viz.Event) {
+// event records a view's state and pixels, and returns the page its user
+// clicked to open, unless the view was dropped. sync draws a still; a live
+// frame under the pointer is drawn here, in the same box, so the chart does
+// not move under it. A frame of another size remaps a stationary hover.
+func (w *widgets) event(ev viz.Event, fileTransport bool, cellAspect float64) (tea.Cmd, string) {
 	w.mode = ev.Mode
 	for _, e := range w.entries {
 		if e.view != ev.View {
 			continue
 		}
 		e.state = &ev.State
-		if ev.Frame != nil {
-			e.frame = ev.Frame
+		if ev.Frame == nil {
+			return nil, ev.Link
 		}
-		return
+		e.frame = ev.Frame
+		if p := w.pointer; p == nil || p.entry != e || !p.live || ev.State.Phase != viz.Live {
+			return nil, ev.Link
+		}
+		draw := e.image.Transmit
+		if fileTransport {
+			draw = e.image.TransmitFile
+		}
+		resized := e.stored == nil || e.stored.Width() != ev.Frame.Width() || e.stored.Height() != ev.Frame.Height()
+		e.stored = ev.Frame
+		if resized {
+			w.send(viz.Move, tea.MouseNone, cellAspect)
+		}
+		return draw(ev.Frame.PNG()), ev.Link
 	}
+	return nil, ""
 }
 
 // nextListen arms a command waiting on the client's next event. After a
@@ -200,7 +257,7 @@ func (w *widgets) nextListen(images *graphics.Queue) tea.Cmd {
 // sync reconciles every app block with its view, so heights never change on
 // scroll and finished work stops its spinner. Only visible blocks start
 // loading and send pixels.
-func (w *widgets) sync(images *graphics.Queue, list *chat.List, inline bool, theme viz.Theme, epoch uint64, conversationID string) tea.Cmd {
+func (w *widgets) sync(images *graphics.Queue, list *chat.List, inline bool, theme viz.Theme, epoch uint64, conversationID string, cellAspect float64) tea.Cmd {
 	if w.closed {
 		return nil
 	}
@@ -209,6 +266,9 @@ func (w *widgets) sync(images *graphics.Queue, list *chat.List, inline bool, the
 		cmds = append(cmds, images.Enqueue(graphics.Delete(w.release()...)))
 		w.epoch = epoch
 	}
+	// NOTE: any scroll or relayout that shifts the chart cell ends the live
+	// session, so the transcript scrolls without mid-scroll frames.
+	w.leaveMoved(list)
 	live := make(map[agent.BlockID]bool)
 	// A second pass catches a widget that a resized box moved into view.
 	for range 2 {
@@ -225,7 +285,11 @@ func (w *widgets) sync(images *graphics.Queue, list *chat.List, inline bool, the
 			cmds = append(cmds, cmd)
 			views[block.ID] = view
 		}
-		if !list.SetWidgetViews(views) {
+		changed := list.SetWidgetViews(views)
+		if w.leaveMoved(list) {
+			changed = true
+		}
+		if !changed {
 			break
 		}
 	}
@@ -233,6 +297,10 @@ func (w *widgets) sync(images *graphics.Queue, list *chat.List, inline bool, the
 		if !live[id] {
 			cmds = append(cmds, w.remove(images, id))
 		}
+	}
+	if p := w.pointer; p != nil && p.deferred && !p.live && w.canGoLive(p.entry) {
+		p.deferred = false
+		w.goLive(cellAspect)
 	}
 	return tea.Batch(cmds...)
 }
@@ -286,7 +354,9 @@ func (w *widgets) view(images *graphics.Queue, e *widgetEntry, inline, visible b
 	}
 	var cmd tea.Cmd
 	if inline && (shows || e.frame != nil) {
-		if e.frame != nil || phase == viz.Loading {
+		if p := w.pointer; p != nil && p.live && p.entry == e {
+			view.Image = e.image // resizing the box would move the chart under the pointer
+		} else if e.frame != nil || phase == viz.Loading {
 			var draw tea.Cmd
 			view.Image, draw = e.place(e.frame, width, visible)
 			cmd = images.Enqueue(draw)
@@ -425,6 +495,9 @@ func (w *widgets) drop(id agent.BlockID) (graphics.Image, bool) {
 		return graphics.Image{}, false
 	}
 	delete(w.entries, id)
+	if w.pointer != nil && w.pointer.entry == e {
+		w.leave()
+	}
 	if e.shown {
 		w.client.Drop(e.view)
 	}
@@ -460,4 +533,153 @@ func (e *widgetEntry) place(frame *viz.Snapshot, width int, visible bool) (graph
 		return box, box.Place()
 	}
 	return box, box.Transmit(frame.PNG())
+}
+
+// widgetLiveDwell is how long the pointer rests on a chart before it goes
+// live, so sweeping across charts does not start their sessions.
+const widgetLiveDwell = 80 * time.Millisecond
+
+// widgetDwellMsg comes once the pointer could have rested on that visit.
+type widgetDwellMsg struct{ pointer *chartPointer }
+
+// chartPointer is where the pointer rests on a chart's image, for one visit.
+type chartPointer struct {
+	entry    *widgetEntry
+	at       image.Point         // the transcript cell
+	hit      chat.WidgetImageHit // that cell in the image box
+	live     bool                // Pointer started the entry's session; leave rests it
+	deferred bool                // dwell fired while the view was redrawing; resume once Still paints
+}
+
+// liveButtons maps the terminal's mouse buttons to a chart's.
+var liveButtons = map[tea.MouseButton]viz.MouseButton{
+	tea.MouseLeft:   viz.ButtonLeft,
+	tea.MouseMiddle: viz.ButtonMiddle,
+	tea.MouseRight:  viz.ButtonRight,
+}
+
+// mouse tracks the chart under the pointer, at hit if any. Resting on a chart,
+// or clicking it, makes it live. The chart takes its clicks, which then never
+// start a text selection, and its pointer input once live; the wheel always
+// scrolls the transcript.
+func (w *widgets) mouse(msg tea.MouseMsg, hit *chat.WidgetImageHit, at image.Point, cellAspect float64) (tea.Cmd, bool) {
+	if _, wheel := msg.(tea.MouseWheelMsg); wheel {
+		return nil, false
+	}
+	var e *widgetEntry
+	if hit != nil {
+		e = w.entries[hit.BlockID]
+	}
+	if e == nil || !w.canGoLive(e) {
+		w.leave()
+		return nil, false
+	}
+	var cmd tea.Cmd
+	if p := w.pointer; p == nil || p.entry != e {
+		w.leave()
+		p = &chartPointer{entry: e, at: at, hit: *hit}
+		w.pointer = p
+		cmd = tea.Tick(widgetLiveDwell, func(time.Time) tea.Msg { return widgetDwellMsg{p} })
+	} else {
+		p.at, p.hit = at, *hit
+	}
+	switch msg := msg.(type) {
+	case tea.MouseMotionMsg:
+		w.send(viz.Move, tea.MouseNone, cellAspect)
+	case tea.MouseClickMsg:
+		if !w.pointer.live {
+			// The press would land on a chart the user has yet to see live.
+			w.goLive(cellAspect)
+			return cmd, true
+		}
+		w.send(viz.Press, msg.Button, cellAspect)
+	case tea.MouseReleaseMsg:
+		w.send(viz.Release, msg.Button, cellAspect)
+	}
+	return cmd, true
+}
+
+// canGoLive reports whether the client can stream e's chart in place of the
+// still it shows: the local browser drew it, and it is not loading.
+func (w *widgets) canGoLive(e *widgetEntry) bool {
+	if w.mode != viz.Browser || e.stored == nil || e.frame == nil || !e.frame.Local() || e.state == nil {
+		return false
+	}
+	switch e.state.Phase {
+	case viz.Still, viz.Live:
+		return true
+	case viz.Loading, viz.Failed, viz.Retryable:
+	}
+	return false
+}
+
+// dwell makes the chart live once the pointer rested on that visit. If the
+// chart is redrawing (e.g. a theme change), defer until the new still paints.
+func (w *widgets) dwell(msg widgetDwellMsg, cellAspect float64) {
+	p := w.pointer
+	if p == nil || p != msg.pointer || p.live {
+		return
+	}
+	if !w.canGoLive(p.entry) {
+		p.deferred = true
+		return
+	}
+	w.goLive(cellAspect)
+}
+
+// goLive starts the chart's session, hovering where the pointer rests.
+func (w *widgets) goLive(cellAspect float64) {
+	w.pointer.live = true
+	w.send(viz.Move, tea.MouseNone, cellAspect)
+}
+
+// send forwards the pointer to the live chart, at its place in the painted
+// image. A press must land on the image; a move or release beside it lands on
+// the image's edge.
+func (w *widgets) send(kind viz.InputKind, button tea.MouseButton, cellAspect float64) {
+	p := w.pointer
+	if p == nil || !p.live {
+		return
+	}
+	x, y := imageFraction(p.hit, p.entry.stored.Width(), p.entry.stored.Height(), cellAspect)
+	if kind == viz.Press && (x < 0 || x > 1 || y < 0 || y > 1) {
+		return
+	}
+	w.client.Pointer(p.entry.view, viz.Input{Kind: kind, X: min(max(x, 0), 1), Y: min(max(y, 0), 1), Button: liveButtons[button]})
+}
+
+// imageFraction maps a cell of an image box to its place in the width x
+// height pixels the terminal fit in the box: centered, keeping their aspect.
+// Cells are cellAspect times taller than wide.
+func imageFraction(hit chat.WidgetImageHit, width, height int, cellAspect float64) (x, y float64) {
+	boxWidth, boxHeight := float64(hit.Columns), float64(hit.Rows)*cellAspect
+	scale := min(boxWidth/float64(width), boxHeight/float64(height))
+	paintedWidth, paintedHeight := float64(width)*scale, float64(height)*scale
+	x = (float64(hit.Col) + 0.5 - (boxWidth-paintedWidth)/2) / paintedWidth
+	y = ((float64(hit.Row)+0.5)*cellAspect - (boxHeight-paintedHeight)/2) / paintedHeight
+	return x, y
+}
+
+// leave ends the live session, if any, and forgets the pointer. The chart
+// keeps its last live frame, which sync sizes its box to, until the still it
+// rests at arrives.
+func (w *widgets) leave() {
+	if p := w.pointer; p != nil && p.live {
+		w.client.Rest(p.entry.view)
+	}
+	w.pointer = nil
+}
+
+// leaveMoved leaves the chart once the pointer's cell no longer paints the
+// same cell of its image, and reports whether it did.
+func (w *widgets) leaveMoved(list *chat.List) bool {
+	p := w.pointer
+	if p == nil {
+		return false
+	}
+	if hit, ok := list.WidgetImageAt(p.at.X, p.at.Y); ok && hit == p.hit {
+		return false
+	}
+	w.leave()
+	return true
 }

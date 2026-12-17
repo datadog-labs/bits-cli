@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/charmbracelet/x/ansi"
+	"github.com/charmbracelet/x/ansi/kitty"
 
 	"github.com/datadog-labs/bits-cli/internal/agent"
 	"github.com/datadog-labs/bits-cli/internal/assistant"
@@ -1784,6 +1785,58 @@ func TestListLinkAtReportsEntityTags(t *testing.T) {
 			}
 			if len(rows) != tc.rows {
 				t.Fatalf("tag spans %d rows, want %d:\n%s", len(rows), tc.rows, ansi.Strip(l.Document()))
+			}
+		})
+	}
+}
+
+// Hit testing finds exactly the cells that paint a widget's image, each
+// naming the image row and column its placeholder addresses, below whatever
+// the transcript scrolled past.
+func TestWidgetImageAtMatchesPaintedCells(t *testing.T) {
+	id := agent.BlockID{Key: "w"}
+	list := NewList()
+	list.SetStyles(DefaultStyles(true))
+	list.SetWidth(61)
+	list.SetHeight(12)
+	list.SetItems([]agent.Block{
+		{ID: agent.BlockID{Key: "t"}, Role: assistant.RoleAssistant, Kind: assistant.KindText, Complete: true, Markdown: &assistant.MarkdownPayload{Content: strings.Repeat("line\n\n", 6)}},
+		{ID: id, Kind: assistant.KindApp, Complete: true, App: &assistant.AppPayload{}},
+	})
+	img := graphics.Image{ID: 0xB10001, Columns: 40, Rows: 8}
+	for name, view := range map[string]WidgetView{
+		"with header": {Title: "CPU", Image: img},
+	} {
+		t.Run(name, func(t *testing.T) {
+			list.SetWidgetViews(map[agent.BlockID]WidgetView{id: view})
+			list.ScrollToBottom()
+
+			diacritic := map[rune]int{}
+			for i := range img.Columns {
+				diacritic[kitty.Diacritic(i)] = i
+			}
+			lines := strings.Split(list.Render(), "\n")
+			painted := 0
+			for y, line := range lines {
+				cells := []rune(ansi.Strip(line))
+				for x := 0; x < len(cells); x++ {
+					hit, ok := list.WidgetImageAt(x, y)
+					if cells[x] != kitty.Placeholder {
+						if ok {
+							t.Fatalf("cell %d,%d hits %+v without painting it", x, y, hit)
+						}
+						continue
+					}
+					painted++
+					want := WidgetImageHit{BlockID: id, Col: diacritic[cells[x+2]], Row: diacritic[cells[x+1]], Columns: 40, Rows: 8}
+					if !ok || hit != want {
+						t.Fatalf("cell %d,%d hits %+v, %v; want %+v", x, y, hit, ok, want)
+					}
+					cells = append(cells[:x+1], cells[x+3:]...)
+				}
+			}
+			if painted == 0 {
+				t.Fatal("no image cell on screen")
 			}
 		})
 	}

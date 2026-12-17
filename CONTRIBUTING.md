@@ -183,6 +183,15 @@ apps through the Assistant API; no credentials reach it. Switching the terminal
 theme updates warm charts in place without reloading them. Opening the
 conversation link goes directly to the browser.
 
+With the local browser and inline images, a chart goes live in place when the
+pointer rests on it or clicks it: the pointer hovers, clicks, and drags in the
+chart, while the wheel still scrolls the transcript and keys still go to the
+composer. Moving off the chart, scrolling it, or losing terminal focus ends the
+live session, and the chart stays as you left it, without the pointer's hover.
+Bits keeps only a few charts' browser tabs: a chart whose tab closed starts
+over from its original view. A link the chart opens after a click goes to the
+browser only if it is a Datadog page. Datadog snapshots do not go live.
+
 `BITS_GRAPHICS=auto` (the default) detects inline images, including the startup logo.
 Use `BITS_GRAPHICS=on bits` to bypass terminal identity checks, or
 `BITS_GRAPHICS=off bits` to disable images and probes. Graphics still require
