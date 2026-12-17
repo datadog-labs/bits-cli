@@ -9,8 +9,11 @@ package graphics
 
 import (
 	"encoding/base64"
+	"errors"
 	"fmt"
+	"log/slog"
 	"os"
+	"runtime"
 	"strconv"
 	"strings"
 
@@ -24,9 +27,15 @@ import (
 	"github.com/datadog-labs/bits-cli/internal/terminal"
 )
 
-// ProbeID is distinct from every image ID so a probe reply cannot be mistaken
-// for an image's.
-const ProbeID = 31
+// ProbeID and FileProbeID are distinct from every image ID so a probe reply
+// cannot be mistaken for an image's.
+const (
+	ProbeID     = 31
+	FileProbeID = 32
+)
+
+// cellSizeQuery asks for a cell's size in pixels (XTWINOPS 16).
+var cellSizeQuery = ansi.WindowOp(16)
 
 // Support is what the terminal is known to paint. Unsupported is final.
 type Support uint8
@@ -44,12 +53,18 @@ type Detection struct {
 	queried, probeOK bool
 	force, fallback  bool
 	terminal         string
+	// fileProbe is the file the terminal reads to answer the t=t probe, until
+	// it answered; fileTransport is whether it could.
+	fileProbe     string
+	fileTransport bool
+	// cellWidth and cellHeight are a cell's pixels, once the terminal said.
+	cellWidth, cellHeight int
 }
 
-// Query asks for graphics reachability and XTVERSION in one write, followed by
-// DA1. Its reply settles both ignored queries without a timeout. BITS_GRAPHICS
-// defaults to auto; on bypasses identity checks, and off skips the queries.
-// Multiplexers stay disabled even with on.
+// Query asks for graphics reachability, local file reads, XTVERSION, and the
+// cell size in one write, followed by DA1. Its reply settles ignored queries
+// without a timeout. BITS_GRAPHICS defaults to auto; on bypasses identity
+// checks, and off skips the queries. Multiplexers stay disabled even with on.
 func (d *Detection) Query() tea.Cmd {
 	if d.queried || d.Support != Unknown {
 		return nil
@@ -61,10 +76,68 @@ func (d *Detection) Query() tea.Cmd {
 		return nil
 	}
 	d.force, d.fallback = force, fallback
-	return tea.Raw(ansi.KittyGraphics(
+	query := ansi.KittyGraphics(
 		[]byte("AAAA"),
 		"i="+strconv.Itoa(ProbeID), "s=1", "v=1", "a=q", "t=d", "f=24",
-	) + ansi.RequestNameVersion + ansi.RequestPrimaryDeviceAttributes)
+	)
+	// Only a terminal on this machine reads the file; over SSH it cannot.
+	// On Windows, os.CreateTemp inherits the temp directory's ACL rather than
+	// enforcing 0600, so Windows stays on direct inline (t=d) transfer.
+	if runtime.GOOS != "windows" {
+		if path, err := tempFile("tty-graphics-protocol-probe-*", []byte{0, 0, 0}); err != nil {
+			slog.Debug("graphics file probe skipped", "error", err)
+		} else {
+			d.fileProbe = path
+			query += ansi.KittyGraphics(
+				[]byte(base64.StdEncoding.EncodeToString([]byte(path))),
+				"i="+strconv.Itoa(FileProbeID), "s=1", "v=1", "a=q", "t=t", "f=24",
+			)
+		}
+	}
+	return tea.Raw(query + ansi.RequestNameVersion + cellSizeQuery + ansi.RequestPrimaryDeviceAttributes)
+}
+
+// FileTransport reports whether the terminal reads images from local
+// temporary files, sparing their base64 over the pty.
+func (d *Detection) FileTransport() bool {
+	return d.Support == Supported && d.fileTransport
+}
+
+// ObserveCellSize records the terminal's answer to the cell size query.
+func (d *Detection) ObserveCellSize(width, height int) {
+	if width > 0 && height > 0 {
+		d.cellWidth, d.cellHeight = width, height
+	}
+}
+
+// CellAspect is a cell's height over its width: 2 until the terminal said.
+func (d *Detection) CellAspect() float64 {
+	if d.cellWidth == 0 {
+		return 2
+	}
+	return float64(d.cellHeight) / float64(d.cellWidth)
+}
+
+// QueryCellSize asks for the cell size again, which a font change alters
+// along with the window size.
+func (d *Detection) QueryCellSize() tea.Cmd {
+	if d.Support != Supported {
+		return nil
+	}
+	return tea.Raw(cellSizeQuery)
+}
+
+// Close removes the file probe's file once the terminal answered, or once the
+// program stops before it did. A terminal that read the file may have deleted
+// it already.
+func (d *Detection) Close() {
+	if d.fileProbe == "" {
+		return
+	}
+	if err := os.Remove(d.fileProbe); err != nil && !errors.Is(err, os.ErrNotExist) {
+		slog.Debug("graphics file probe not removed", "error", err)
+	}
+	d.fileProbe = ""
 }
 
 // Observe records a graphics reply. An OK probe still needs an identity check
@@ -78,6 +151,9 @@ func (d *Detection) Observe(event uv.KittyGraphicsEvent, canary int) {
 		d.Support = Unsupported
 	case ok && id == ProbeID && d.Support == Unknown:
 		d.probeOK = true
+	case id == FileProbeID:
+		d.fileTransport = ok
+		d.Close()
 	}
 }
 
@@ -95,6 +171,7 @@ func (d *Detection) ObserveTerminalVersion(version string) {
 // whether images should now be transmitted. Replies to both queries precede
 // DA1; absent XTVERSION, only the environment can identify the renderer.
 func (d *Detection) ObserveDeviceAttributes() bool {
+	d.Close()
 	if d.Support != Unknown {
 		return false
 	}
@@ -189,6 +266,42 @@ func (i Image) Transmit(png []byte) tea.Cmd {
 		buf.WriteString(ansi.KittyGraphics(chunk, append([]string{"a=T", "f=100", "t=d"}, append(i.placement(), more)...)...))
 	}
 	return tea.Raw(buf.String())
+}
+
+// TransmitFile is Transmit through a temporary file, which the terminal reads
+// and deletes. Use it once Detection.FileTransport holds. It falls back to
+// Transmit when the file cannot be written.
+//
+// NOTE: an abrupt external signal (SIGINT/SIGTERM) before stdout drains, or a
+// terminal that never reads a t=t path despite passing the probe, can leave
+// that frame's temporary PNG in the OS temp dir.
+func (i Image) TransmitFile(png []byte) tea.Cmd {
+	if runtime.GOOS == "windows" {
+		return i.Transmit(png)
+	}
+	path, err := tempFile("tty-graphics-protocol-*.png", png)
+	if err != nil {
+		slog.Debug("image file not written", "error", err)
+		return i.Transmit(png)
+	}
+	return tea.Raw(ansi.KittyGraphics(
+		[]byte(base64.StdEncoding.EncodeToString([]byte(path))),
+		append([]string{"a=T", "f=100", "t=t"}, i.placement()...)...,
+	))
+}
+
+// tempFile writes data to a new file only this user can read. Terminals delete
+// t=t files only when their name says tty-graphics-protocol.
+func tempFile(pattern string, data []byte) (string, error) {
+	f, err := os.CreateTemp("", pattern)
+	if err != nil {
+		return "", err
+	}
+	_, err = f.Write(data)
+	if err = errors.Join(err, f.Close()); err != nil {
+		return "", errors.Join(err, os.Remove(f.Name()))
+	}
+	return f.Name(), nil
 }
 
 // Place resizes the stored image's placement without sending pixels again.

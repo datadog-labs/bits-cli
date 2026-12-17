@@ -218,7 +218,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// Terminal events are handled above.
 	case widgetEventMsg:
 		cmd = m.applyWidgetEvent(msg)
-	case uv.PrimaryDeviceAttributesEvent, tea.TerminalVersionMsg, uv.KittyGraphicsEvent, tea.ColorProfileMsg:
+	case uv.PrimaryDeviceAttributesEvent, tea.TerminalVersionMsg, uv.CellSizeEvent, uv.KittyGraphicsEvent, tea.ColorProfileMsg:
 		if m.terminal.observe(msg) && !m.widgets.closed {
 			cmd = m.terminal.images.Enqueue(splash.Transmit())
 		}
@@ -312,7 +312,8 @@ func (m *Model) dispatch(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case tea.WindowSizeMsg:
 		m.resize(msg.Width, msg.Height)
-		return m, nil
+		// A font change alters the cell size along with the window size.
+		return m, m.terminal.graphics.QueryCellSize()
 
 	case tea.BackgroundColorMsg:
 		m.setDarkBackground(msg.IsDark())

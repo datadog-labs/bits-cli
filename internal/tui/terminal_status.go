@@ -70,6 +70,8 @@ func (t *terminal) observe(msg tea.Msg) bool {
 		return t.graphics.ObserveDeviceAttributes()
 	case tea.TerminalVersionMsg:
 		t.graphics.ObserveTerminalVersion(msg.Name)
+	case uv.CellSizeEvent:
+		t.graphics.ObserveCellSize(msg.Width, msg.Height)
 	case uv.KittyGraphicsEvent:
 		t.graphics.Observe(msg, splash.ImageID)
 	case tea.ColorProfileMsg:
