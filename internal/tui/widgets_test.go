@@ -82,7 +82,7 @@ func snapshotOf(t *testing.T, width, height int) *viz.Snapshot {
 	if err := png.Encode(&data, image.NewRGBA(image.Rect(0, 0, width, height))); err != nil {
 		t.Fatal(err)
 	}
-	snapshot, err := viz.NewSnapshot(data.Bytes())
+	snapshot, err := viz.NewSnapshot(data.Bytes(), true)
 	if err != nil {
 		t.Fatal(err)
 	}

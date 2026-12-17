@@ -13,6 +13,7 @@ import (
 
 	"github.com/chromedp/cdproto/cdp"
 	"github.com/chromedp/cdproto/emulation"
+	"github.com/chromedp/cdproto/input"
 	"github.com/chromedp/cdproto/page"
 	cdpruntime "github.com/chromedp/cdproto/runtime"
 	"github.com/chromedp/cdproto/security"
@@ -105,6 +106,7 @@ type cdpTab struct {
 	theme          Theme
 	shutdownMu     sync.Mutex
 	shutdownReason string
+	frames         chan []byte  // the latest screencast PNG; only onEvent sends
 	links          chan string  // a link the app asked to open after a click
 	clicked        atomic.Int64 // UnixNano of the last click dispatched to the tab
 }
@@ -125,6 +127,7 @@ func (b *browser) openTab(startup context.Context, hostHTML string, theme Theme,
 		desiredHeight: defaultViewportHeight,
 		appliedHeight: defaultViewportHeight,
 		theme:         theme,
+		frames:        make(chan []byte, 1),
 		links:         make(chan string, 1),
 	}
 	t.activity.Store(time.Now().UnixNano())
@@ -231,7 +234,24 @@ func (t *cdpTab) onEvent(ev any) {
 		t.recordExecutionContext(e)
 	case *cdpruntime.EventBindingCalled:
 		t.handleBinding(e)
+	case *page.EventScreencastFrame:
+		t.screencastFrame(e)
 	}
+}
+
+// screencastFrame acknowledges a frame, which lets Chromium send the next,
+// and keeps it as the latest.
+func (t *cdpTab) screencastFrame(e *page.EventScreencastFrame) {
+	t.callbacks.spawn(func() {
+		if _, err := chromedp.Call(t.tabCtx, page.ScreencastFrameAck, page.ScreencastFrameAckParams{SessionID: e.SessionID}); err != nil {
+			slog.Debug("screencast frame not acknowledged", "error", err)
+		}
+	})
+	select {
+	case <-t.frames:
+	default:
+	}
+	t.frames <- e.Data
 }
 
 func (t *cdpTab) recordExecutionContext(e *cdpruntime.EventExecutionContextCreated) {
@@ -622,7 +642,7 @@ func (t *cdpTab) snapshot(ctx context.Context, settle time.Duration) ([]byte, er
 	if err := t.browser.front(callCtx); err != nil {
 		return nil, t.classifyCallError(ctx, err)
 	}
-	defer t.browser.leave()
+	defer t.browser.leave(t)
 	shotCtx, cancelTimeout := context.WithTimeout(callCtx, 10*time.Second)
 	defer cancelTimeout()
 	if _, err := chromedp.Call(shotCtx, page.BringToFront, cdp.Empty{}); err != nil {
@@ -670,6 +690,127 @@ func (t *cdpTab) openLink(rawURL string) error {
 	}
 }
 
+// stream screencasts the tab once its frame was quiet for settle. Headless
+// Chromium paints and routes input only to its front, focused tab, which the
+// tab stays until endStream. Frames keep the 2x scale of the stills at any
+// viewport height.
+func (t *cdpTab) stream(ctx context.Context, settle time.Duration) (liveFeed, error) {
+	if settle > 0 {
+		if err := t.waitSettle(ctx, settle); err != nil {
+			return liveFeed{}, err
+		}
+	}
+	if t.overloaded.Load() {
+		return liveFeed{}, errors.New("too many visualization requests")
+	}
+	if t.legacyFailed.Load() {
+		return liveFeed{}, errors.New("visualization data request failed")
+	}
+	// Forget what an earlier session on this tab left.
+	t.clicked.Store(0)
+	select {
+	case <-t.frames:
+	default:
+	}
+	select {
+	case <-t.links:
+	default:
+	}
+
+	callCtx, cancel := t.deriveCallContext(ctx)
+	defer cancel()
+	if err := t.browser.front(callCtx); err != nil {
+		return liveFeed{}, t.classifyCallError(ctx, err)
+	}
+	defer t.browser.leave(t)
+	streamCtx, cancelTimeout := context.WithTimeout(callCtx, 10*time.Second)
+	defer cancelTimeout()
+	if _, err := chromedp.Call(streamCtx, page.BringToFront, cdp.Empty{}); err != nil {
+		return liveFeed{}, t.classifyCallError(ctx, err)
+	}
+	if _, err := chromedp.Call(streamCtx, emulation.SetFocusEmulationEnabled, emulation.SetFocusEmulationEnabledParams{Enabled: true}); err != nil {
+		return liveFeed{}, t.classifyCallError(ctx, err)
+	}
+	if _, err := chromedp.Call(streamCtx, page.StartScreencast, page.StartScreencastParams{
+		Format:        page.StartScreencastFormatPng,
+		EveryNthFrame: 1,
+		MaxWidth:      defaultViewportWidth * defaultDeviceScaleFactor,
+		MaxHeight:     maxContentHeight * defaultDeviceScaleFactor,
+	}); err != nil {
+		return liveFeed{}, t.classifyCallError(ctx, err)
+	}
+	t.browser.live.Store(t)
+	return liveFeed{frames: t.frames, links: t.links, done: t.tabCtx.Done()}, nil
+}
+
+// cdpButtons names each button and its bit in the pressed buttons.
+var cdpButtons = [...]struct {
+	name input.MouseButton
+	bit  int64
+}{
+	ButtonNone:   {input.MouseButtonNone, 0},
+	ButtonLeft:   {input.MouseButtonLeft, 1},
+	ButtonRight:  {input.MouseButtonRight, 2},
+	ButtonMiddle: {input.MouseButtonMiddle, 4},
+}
+
+// dispatch maps in onto the viewport as it is now, which an app may resize
+// while it streams. A left-button release that reached the tab lets the app
+// open one link.
+//
+// NOTE: input maps against the viewport's current height rather than tagging
+// every event with the displayed frame's size, accepting a rare mid-resize
+// offset.
+func (t *cdpTab) dispatch(ctx context.Context, in Input) error {
+	t.sizeMu.Lock()
+	height := t.appliedHeight
+	t.sizeMu.Unlock()
+	button := cdpButtons[in.Button]
+	params := input.DispatchMouseEventParams{
+		X:       min(max(in.X*defaultViewportWidth, 0), defaultViewportWidth-1),
+		Y:       min(max(in.Y*float64(height), 0), float64(height-1)),
+		Button:  button.name,
+		Buttons: button.bit,
+	}
+	switch in.Kind {
+	case Move:
+		params.Type = input.DispatchMouseEventTypeMouseMoved
+	case Press:
+		params.Type, params.ClickCount = input.DispatchMouseEventTypeMousePressed, 1
+	case Release:
+		params.Type, params.ClickCount, params.Buttons = input.DispatchMouseEventTypeMouseReleased, 1, 0
+	}
+	callCtx, cancel := t.deriveCallContext(ctx)
+	defer cancel()
+	timeoutCtx, stop := context.WithTimeout(callCtx, liveCallTimeout)
+	defer stop()
+	// Authorize before dispatching: Chromium can fire DOM click -> nativeBridge
+	// before Input.dispatchMouseEvent's reply arrives.
+	var releaseAt int64
+	if in.Kind == Release && in.Button == ButtonLeft {
+		releaseAt = time.Now().UnixNano()
+		t.clicked.Store(releaseAt)
+	}
+	if _, err := chromedp.Call(timeoutCtx, input.DispatchMouseEvent, params); err != nil {
+		if releaseAt != 0 {
+			t.clicked.CompareAndSwap(releaseAt, 0)
+		}
+		return t.classifyCallError(ctx, err)
+	}
+	return nil
+}
+
+// endStream stops the screencast. No click authorizes a link from now on.
+func (t *cdpTab) endStream(ctx context.Context) error {
+	t.clicked.Store(0)
+	t.browser.live.CompareAndSwap(t, nil)
+	callCtx, cancel := t.deriveCallContext(ctx)
+	defer cancel()
+	_, stopErr := chromedp.Call(callCtx, page.StopScreencast, cdp.Empty{})
+	_, focusErr := chromedp.Call(callCtx, emulation.SetFocusEmulationEnabled, emulation.SetFocusEmulationEnabledParams{Enabled: false})
+	return errors.Join(stopErr, focusErr)
+}
+
 // classifyCallError distinguishes caller cancellation from a browser disconnect
 // (which cancels tabCtx and causes chromedp to return context.Canceled).
 func (t *cdpTab) classifyCallError(reqCtx context.Context, err error) error {
@@ -693,6 +834,7 @@ func (t *cdpTab) deriveCallContext(ctx context.Context) (context.Context, func()
 
 func (t *cdpTab) close() {
 	t.closeOnce.Do(func() {
+		t.browser.live.CompareAndSwap(t, nil)
 		t.callbacks.stop(t.tabCancel)
 		if t.mainFrameID != "" {
 			t.browser.forget(t.mainFrameID)

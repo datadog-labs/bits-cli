@@ -8,6 +8,7 @@ import (
 	"image"
 	"image/color"
 	"image/png"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -169,11 +170,12 @@ func (f *fixtureTools) latest() fixtureReport {
 	return f.report
 }
 
-func startFixtureServer(t *testing.T) *httptest.Server {
+// startFixtureServer serves app as the dataviz app.
+func startFixtureServer(t *testing.T, app string) *httptest.Server {
 	t.Helper()
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		if _, err := w.Write([]byte(fixtureAppHTML)); err != nil {
+		if _, err := w.Write([]byte(app)); err != nil {
 			t.Errorf("fixture app not served: %v", err)
 		}
 	}))
@@ -229,7 +231,7 @@ func painted(img image.Image) (corner color.NRGBA, dark bool) {
 func TestChromeEndToEnd(t *testing.T) {
 	binary := requireChromeIntegration(t)
 	shortSnapshotSettle(t)
-	srv := startFixtureServer(t)
+	srv := startFixtureServer(t, fixtureAppHTML)
 	c := newChromium(fixtureConfig(srv, binary), fixtureOptions)
 	defer c.close()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -312,7 +314,7 @@ func TestChromeEndToEnd(t *testing.T) {
 func TestChromeThemeInPlace(t *testing.T) {
 	binary := requireChromeIntegration(t)
 	shortSnapshotSettle(t)
-	srv := startFixtureServer(t)
+	srv := startFixtureServer(t, fixtureAppHTML)
 	c := newChromium(fixtureConfig(srv, binary), fixtureOptions)
 	defer c.close()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -354,6 +356,200 @@ func TestChromeThemeInPlace(t *testing.T) {
 	}
 }
 
+// liveFixtureHTML turns red under the pointer, writing where it is, and blue
+// again once it leaves, over all but the page's top-left corner. It reports
+// its moves, clicks and leaving, asks to open a link before any click, and
+// on a click asks for an untrusted page and two trusted ones. It reports
+// each answer.
+const liveFixtureHTML = `<!doctype html>
+<html>
+<head><meta charset="utf-8"><style>
+  html, body { margin: 0; width: 100%; height: 100%; }
+  #box { position: absolute; inset: 1px 0 0 1px; background: #1e88e5; font: 40px sans-serif; }
+  #box.hover { background: #e53935; }
+</style></head>
+<body>
+  <div id="box"></div>
+  <script>
+    let calls = 0;
+    function post(msg) { window.parent.postMessage(msg, '*'); }
+    function call(name, args) { post({ jsonrpc: '2.0', id: 'call-' + calls++, method: 'tools/call', params: { name, arguments: args } }); }
+    function open(id, url) { post({ jsonrpc: '2.0', id, method: 'ui/open-link', params: { url } }); }
+    const box = document.getElementById('box');
+    box.addEventListener('mousemove', (e) => {
+      box.className = 'hover';
+      box.textContent = e.clientX + ',' + e.clientY;
+      call('_test_move', { x: e.clientX, y: e.clientY });
+    });
+    box.addEventListener('mouseleave', () => {
+      box.className = '';
+      call('_test_leave', {});
+    });
+    box.addEventListener('click', (e) => {
+      call('_test_click', { x: e.clientX, y: e.clientY });
+      open('untrusted', 'https://evil.example.com/');
+      open('first', 'https://app.datadoghq.com/dash/1');
+      open('second', 'https://app.datadoghq.com/dash/2');
+    });
+    window.addEventListener('message', (event) => {
+      const msg = event.data;
+      if (!msg || msg.jsonrpc !== '2.0') return;
+      if (msg.id === 'init') post({ jsonrpc: '2.0', method: 'ui/notifications/initialized' });
+      if (['unclicked', 'untrusted', 'first', 'second'].includes(msg.id)) call('_test_link', { id: msg.id, opened: !msg.error });
+      if (msg.method === 'ui/notifications/tool-result') {
+        post({ jsonrpc: '2.0', method: 'ui/notifications/size-changed', params: { height: 320 } });
+        open('unclicked', 'https://app.datadoghq.com/dash/0');
+      }
+    });
+    post({ jsonrpc: '2.0', id: 'init', method: 'ui/initialize', params: { protocolVersion: '2026-01-26' } });
+  </script>
+</body>
+</html>`
+
+// A live tab streams 2x frames of its viewport, maps input onto it, keeps
+// streaming while another tab captures, opens only a trusted page, once per
+// click and never without one, and rests without the hover.
+func TestChromeLive(t *testing.T) {
+	binary := requireChromeIntegration(t)
+	shortSnapshotSettle(t)
+	srv := startFixtureServer(t, liveFixtureHTML)
+	c := newChromium(fixtureConfig(srv, binary), fixtureOptions)
+	defer c.close()
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+
+	type point struct{ X, Y float64 }
+	type answer struct {
+		ID     string
+		Opened bool
+	}
+	moves := make(chan point, 64)
+	clicks := make(chan point, 4)
+	leaves := make(chan struct{}, 4)
+	answers := make(chan answer, 8)
+	tools := func(_ context.Context, name string, args json.RawMessage) (json.RawMessage, error) {
+		var p point
+		var a answer
+		var err error
+		switch name {
+		case "_test_move":
+			if err = json.Unmarshal(args, &p); err == nil {
+				moves <- p
+			}
+		case "_test_click":
+			if err = json.Unmarshal(args, &p); err == nil {
+				clicks <- p
+			}
+		case "_test_leave":
+			leaves <- struct{}{}
+		case "_test_link":
+			if err = json.Unmarshal(args, &a); err == nil {
+				answers <- a
+			}
+		}
+		return json.RawMessage(`{}`), err
+	}
+	theme := Theme{Dark: true}
+	tab, err := c.tab(ctx, ctx, theme, tools)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tab.present(ctx, presentedApp, theme); err != nil {
+		t.Fatal(err)
+	}
+	if a := receive(t, answers); a != (answer{"unclicked", false}) {
+		t.Fatalf("answer = %+v, want a link without a click refused", a)
+	}
+	feed, err := tab.stream(ctx, liveSettle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decode := func(data []byte) image.Image {
+		t.Helper()
+		img, err := png.Decode(bytes.NewReader(data))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if b := img.Bounds(); b.Dx() != defaultViewportWidth*defaultDeviceScaleFactor || b.Dy() != 640 {
+			t.Fatalf("frame is %dx%d, want the 320 px viewport at 2x", b.Dx(), b.Dy())
+		}
+		return img
+	}
+	hovered := func(img image.Image) bool {
+		b := img.Bounds()
+		center := color.NRGBAModel.Convert(img.At(b.Dx()/2, b.Dy()/2)).(color.NRGBA)
+		return center.R > center.B
+	}
+	dispatch := func(in Input) {
+		t.Helper()
+		if err := tab.dispatch(ctx, in); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	dispatch(Input{Kind: Move, X: 0.25, Y: 0.5})
+	if p := receive(t, moves); p != (point{defaultViewportWidth / 4, 160}) {
+		t.Fatalf("move landed at %+v, want %d,160", p, defaultViewportWidth/4)
+	}
+	// Frames follow until one shows the hover.
+	for !hovered(decode(receive(t, feed.frames))) {
+	}
+
+	// Another tab takes the front for its capture, then gives it back.
+	quiet := func(context.Context, string, json.RawMessage) (json.RawMessage, error) {
+		return json.RawMessage(`{}`), nil
+	}
+	other, err := c.tab(ctx, ctx, theme, quiet)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.close()
+	if err := other.present(ctx, presentedApp, theme); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := other.snapshot(ctx, snapshotSettleDelay); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-feed.frames:
+	default:
+	}
+	dispatch(Input{Kind: Move, X: 0.5, Y: 0.5})
+	if p := receive(t, moves); p != (point{defaultViewportWidth / 2, 160}) {
+		t.Fatalf("move landed at %+v", p)
+	}
+	decode(receive(t, feed.frames)) // the live tab still paints
+
+	dispatch(Input{Kind: Press, X: 0.5, Y: 0.25, Button: ButtonLeft})
+	dispatch(Input{Kind: Release, X: 0.5, Y: 0.25, Button: ButtonLeft})
+	if p := receive(t, clicks); p != (point{defaultViewportWidth / 2, 80}) {
+		t.Fatalf("click landed at %+v, want %d,80", p, defaultViewportWidth/2)
+	}
+	opened := map[string]bool{}
+	for range 3 {
+		a := receive(t, answers)
+		opened[a.ID] = a.Opened
+	}
+	link := receive(t, feed.links)
+	want := map[string]bool{"untrusted": false, "first": link == "https://app.datadoghq.com/dash/1", "second": link == "https://app.datadoghq.com/dash/2"}
+	if !maps.Equal(opened, want) || opened["first"] == opened["second"] {
+		t.Fatalf("opened %v with link %q, want only one trusted page", opened, link)
+	}
+
+	dispatch(Input{Kind: Move})
+	receive(t, leaves)
+	if err := tab.endStream(ctx); err != nil {
+		t.Fatal(err)
+	}
+	data, err := tab.snapshot(ctx, liveSettle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hovered(decode(data)) {
+		t.Fatal("the chart rested hovered")
+	}
+}
+
 func hasKey[V any](m map[string]V, key string) bool {
 	_, ok := m[key]
 	return ok
@@ -362,7 +558,7 @@ func hasKey[V any](m map[string]V, key string) bool {
 func TestTabOutlivesStartupContext(t *testing.T) {
 	binary := requireChromeIntegration(t)
 	shortSnapshotSettle(t)
-	srv := startFixtureServer(t)
+	srv := startFixtureServer(t, fixtureAppHTML)
 	cfg := fixtureConfig(srv, binary)
 
 	lifetime, cancel := context.WithTimeout(context.Background(), 30*time.Second)

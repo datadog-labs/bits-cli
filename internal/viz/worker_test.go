@@ -44,8 +44,10 @@ func (f *fakeAssistant) RenderSnapshot(_ context.Context, o assistant.SnapshotOp
 	return f.snapshot(o)
 }
 
-// fakeTab presents apps and captures with its tabs' capture func.
+// fakeTab presents apps, captures with its tabs' capture func, and streams
+// what the test feeds it.
 type fakeTab struct {
+	from      *fakeTabs
 	theme     Theme
 	tools     toolCaller
 	capture   func(context.Context, *fakeTab) ([]byte, error)
@@ -53,6 +55,10 @@ type fakeTab struct {
 	synced    atomic.Int32 // in-place theme changes
 	closes    atomic.Int32
 	closed    chan struct{} // closed by the first close
+	frames    chan []byte   // the screencast the test feeds
+	links     chan string   // links the app opened
+	settled   time.Duration // before the last stream
+	ends      atomic.Int32  // streams ended
 }
 
 func (f *fakeTab) present(_ context.Context, app assistant.AppPayload, theme Theme) error {
@@ -63,6 +69,9 @@ func (f *fakeTab) present(_ context.Context, app assistant.AppPayload, theme The
 func (f *fakeTab) syncTheme(_ context.Context, theme Theme) error {
 	f.theme = theme
 	f.synced.Add(1)
+	if f.from.themes != nil {
+		f.from.themes <- theme
+	}
 	return nil
 }
 
@@ -71,6 +80,34 @@ func (f *fakeTab) snapshot(ctx context.Context, _ time.Duration) ([]byte, error)
 		return imageBytes(), nil
 	}
 	return f.capture(ctx, f)
+}
+
+func (f *fakeTab) stream(ctx context.Context, settle time.Duration) (liveFeed, error) {
+	f.settled = settle
+	if f.from.streams != nil {
+		f.from.streams <- f
+	}
+	if f.from.stream != nil {
+		if err := f.from.stream(ctx, f); err != nil {
+			return liveFeed{}, err
+		}
+	}
+	return liveFeed{frames: f.frames, links: f.links, done: f.closed}, nil
+}
+
+func (f *fakeTab) dispatch(_ context.Context, in Input) error {
+	if f.from.inputs != nil {
+		f.from.inputs <- in
+	}
+	if f.from.dispatch != nil {
+		return f.from.dispatch(in)
+	}
+	return nil
+}
+
+func (f *fakeTab) endStream(context.Context) error {
+	f.ends.Add(1)
+	return f.from.endErr
 }
 
 func (f *fakeTab) close() {
@@ -89,14 +126,22 @@ func (f *fakeTab) waitClosed(t *testing.T) {
 	}
 }
 
-// fakeTabs opens fake tabs, or fails with err.
+// fakeTabs opens fake tabs, or fails with err. Its tabs stream with stream
+// and dispatch with dispatch, when set, and announce each stream on streams
+// and each input on inputs.
 type fakeTabs struct {
-	mu      sync.Mutex
-	err     error
-	capture func(context.Context, *fakeTab) ([]byte, error)
-	opened  []*fakeTab
-	closed  bool // the browser
-	early   int  // tabs still open when the browser closed
+	mu       sync.Mutex
+	err      error
+	capture  func(context.Context, *fakeTab) ([]byte, error)
+	stream   func(context.Context, *fakeTab) error
+	dispatch func(Input) error
+	endErr   error
+	streams  chan *fakeTab
+	inputs   chan Input
+	themes   chan Theme
+	opened   []*fakeTab
+	closed   bool // the browser
+	early    int  // tabs still open when the browser closed
 }
 
 func (f *fakeTabs) open(_, _ context.Context, theme Theme, tools toolCaller) (tab, error) {
@@ -105,7 +150,10 @@ func (f *fakeTabs) open(_, _ context.Context, theme Theme, tools toolCaller) (ta
 	if f.err != nil {
 		return nil, f.err
 	}
-	t := &fakeTab{theme: theme, tools: tools, capture: f.capture, closed: make(chan struct{})}
+	t := &fakeTab{
+		from: f, theme: theme, tools: tools, capture: f.capture,
+		closed: make(chan struct{}), frames: make(chan []byte), links: make(chan string, 1),
+	}
 	f.opened = append(f.opened, t)
 	return t, nil
 }

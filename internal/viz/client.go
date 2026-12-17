@@ -1,6 +1,7 @@
 package viz
 
 import (
+	"cmp"
 	"context"
 	"log/slog"
 	"slices"
@@ -15,11 +16,13 @@ const (
 	maxBrowserLoads  = 2
 	maxSnapshotLoads = 4
 	commandBuffer    = 256
+	maxQueuedInputs  = 64
 )
 
-// A browser load that needs a tab while maxTabs are open finds a parked one
-// to evict: the other loads pin the rest.
-const _ = uint(maxTabs - maxBrowserLoads)
+// A view that needs a tab while maxTabs are open finds a parked one to evict:
+// the other browser loads, and at most two live views, the one under the
+// pointer and one resting, pin the rest.
+const _ = uint(maxTabs - maxBrowserLoads - 2)
 
 // maxLoads bounds the loads in flight on each route.
 var maxLoads = [...]int{routeBrowser: maxBrowserLoads, routeSnapshot: maxSnapshotLoads}
@@ -43,6 +46,8 @@ const (
 	cmdDrop
 	cmdRetry
 	cmdTheme
+	cmdPointer
+	cmdRest
 )
 
 type command struct {
@@ -50,6 +55,7 @@ type command struct {
 	view    ViewID
 	request Request // cmdShow
 	theme   Theme   // cmdTheme
+	input   Input   // cmdPointer
 }
 
 // New starts the client's actor. Nothing else runs until the first Show.
@@ -103,6 +109,16 @@ func (c *Client) Retry(id ViewID) { c.send(command{kind: cmdRetry, view: id}) }
 // SetTheme redraws id in t; a view that is not shown keeps t for later.
 func (c *Client) SetTheme(id ViewID, t Theme) { c.send(command{kind: cmdTheme, view: id, theme: t}) }
 
+// Pointer starts id's live session, or feeds it in. Only a still the local
+// browser drew goes live, and only one view at a time: another live view
+// rests first.
+func (c *Client) Pointer(id ViewID, in Input) {
+	c.send(command{kind: cmdPointer, view: id, input: in})
+}
+
+// Rest ends id's live session; the still it rests at follows.
+func (c *Client) Rest(id ViewID) { c.send(command{kind: cmdRest, view: id}) }
+
 // Events returns the same channel on every call, for one reader. It closes
 // once Close tore everything down.
 func (c *Client) Events() <-chan Event { return c.events }
@@ -154,23 +170,31 @@ type connection struct {
 type work uint8
 
 const (
-	workIdle  work = iota
-	workLoad       // a still on view.route
-	workTheme      // the parked tab's still, redrawn in place
-	workEvict      // closing the view's parked tab
+	workIdle     work = iota
+	workLoad          // a still on view.route
+	workTheme         // the parked tab's still, redrawn in place
+	workStarting      // the live session starts
+	workLive          // the tab streams under the pointer
+	workResting       // the live session ends, and its still follows
+	workRefused       // the live session failed: Pointer waits for Rest
 )
 
 type view struct {
 	id ViewID
 	// request is the payload as shown: restores and relay expiry replace App.
 	// Its Theme is the latest SetTheme.
-	request  Request
-	state    State // Summary is filled in on emit
-	drawn    Theme // the theme of the last load or redraw
-	tab      bool  // holds one of the tabs; parked while work is idle
-	work     work
-	route    route              // of the load in flight
-	cancel   context.CancelFunc // of the task in flight
+	request Request
+	state   State // Summary is filled in on emit
+	drawn   Theme // the theme of the last still, or of the live tab
+	tab     bool  // holds one of the tabs; parked while work is idle
+	work    work
+	// route draws the load in flight, or drew the last frame.
+	route    route
+	cancel   context.CancelFunc // of the load or live session in flight
+	inflight bool               // a task was sent and its worker has not reported it done
+	queue    []task             // tasks waiting for the one in flight
+	shown    bool               // live: the reader took a live frame
+	pending  *Input             // live: hover waiting for workResting to finish
 	fallback *outcomeError      // the browser's outcome, which a snapshot may replace
 	worker   *worker
 }
@@ -193,6 +217,7 @@ func (a *actor) run() {
 		case out <- head:
 			a.outbox[0] = Event{}
 			a.outbox = a.outbox[1:]
+			a.delivered(head)
 		case <-a.c.closing:
 			a.teardown()
 			return
@@ -221,6 +246,14 @@ func (a *actor) command(cmd command) {
 		if v != nil {
 			a.setTheme(v, cmd.theme)
 		}
+	case cmdPointer:
+		if v != nil {
+			a.pointer(v, cmd.input)
+		}
+	case cmdRest:
+		if v != nil {
+			a.rest(v)
+		}
 	}
 }
 
@@ -231,10 +264,15 @@ func (a *actor) show(id ViewID, r Request) {
 	a.load(v)
 }
 
-// load shows v as Loading, keeping its frame, and queues a still.
+// load shows v as Loading, keeping its frame, and queues a still. The still
+// may go live again.
 func (a *actor) load(v *view) {
+	v.pending = nil
+	if v.work == workRefused {
+		v.work = workIdle
+	}
 	v.state = State{Phase: Loading}
-	a.emit(v, nil)
+	a.emit(v, nil, "")
 	if !slices.Contains(a.waiting, v.id) {
 		a.waiting = append(a.waiting, v.id)
 	}
@@ -261,8 +299,12 @@ func (a *actor) setTheme(v *view, t Theme) {
 		return
 	}
 	v.request.Theme = t
-	// A load in flight redraws once it is done; failures keep t for Retry.
-	if v.state.Phase == Still {
+	// A load in flight redraws once it is done, and a live session once it
+	// started or rested; failures keep t for Retry.
+	switch {
+	case v.work == workLive:
+		a.give(v, task{kind: taskTheme, ctx: a.ctx, request: v.request})
+	case v.state.Phase == Still:
 		a.load(v)
 	}
 }
@@ -288,7 +330,7 @@ func (a *actor) schedule() {
 // grant sends v's load, deciding its route now, or reports false to keep
 // it waiting. A view with a parked tab redraws it in place.
 func (a *actor) grant(v *view) bool {
-	if v.work != workIdle {
+	if v.inflight {
 		return false // its tab is still closing
 	}
 	if v.tab && a.mode == Browser {
@@ -313,29 +355,67 @@ func (a *actor) grant(v *view) bool {
 		a.untab(v)
 	}
 	if r == routeBrowser {
-		if a.tabCount == maxTabs {
-			a.evict(a.views[a.parked[0]])
-		}
-		a.tabCount++
-		v.tab = true
+		a.newTab(v)
 	}
 	a.send(v, workLoad, r, taskLoad)
 	return true
 }
 
+// newTab counts v's new tab, evicting the least recently used parked one
+// when maxTabs are open.
+func (a *actor) newTab(v *view) {
+	if a.tabCount == maxTabs {
+		a.evict(a.views[a.parked[0]])
+	}
+	a.tabCount++
+	v.tab = true
+}
+
 // send gives v's worker a task that takes one of r's load slots.
 func (a *actor) send(v *view, w work, r route, kind taskKind) {
 	a.loads[r]++
+	v.work, v.route = w, r
+	a.give(v, a.task(v, kind))
+}
+
+// task is a job of kind on v's payload and theme, which ends with the
+// view's cancel.
+func (a *actor) task(v *view, kind taskKind) task {
 	ctx, cancel := context.WithCancel(a.ctx)
-	v.work, v.route, v.drawn, v.cancel = w, r, v.request.Theme, cancel
-	v.worker.in <- task{
+	v.drawn, v.cancel = v.request.Theme, cancel
+	return task{
 		kind:    kind,
 		ctx:     ctx,
-		route:   r,
+		route:   v.route,
 		request: v.request,
 		expired: a.expired[v.request.App.RelayHandle],
 		backend: *a.backend,
 		tabs:    a.tabs,
+	}
+}
+
+// give sends t to v's worker once the task in flight, if any, is done: the
+// worker takes one task at a time, so a send never blocks.
+func (a *actor) give(v *view, t task) {
+	v.queue = append(v.queue, t)
+	a.flush(v)
+}
+
+func (a *actor) flush(v *view) {
+	if v.inflight || len(v.queue) == 0 {
+		return
+	}
+	v.inflight = true
+	v.worker.in <- v.queue[0]
+	v.queue[0] = task{}
+	v.queue = v.queue[1:]
+}
+
+// finish cancels what v's last load or live session left running.
+func (a *actor) finish(v *view) {
+	if v.cancel != nil {
+		v.cancel()
+		v.cancel = nil
 	}
 }
 
@@ -370,8 +450,11 @@ func (a *actor) route(v *view) (route, bool) {
 	return 0, false
 }
 
-// untab gives up v's tab, which its worker closes.
+// untab gives up v's tab, if any, which its worker closes.
 func (a *actor) untab(v *view) {
+	if !v.tab {
+		return
+	}
 	v.tab = false
 	a.tabCount--
 	a.unpark(v)
@@ -384,8 +467,7 @@ func (a *actor) unpark(v *view) {
 // evict closes a parked tab to make room for another.
 func (a *actor) evict(v *view) {
 	a.untab(v)
-	v.work = workEvict
-	v.worker.in <- task{kind: taskEvict, ctx: a.ctx}
+	a.give(v, task{kind: taskEvict, ctx: a.ctx})
 }
 
 func (a *actor) report(r report) {
@@ -399,18 +481,60 @@ func (a *actor) report(r report) {
 	if r.app != nil {
 		v.request.App = *r.app
 	}
-	if v.cancel != nil {
-		v.cancel()
-		v.cancel = nil
+	switch r.kind {
+	case reportDone:
+		v.inflight = false
+		a.done(v, r)
+		a.flush(v)
+	case reportFrame:
+		// Frames that trail a Rest would show what the pointer hovered.
+		if v.work == workLive {
+			if r.theme != nil {
+				v.drawn = *r.theme
+			}
+			a.emit(v, r.frame, "")
+		}
+	case reportLink:
+		a.emit(v, nil, r.link)
+	case reportEnded:
+		// A session that cannot go on waits for the pointer to leave
+		// before it starts again.
+		refused := v.work != workResting
+		v.work = workIdle
+		a.untab(v)
+		a.unlive(v, nil, refused)
 	}
-	done := v.work
-	v.work = workIdle
-	switch done {
-	case workLoad:
+}
+
+// done handles the end of v's task in flight.
+func (a *actor) done(v *view, r report) {
+	switch r.task {
+	case taskLoad:
+		a.finish(v)
+		v.work = workIdle
 		a.loaded(v, r)
-	case workTheme:
-		a.redrawn(v, r)
-	case workIdle, workEvict:
+	case taskTheme:
+		// A live tab's theme needs no still.
+		if v.work == workTheme {
+			a.finish(v)
+			v.work = workIdle
+			a.redrawn(v, r)
+		}
+	case taskLive:
+		a.started(v, r)
+	case taskRest:
+		// A session that ended on its own already rested.
+		if v.work == workResting {
+			v.work = workIdle
+			if !r.parked {
+				a.untab(v)
+			}
+			if r.frame != nil && r.theme != nil {
+				v.drawn = *r.theme
+			}
+			a.unlive(v, r.frame, false)
+		}
+	case taskEvict, taskInput, taskShown:
 	}
 }
 
@@ -457,10 +581,168 @@ func (a *actor) still(v *view, frame *Snapshot) {
 	if v.route == routeBrowser {
 		a.parked = append(a.parked, v.id)
 	}
-	a.emit(v, frame)
+	a.emit(v, frame, "")
 	if v.drawn != v.request.Theme {
 		a.load(v)
 	}
+}
+
+// pointer starts v's live session, or queues input for it. Moves that pile up
+// reach the tab as their latest, and once maxQueuedInputs wait, input is
+// dropped: a release that would be lost ends the session instead, whose tab
+// would otherwise keep the button held.
+func (a *actor) pointer(v *view, in Input) {
+	switch v.work {
+	case workIdle:
+		a.goLive(v, in)
+	case workStarting, workLive:
+		n := len(v.queue)
+		if in.Kind == Move && n > 0 && v.queue[n-1].kind == taskInput && v.queue[n-1].input.Kind == Move {
+			v.queue[n-1].input = in
+			return
+		}
+		if n >= maxQueuedInputs {
+			if in.Kind == Release {
+				a.rest(v)
+			}
+			return
+		}
+		a.give(v, task{kind: taskInput, ctx: a.ctx, input: in})
+	case workResting:
+		// Remember the latest hover so re-entering a chart before its rest
+		// capture finishes resumes live mode instead of going inert.
+		hover := Input{Kind: Move, X: in.X, Y: in.Y}
+		v.pending = &hover
+	case workLoad, workTheme, workRefused:
+	}
+}
+
+// goLive starts streaming a still the local browser drew, in its parked tab
+// or a new one, after resting any other live view. At most one other view
+// may hold a live tab, resting, and a view whose tab is still closing waits:
+// either view starts on the pointer's next input.
+func (a *actor) goLive(v *view, in Input) {
+	if a.mode != Browser || v.state.Phase != Still || v.route != routeBrowser || v.inflight {
+		return
+	}
+	live := 0
+	for _, other := range a.views {
+		if other != v {
+			a.rest(other)
+		}
+		switch other.work {
+		case workStarting, workLive, workResting:
+			live++
+		case workIdle, workLoad, workTheme, workRefused:
+		}
+	}
+	if live > 1 {
+		return
+	}
+	if v.tab {
+		a.unpark(v)
+	} else {
+		a.newTab(v)
+	}
+	v.work, v.shown = workStarting, false
+	v.state = State{Phase: Live}
+	a.emit(v, nil, "")
+	t := a.task(v, taskLive)
+	t.input = in
+	a.give(v, t)
+}
+
+// rest ends v's live session, canceling it while it starts; a Rest also lets
+// a refused view start again.
+func (a *actor) rest(v *view) {
+	switch v.work {
+	case workStarting:
+		a.finish(v) // the start fails, closing its tab
+		v.queue = nil
+		v.pending = nil
+		v.work = workResting
+	case workLive:
+		// Deliver any completed button release already queued before resting,
+		// so a fast click followed by leaving the chart is not lost.
+		lastRelease := -1
+		for i, t := range v.queue {
+			if t.kind == taskInput && t.input.Kind == Release {
+				lastRelease = i
+			}
+		}
+		clear(v.queue[lastRelease+1:])
+		v.queue = v.queue[:lastRelease+1]
+		v.pending = nil
+		v.work = workResting
+		a.give(v, task{kind: taskRest, ctx: a.ctx})
+	case workResting:
+		v.pending = nil
+	case workRefused:
+		v.work = workIdle
+	case workIdle, workLoad, workTheme:
+	}
+}
+
+// started streams v once its session started, in the theme it has now. A
+// session that cannot start waits for Rest before it tries again.
+func (a *actor) started(v *view, r report) {
+	switch {
+	case v.work == workResting && r.outcome == shown:
+		// Rest canceled the session as it started: the stream ends and
+		// reports so.
+	case r.outcome != shown:
+		slog.Debug("live view did not start", "outcome", r.outcome, "reason", r.reason)
+		refused := v.work != workResting
+		v.work = workIdle
+		a.untab(v)
+		a.unlive(v, nil, refused)
+	case v.drawn != v.request.Theme:
+		v.work = workLive
+		a.give(v, task{kind: taskTheme, ctx: a.ctx, request: v.request})
+	default:
+		v.work = workLive
+	}
+}
+
+// unlive shows v's still once its live session ended, the frame it rested
+// at, if any, or the last one. Its tab, if v keeps it, is parked.
+func (a *actor) unlive(v *view, frame *Snapshot, refused bool) {
+	a.finish(v)
+	v.queue = nil
+	pending := v.pending
+	v.pending = nil
+	if v.tab {
+		a.parked = append(a.parked, v.id)
+	}
+	if refused {
+		v.work = workRefused
+	}
+	if a.mode == Links {
+		return // the view failed with the mode
+	}
+	v.state = State{Phase: Still}
+	a.emit(v, frame, "")
+	if v.drawn != v.request.Theme {
+		a.load(v)
+		return
+	}
+	if !refused && pending != nil {
+		a.goLive(v, *pending)
+	}
+}
+
+// delivered streams input once the reader took the view's first live frame.
+//
+// NOTE: marking a frame shown once Events hands it off leaves a brief window
+// before the terminal draws it, in which input lands on the still the user
+// sees at the same layout.
+func (a *actor) delivered(ev Event) {
+	v := a.views[ev.View]
+	if v == nil || v.work != workLive || v.shown || ev.State.Phase != Live || ev.Frame == nil {
+		return
+	}
+	v.shown = true
+	a.give(v, task{kind: taskShown, ctx: a.ctx})
 }
 
 // fail falls back from the browser to a snapshot of the view's chart, once,
@@ -499,7 +781,7 @@ func (a *actor) end(v *view, o outcome, reason string) {
 	case shown, canceled, noBrowser, noSnapshots, unshown:
 		v.state = State{Phase: Failed, Reason: cannotShow}
 	}
-	a.emit(v, nil)
+	a.emit(v, nil, "")
 }
 
 // degrade lowers the mode, which every view hears of. In Links mode no view
@@ -514,7 +796,7 @@ func (a *actor) degrade(m Mode) {
 	}
 	for _, v := range a.views {
 		if m != Links {
-			a.emit(v, nil)
+			a.emit(v, nil, "")
 			continue
 		}
 		if v.cancel != nil {
@@ -564,20 +846,25 @@ func (a *actor) connect(conn connection) {
 	})
 }
 
-// emit queues v's state, merged into its undelivered event, if any, so a
-// slow reader gets the latest state and frame.
-func (a *actor) emit(v *view, frame *Snapshot) {
+// emit queues v's state, merged into its last undelivered event, if any, so
+// a slow reader gets the latest state and frame. Neither of two links merges
+// away, nor a still the reader has yet to see into a live frame.
+func (a *actor) emit(v *view, frame *Snapshot, link string) {
 	state := v.state
 	state.Summary = v.request.Summary()
-	ev := Event{View: v.id, Mode: a.mode, State: state, Frame: frame}
-	for i, queued := range a.outbox {
-		if queued.View == v.id {
-			if ev.Frame == nil {
-				ev.Frame = queued.Frame
-			}
-			a.outbox[i] = ev
-			return
+	ev := Event{View: v.id, Mode: a.mode, State: state, Frame: frame, Link: link}
+	for i := len(a.outbox) - 1; i >= 0; i-- {
+		queued := a.outbox[i]
+		if queued.View != v.id {
+			continue
 		}
+		unseen := queued.Frame != nil && queued.State.Phase != Live && state.Phase == Live
+		if link != "" && queued.Link != "" || unseen {
+			break
+		}
+		ev.Frame, ev.Link = cmp.Or(ev.Frame, queued.Frame), cmp.Or(ev.Link, queued.Link)
+		a.outbox[i] = ev
+		return
 	}
 	a.outbox = append(a.outbox, ev)
 }

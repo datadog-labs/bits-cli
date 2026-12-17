@@ -453,7 +453,7 @@ func tabTarget(tabCtx context.Context) target.ID {
 // browser's default context, and closes on its own.
 func TestChromeSharedContext(t *testing.T) {
 	binary := requireChromeIntegration(t)
-	srv := startFixtureServer(t)
+	srv := startFixtureServer(t, fixtureAppHTML)
 	lifetime, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	c := newChromium(fixtureConfig(srv, binary), fixtureOptions)
@@ -611,7 +611,7 @@ func TestChromeFallsBackToNextBrowser(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("POSIX shell fixture")
 	}
-	srv := startFixtureServer(t)
+	srv := startFixtureServer(t, fixtureAppHTML)
 	cfg := fixtureConfig(srv, binary)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()

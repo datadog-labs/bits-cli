@@ -10,6 +10,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -199,6 +200,35 @@ func TestEventsCoalesceFramesPerView(t *testing.T) {
 			}
 			return
 		}
+	}
+}
+
+// Pointer returns at once, whatever the tab and the reader do: the client
+// bounds the input it keeps.
+func TestPointerNeverBlocks(t *testing.T) {
+	gate := make(chan struct{})
+	release := sync.OnceFunc(func() { close(gate) })
+	tabs := liveTabs()
+	tabs.dispatch = func(Input) error {
+		<-gate
+		return nil
+	}
+	c := liveClient(t, tabs)
+	t.Cleanup(release)
+	c.Pointer(1, Input{Kind: Move})
+	show(t, c, receive(t, tabs.streams), opaque(4))
+	receive(t, tabs.inputs) // held at the gate
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := range 10000 {
+			c.Pointer(1, Input{Kind: InputKind(i % 3), X: float64(i%10) / 10, Button: ButtonLeft})
+		}
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Pointer blocked")
 	}
 }
 
@@ -680,7 +710,7 @@ func TestVisualizationE2E(t *testing.T) {
 		c.Show(1, r)
 		for ev := range c.Events() {
 			switch ev.State.Phase {
-			case Loading:
+			case Loading, Live:
 				continue
 			case Still:
 				if ev.Mode != mode {

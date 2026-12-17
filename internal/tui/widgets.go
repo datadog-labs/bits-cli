@@ -281,7 +281,7 @@ func (w *widgets) view(images *graphics.Queue, e *widgetEntry, inline, visible b
 			view.Action, view.Link, view.Note = chat.WidgetRetry, fallback, e.state.Reason
 		case viz.Failed:
 			view.Note = e.state.Reason
-		case viz.Loading, viz.Still:
+		case viz.Loading, viz.Still, viz.Live:
 		}
 	}
 	var cmd tea.Cmd

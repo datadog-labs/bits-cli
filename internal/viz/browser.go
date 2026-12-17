@@ -14,12 +14,14 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
 	"github.com/chromedp/cdproto/cdp"
 	"github.com/chromedp/cdproto/fetch"
 	"github.com/chromedp/cdproto/network"
+	"github.com/chromedp/cdproto/page"
 	"github.com/chromedp/cdproto/target"
 	"github.com/chromedp/chromedp"
 )
@@ -319,6 +321,7 @@ type browser struct {
 	// foreground tab and a new tab takes the front, so tab creation and each
 	// BringToFront-to-capture sequence hold the token.
 	foreground chan struct{}
+	live       atomic.Pointer[cdpTab] // the streaming tab, which keeps the front
 	fetches    workers
 	hostsMu    sync.Mutex
 	hostPages  map[cdp.FrameID]string // each tab's main frame and the host page it serves
@@ -438,7 +441,16 @@ func (b *browser) front(ctx context.Context) error {
 	}
 }
 
-func (b *browser) leave() {
+// leave returns the foreground token, giving the front back to the streaming
+// tab if holder, another tab, took it.
+func (b *browser) leave(holder *cdpTab) {
+	if live := b.live.Load(); live != nil && live != holder && !live.exited() {
+		ctx, cancel := context.WithTimeout(live.tabCtx, liveCallTimeout)
+		if _, err := chromedp.Call(ctx, page.BringToFront, cdp.Empty{}); err != nil {
+			slog.Debug("live view tab did not return to front", "error", err)
+		}
+		cancel()
+	}
 	<-b.foreground
 }
 
@@ -468,7 +480,7 @@ func (b *browser) newTarget(ctx context.Context) (target.ID, error) {
 	if err := b.front(ctx); err != nil {
 		return "", err
 	}
-	defer b.leave()
+	defer b.leave(nil)
 	createCtx, cancel := context.WithTimeout(b.ctx, 10*time.Second)
 	defer cancel()
 	newWindow := true
