@@ -16,11 +16,14 @@ var headerFieldName = regexp.MustCompile(`^[A-Za-z0-9!#$%&'*+.^_` + "`" + `|~-]+
 // the selected authentication mode established, and so an override that would
 // be silently discarded is reported instead.
 var managedHeaders = map[string]string{
-	"authorization":          "the authentication mode sets this",
-	"dd-api-key":             "the authentication mode sets this",
-	"dd-application-key":     "the authentication mode sets this",
-	"content-type":           "the client sets this",
-	"x-datadog-bits-surface": "the client sets this",
+	"authorization":                  "the authentication mode sets this",
+	"dd-api-key":                     "the authentication mode sets this",
+	"dd-application-key":             "the authentication mode sets this",
+	"content-type":                   "the client sets this",
+	"x-datadog-bits-surface":         "the client sets this",
+	"x-datadog-bits-cli-terminal":    "the client sets this",
+	"x-datadog-bits-cli-multiplexer": "the client sets this",
+	"x-datadog-bits-cli-remote":      "the client sets this",
 	// Go sends the host from the request URL and ignores this header, so
 	// setting it would be a silent no-op. Honouring it would also let a header
 	// retarget the request while it still carries credentials, which the site
