@@ -17,9 +17,7 @@ Resolution does not check existence, permissions, or platform compatibility:
 start the returned path with `exec.CommandContext` and handle its error.
 `libexec.Dir("<tool>")` remains available for locating an existing asset directory.
 
-| Helper | Platforms |
-|---|---|
-| [ddviz](ddviz/README.md) | macOS 13+ |
+No helpers are currently shipped.
 
 ## Adding a helper
 

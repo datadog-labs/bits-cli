@@ -5,8 +5,6 @@ Thanks for your interest in contributing to Bits CLI! This document covers the b
 ## Prerequisites
 
 - Go 1.27.5 or later
-- On macOS, the Xcode command line tools (`xcode-select --install`) to build
-  the [ddviz](libexec/ddviz/README.md) helper
 
 ## Getting started
 
