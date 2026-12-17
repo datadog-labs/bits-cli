@@ -526,9 +526,9 @@ func TestITermCommand(t *testing.T) {
 	link := Build(Link{Conversation: id}) + "&q=a+b%27%24%28id%29"
 	for _, dir := range hostileDirs {
 		exe := "/Users/me/" + dir + "/bits"
-		outer, inner, suffix, err := itermParts(exe, "/bin/zsh")
+		outer, inner, suffix, err := loginParts(exe, "/bin/zsh")
 		if err != nil {
-			t.Fatalf("itermParts(%q): %v", exe, err)
+			t.Fatalf("loginParts(%q): %v", exe, err)
 		}
 		command := outer + quotedForm(inner+quotedForm(link)+suffix)
 		if strings.Contains(command, "$$") {
@@ -548,7 +548,7 @@ func TestITermCommand(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		outer, _, suffix, err := itermParts("/Users/me/bits", "/bin/zsh")
+		outer, _, suffix, err := loginParts("/Users/me/bits", "/bin/zsh")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -565,8 +565,8 @@ func TestITermCommand(t *testing.T) {
 		{"/opt/a\nb/bits", "/bin/zsh"},
 		{"/opt/bits", `/opt/a\b/zsh`},
 	} {
-		if _, _, _, err := itermParts(bad.exe, bad.shell); err == nil {
-			t.Errorf("itermParts(%q, %q) succeeded, want an error", bad.exe, bad.shell)
+		if _, _, _, err := loginParts(bad.exe, bad.shell); err == nil {
+			t.Errorf("loginParts(%q, %q) succeeded, want an error", bad.exe, bad.shell)
 		}
 	}
 	if runtime.GOOS == "windows" {
@@ -599,7 +599,7 @@ func TestITermCommand(t *testing.T) {
 			if err := os.WriteFile(exe, []byte(script), 0o700); err != nil {
 				t.Fatal(err)
 			}
-			_, inner, suffix, err := itermParts(exe, login)
+			_, inner, suffix, err := loginParts(exe, login)
 			if err != nil {
 				t.Fatal(err)
 			}

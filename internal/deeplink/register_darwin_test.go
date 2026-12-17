@@ -159,7 +159,7 @@ func TestBuildApp(t *testing.T) {
 // command that runs bits.
 func TestBuildLaunchApp(t *testing.T) {
 	root := t.TempDir()
-	// The paths cannot hold ', which itermParts refuses.
+	// The paths cannot hold ', which loginParts refuses.
 	dir := filepath.Join(root, `"é" “q” ¬ «x» $(id) `+"`id`")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)

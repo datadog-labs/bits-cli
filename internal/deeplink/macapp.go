@@ -170,14 +170,14 @@ func cmuxCommand(executable, _ string) (string, error) {
 // terminal is already running. do shell script runs the command with sh,
 // which reads each quoted form as one word.
 //
-// NOTE: the paths obey itermParts' rules, which sh does not need, so one
+// NOTE: the paths obey loginParts' rules, which sh does not need, so one
 // quoting serves both.
 //
 // NOTE: each link starts another instance of the terminal, with its own Dock
 // icon in kitty and Alacritty.
 func openCommand(bundleID, args string) func(executable, shell string) (string, error) {
 	return func(executable, shell string) (string, error) {
-		outer, inner, suffix, err := itermParts(executable, shell)
+		outer, inner, suffix, err := loginParts(executable, shell)
 		if err != nil {
 			return "", err
 		}
@@ -202,7 +202,7 @@ func openCommand(bundleID, args string) func(executable, shell string) (string, 
 // NOTE: the shell exec'ed after bits does not get iTerm2's automatic shell
 // integration, which iTerm2 adds only to a shell it starts itself.
 func itermCommand(executable, shell string) (string, error) {
-	outer, inner, suffix, err := itermParts(executable, shell)
+	outer, inner, suffix, err := loginParts(executable, shell)
 	if err != nil {
 		return "", err
 	}
@@ -210,7 +210,7 @@ func itermCommand(executable, shell string) (string, error) {
 		appleScriptString(outer), appleScriptString(inner), appleScriptString(suffix)), nil
 }
 
-// itermParts returns the literal parts of the iTerm2 command: outer, then the
+// loginParts returns the literal parts of the iTerm2 command: outer, then the
 // quoted form of inner, the link's quoted form and suffix.
 //
 // iTerm2 first evaluates the command of a new window as an interpolated
@@ -239,21 +239,21 @@ func itermCommand(executable, shell string) (string, error) {
 //
 // NOTE: a bits path or shell containing $$ cannot be registered for iTerm2,
 // since iTerm2 would read it as a placeholder, nor one containing '.
-func itermParts(executable, shell string) (outer, inner, suffix string, err error) {
-	exe, err := itermQuote(executable)
+func loginParts(executable, shell string) (outer, inner, suffix string, err error) {
+	exe, err := loginQuote(executable)
 	if err != nil {
 		return "", "", "", err
 	}
-	sh, err := itermQuote(shell)
+	sh, err := loginQuote(shell)
 	if err != nil {
 		return "", "", "", err
 	}
 	return sh + " '-l' '-i' '-c' ", exe + " deep-link -- ", "; exec " + sh + " -l", nil
 }
 
-// itermQuote is shellQuote for a path in the iTerm2 command, which cannot
-// hold $$ or ', as itermParts explains.
-func itermQuote(p string) (string, error) {
+// loginQuote is shellQuote for a path in the iTerm2 command, which cannot
+// hold $$ or ', as loginParts explains.
+func loginQuote(p string) (string, error) {
 	if strings.Contains(p, "$$") || strings.Contains(p, "'") {
 		return "", fmt.Errorf("path %q contains $$ or ', which iTerm2 cannot run", p)
 	}
@@ -265,13 +265,13 @@ func itermQuote(p string) (string, error) {
 var loginShells = []string{"sh", "bash", "zsh", "fish", "dash", "ksh"}
 
 // validShell reports whether shell can run iTerm2 links: an absolute path
-// listed in etcShells, the contents of /etc/shells, that itermQuote accepts,
+// listed in etcShells, the contents of /etc/shells, that loginQuote accepts,
 // naming one of loginShells.
 func validShell(shell, etcShells string) bool {
 	if !path.IsAbs(shell) || !slices.Contains(loginShells, path.Base(shell)) {
 		return false
 	}
-	if _, err := itermQuote(shell); err != nil {
+	if _, err := loginQuote(shell); err != nil {
 		return false
 	}
 	for line := range strings.Lines(etcShells) {
