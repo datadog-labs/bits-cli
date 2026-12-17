@@ -618,12 +618,6 @@ func TestRemoteWidgetPreview(t *testing.T) {
 }
 
 func TestTurnCapabilities(t *testing.T) {
-	clearGraphicsEnv := func(t *testing.T) {
-		t.Helper()
-		for _, key := range []string{"TERM", "TERM_PROGRAM", "KITTY_WINDOW_ID", "GHOSTTY_RESOURCES_DIR", "TMUX", "STY", "ZELLIJ", "ZELLIJ_SESSION_NAME", "BITS_GRAPHICS"} {
-			t.Setenv(key, "")
-		}
-	}
 	finishTurn := func(t *testing.T, m *Model) {
 		t.Helper()
 		if m.op.run == 0 {
@@ -638,7 +632,7 @@ func TestTurnCapabilities(t *testing.T) {
 	}
 
 	t.Run("unknown graphics falls back to environment before probe settles", func(t *testing.T) {
-		clearGraphicsEnv(t)
+		terminalEnv(t, nil)
 		t.Setenv("TERM", "xterm-ghostty")
 		backend := &skillRecordingBackend{}
 		e := agent.New(backend, agent.Config{UserContext: env.UserContext(nil, "")})
@@ -654,7 +648,7 @@ func TestTurnCapabilities(t *testing.T) {
 	})
 
 	t.Run("supported when confirmed, unsupported after renderer unavailable", func(t *testing.T) {
-		clearGraphicsEnv(t)
+		terminalEnv(t, nil)
 		backend := &skillRecordingBackend{}
 		client := &widgetTestClient{render: viz.Result{Status: viz.Status{Phase: viz.Unavailable}}}
 		e := agent.New(backend, agent.Config{UserContext: env.UserContext(nil, "")})
@@ -684,7 +678,7 @@ func TestTurnCapabilities(t *testing.T) {
 	})
 
 	t.Run("unsupported without renderer even when graphics confirmed", func(t *testing.T) {
-		clearGraphicsEnv(t)
+		terminalEnv(t, nil)
 		backend := &skillRecordingBackend{}
 		e := agent.New(backend, agent.Config{UserContext: env.UserContext(nil, "")})
 		t.Cleanup(e.Close)

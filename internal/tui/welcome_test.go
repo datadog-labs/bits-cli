@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"errors"
+	"os"
 	"reflect"
 	"slices"
 	"strings"
@@ -334,9 +335,7 @@ func TestGraphicsStartupOverride(t *testing.T) {
 		"on in zellij":        {env: map[string]string{"BITS_GRAPHICS": "on", "ZELLIJ": "0"}, profile: colorprofile.TrueColor, want: graphics.Unsupported},
 	} {
 		t.Run(name, func(t *testing.T) {
-			for _, key := range []string{"TERM", "TERM_PROGRAM", "KITTY_WINDOW_ID", "GHOSTTY_RESOURCES_DIR", "TMUX", "STY", "ZELLIJ", "ZELLIJ_SESSION_NAME", "BITS_GRAPHICS"} {
-				t.Setenv(key, tc.env[key])
-			}
+			terminalEnv(t, tc.env)
 			// Detection runs during login, before the handoff to chat.
 			s := NewStartup(context.Background(), nil, loginui.New(context.Background(), nil), nil)
 			s.Init()
@@ -426,9 +425,7 @@ func TestGraphicsReplyDrivesLogoForm(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			for _, key := range []string{"TERM", "TERM_PROGRAM", "KITTY_WINDOW_ID", "GHOSTTY_RESOURCES_DIR", "TMUX", "STY", "ZELLIJ", "ZELLIJ_SESSION_NAME", "BITS_GRAPHICS"} {
-				t.Setenv(key, "")
-			}
+			terminalEnv(t, nil)
 			m := welcomeModel(t, 100, 40)
 			m.mode = ModeChat
 			m.terminal.graphics.Query()
@@ -973,5 +970,20 @@ func TestWelcomeFactsShowsNamedOrgAliasOnly(t *testing.T) {
 	view = ansi.Strip(m.splashPanelView())
 	if strings.Contains(view, "default · Alice") {
 		t.Fatalf("default org should not prefix splash identity:\n%s", view)
+	}
+}
+
+// terminalEnv replaces the whole environment, since terminal detection reads
+// many variables the host terminal sets.
+func terminalEnv(t *testing.T, env map[string]string) {
+	t.Helper()
+	for _, kv := range os.Environ() {
+		// Windows lists per-drive directories as =C:=C:\dir, with no key.
+		if key, _, _ := strings.Cut(kv, "="); key != "" {
+			t.Setenv(key, "")
+		}
+	}
+	for key, value := range env {
+		t.Setenv(key, value)
 	}
 }
