@@ -405,6 +405,14 @@ func TestTransientFailureFallsBackPerView(t *testing.T) {
 				t.Fatalf("event = %+v", ev)
 			}
 			tabs.tabs()[0].waitClosed(t)
+			if tc.phase == Still {
+				// Theme changes stay on the snapshot fallback without retrying the failed browser route.
+				c.SetTheme(1, Theme{Dark: true})
+				await(t, c, 1, Still)
+				if got := len(tabs.tabs()); got != 1 {
+					t.Fatalf("tabs after snapshot fallback theme switch = %d, want 1", got)
+				}
+			}
 		})
 	}
 }
@@ -443,9 +451,10 @@ func TestRestoredAppIsReused(t *testing.T) {
 		return chartApp(`{"type":"timeseries","title":"Restored"}`, 1, 2), nil
 	}}
 	api.snapshot = func(assistant.SnapshotOptions) ([]byte, error) { return nil, &assistant.APIError{StatusCode: 503} }
+	// The redraw in place fails, then the load that replaces it.
 	var captures atomic.Int32
 	tabs := &fakeTabs{capture: func(context.Context, *fakeTab) ([]byte, error) {
-		if captures.Add(1) == 2 {
+		if n := captures.Add(1); n == 2 || n == 3 {
 			return nil, &outcomeError{outcome: retryable, reason: "Try again."}
 		}
 		return imageBytes(), nil
@@ -462,7 +471,7 @@ func TestRestoredAppIsReused(t *testing.T) {
 	}
 	c.Retry(1)
 	await(t, c, 1, Still)
-	if restores.Load() != 1 || captures.Load() != 3 {
+	if restores.Load() != 1 || captures.Load() != 4 {
 		t.Fatalf("restores = %d, captures = %d", restores.Load(), captures.Load())
 	}
 }
@@ -517,6 +526,67 @@ func TestExpiredRelay(t *testing.T) {
 				t.Fatalf("restores = %d, snapshots = %d", restores.Load(), snapshots.Load())
 			}
 		})
+	}
+}
+
+// A theme change redraws a parked tab in place, queues behind a load in
+// flight, and loads a fresh tab if redrawing fails.
+func TestSetThemeInPlaceAndFallback(t *testing.T) {
+	started := make(chan *fakeTab, 1)
+	release := make(chan struct{})
+	var failTheme atomic.Bool
+	dark := Theme{Dark: true, Background: "#22252f"}
+	light := Theme{Dark: false, Background: "#fdfdfe"}
+	tabs := &fakeTabs{}
+	tabs.capture = func(ctx context.Context, f *fakeTab) ([]byte, error) {
+		if len(tabs.tabs()) == 1 && f.theme == (Theme{}) {
+			return blocking(started, release)(ctx, f)
+		}
+		if failTheme.CompareAndSwap(true, false) {
+			return nil, errors.New("sync failed")
+		}
+		if f.theme == dark {
+			return sized(20), nil
+		}
+		return sized(30), nil
+	}
+	var connects atomic.Int32
+	c := newTestClient(t, Browser, connectTo(Backend{API: &fakeAssistant{}, FrameURL: testFrameURL}, &connects), tabs)
+	awaitWidth := func(want int) {
+		t.Helper()
+		for {
+			ev := receive(t, c.Events())
+			if ev.View == 1 && ev.State.Phase == Still && ev.Frame != nil && ev.Frame.Width() == want {
+				return
+			}
+		}
+	}
+	c.Show(1, Request{App: chartApp(`{"type":"timeseries"}`, 1, 2)})
+	first := receive(t, started)
+	// Theme changed while loading redraws the same tab once the load finishes.
+	c.SetTheme(1, dark)
+	close(release)
+	awaitWidth(20)
+	if opened := tabs.tabs(); len(opened) != 1 || first.theme != dark {
+		t.Fatalf("tabs = %d, theme = %+v", len(opened), first.theme)
+	}
+	// A theme change on a parked still redraws in place without opening a tab.
+	c.SetTheme(1, light)
+	awaitWidth(30)
+	if opened := tabs.tabs(); len(opened) != 1 || first.theme != light {
+		t.Fatalf("in-place tabs = %d, theme = %+v", len(opened), first.theme)
+	}
+	// If redrawing fails, the tab is closed and a fresh tab loads the theme.
+	failTheme.Store(true)
+	c.SetTheme(1, dark)
+	awaitWidth(20)
+	select {
+	case <-first.closed:
+	default:
+		t.Fatal("failed tab was not closed")
+	}
+	if opened := tabs.tabs(); len(opened) != 2 || opened[1].theme != dark {
+		t.Fatalf("fallback tabs = %d, secondTheme = %+v", len(opened), opened[len(opened)-1].theme)
 	}
 }
 

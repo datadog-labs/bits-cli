@@ -50,12 +50,19 @@ type fakeTab struct {
 	tools     toolCaller
 	capture   func(context.Context, *fakeTab) ([]byte, error)
 	presented assistant.AppPayload
+	synced    atomic.Int32 // in-place theme changes
 	closes    atomic.Int32
 	closed    chan struct{} // closed by the first close
 }
 
 func (f *fakeTab) present(_ context.Context, app assistant.AppPayload, theme Theme) error {
 	f.presented, f.theme = app, theme
+	return nil
+}
+
+func (f *fakeTab) syncTheme(_ context.Context, theme Theme) error {
+	f.theme = theme
+	f.synced.Add(1)
 	return nil
 }
 

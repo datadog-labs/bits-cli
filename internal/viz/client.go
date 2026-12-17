@@ -156,6 +156,7 @@ type work uint8
 const (
 	workIdle  work = iota
 	workLoad       // a still on view.route
+	workTheme      // the parked tab's still, redrawn in place
 	workEvict      // closing the view's parked tab
 )
 
@@ -165,7 +166,7 @@ type view struct {
 	// Its Theme is the latest SetTheme.
 	request  Request
 	state    State // Summary is filled in on emit
-	drawn    Theme // the theme of the last load
+	drawn    Theme // the theme of the last load or redraw
 	tab      bool  // holds one of the tabs; parked while work is idle
 	work     work
 	route    route              // of the load in flight
@@ -244,7 +245,7 @@ func (a *actor) drop(v *view) {
 		v.cancel()
 	}
 	close(v.worker.in) // the worker closes the tab
-	if v.work == workLoad {
+	if v.work == workLoad || v.work == workTheme {
 		a.loads[v.route]--
 	}
 	if v.tab {
@@ -260,8 +261,7 @@ func (a *actor) setTheme(v *view, t Theme) {
 		return
 	}
 	v.request.Theme = t
-	// A load in flight loads again once it is done; failures keep t for
-	// Retry.
+	// A load in flight redraws once it is done; failures keep t for Retry.
 	if v.state.Phase == Still {
 		a.load(v)
 	}
@@ -286,10 +286,18 @@ func (a *actor) schedule() {
 }
 
 // grant sends v's load, deciding its route now, or reports false to keep
-// it waiting.
+// it waiting. A view with a parked tab redraws it in place.
 func (a *actor) grant(v *view) bool {
 	if v.work != workIdle {
 		return false // its tab is still closing
+	}
+	if v.tab && a.mode == Browser {
+		if a.loads[routeBrowser] == maxLoads[routeBrowser] {
+			return false
+		}
+		a.unpark(v)
+		a.send(v, workTheme, routeBrowser, taskTheme)
+		return true
 	}
 	r, ok := a.route(v)
 	if !ok {
@@ -311,11 +319,17 @@ func (a *actor) grant(v *view) bool {
 		a.tabCount++
 		v.tab = true
 	}
+	a.send(v, workLoad, r, taskLoad)
+	return true
+}
+
+// send gives v's worker a task that takes one of r's load slots.
+func (a *actor) send(v *view, w work, r route, kind taskKind) {
 	a.loads[r]++
 	ctx, cancel := context.WithCancel(a.ctx)
-	v.work, v.route, v.drawn, v.cancel = workLoad, r, v.request.Theme, cancel
+	v.work, v.route, v.drawn, v.cancel = w, r, v.request.Theme, cancel
 	v.worker.in <- task{
-		kind:    taskLoad,
+		kind:    kind,
 		ctx:     ctx,
 		route:   r,
 		request: v.request,
@@ -323,7 +337,6 @@ func (a *actor) grant(v *view) bool {
 		backend: *a.backend,
 		tabs:    a.tabs,
 	}
-	return true
 }
 
 // route is what can draw v now, if anything.
@@ -361,6 +374,10 @@ func (a *actor) route(v *view) (route, bool) {
 func (a *actor) untab(v *view) {
 	v.tab = false
 	a.tabCount--
+	a.unpark(v)
+}
+
+func (a *actor) unpark(v *view) {
 	a.parked = slices.DeleteFunc(a.parked, func(id ViewID) bool { return id == v.id })
 }
 
@@ -391,7 +408,24 @@ func (a *actor) report(r report) {
 	switch done {
 	case workLoad:
 		a.loaded(v, r)
+	case workTheme:
+		a.redrawn(v, r)
 	case workIdle, workEvict:
+	}
+}
+
+// redrawn shows a still redrawn in place. A tab that could not redraw is
+// closed: the view loads anew.
+func (a *actor) redrawn(v *view, r report) {
+	a.loads[routeBrowser]--
+	switch r.outcome {
+	case shown:
+		a.still(v, r.frame)
+	case canceled:
+		a.untab(v)
+	case failed, retryable, noBrowser, noSnapshots, unshown:
+		a.untab(v)
+		a.load(v)
 	}
 }
 
@@ -403,20 +437,29 @@ func (a *actor) loaded(v *view, r report) {
 	}
 	switch r.outcome {
 	case shown:
-		v.state = State{Phase: Still}
-		if v.route == routeBrowser {
-			a.parked = append(a.parked, v.id)
-		}
-		a.emit(v, r.frame)
-		if v.drawn != v.request.Theme {
-			a.load(v)
-		}
+		a.still(v, r.frame)
 	case canceled:
 	case noBrowser:
 		a.degrade(Snapshots)
 		a.load(v) // on another route
 	case failed, retryable, unshown, noSnapshots:
 		a.fail(v, r)
+	}
+}
+
+// still shows v's new frame, parking the tab that drew it, and redraws it
+// when the theme changed meanwhile.
+func (a *actor) still(v *view, frame *Snapshot) {
+	if v.route == routeBrowser {
+		v.fallback = nil
+	}
+	v.state = State{Phase: Still}
+	if v.route == routeBrowser {
+		a.parked = append(a.parked, v.id)
+	}
+	a.emit(v, frame)
+	if v.drawn != v.request.Theme {
+		a.load(v)
 	}
 }
 

@@ -260,13 +260,14 @@ func (w *widgets) view(images *graphics.Queue, e *widgetEntry, inline, visible b
 	}
 	fallback := w.webAction(e, summary)
 	shows := inline && e.shows(w.mode)
-	if shows && visible && !e.shown {
-		w.client.Show(e.view, e.request)
-		e.shown, e.theme = true, e.request.Theme
-	}
-	if e.shown && e.theme != e.request.Theme {
-		w.client.SetTheme(e.view, e.request.Theme)
-		e.theme = e.request.Theme
+	if shows && visible {
+		if !e.shown {
+			w.client.Show(e.view, e.request)
+			e.shown, e.theme = true, e.request.Theme
+		} else if e.theme != e.request.Theme {
+			w.client.SetTheme(e.view, e.request.Theme)
+			e.theme = e.request.Theme
+		}
 	}
 	phase := viz.Loading
 	if e.state != nil {
@@ -290,7 +291,7 @@ func (w *widgets) view(images *graphics.Queue, e *widgetEntry, inline, visible b
 			view.Image, draw = e.place(e.frame, width, visible)
 			cmd = images.Enqueue(draw)
 		}
-		if e.shown && phase == viz.Loading {
+		if e.shown && phase == viz.Loading && e.frame == nil {
 			view.Loading = "Rendering"
 		}
 	}

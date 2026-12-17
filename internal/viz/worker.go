@@ -29,6 +29,7 @@ const (
 // tab is one browser tab hosting a view's app; *cdpTab implements it.
 type tab interface {
 	present(ctx context.Context, app assistant.AppPayload, theme Theme) error
+	syncTheme(ctx context.Context, theme Theme) error
 	snapshot(ctx context.Context, settle time.Duration) ([]byte, error)
 	close()
 }
@@ -95,6 +96,7 @@ type taskKind uint8
 
 const (
 	taskLoad  taskKind = iota // draw a still on route, from a new tab
+	taskTheme                 // redraw the tab's still in request.Theme
 	taskEvict                 // close the tab
 )
 
@@ -156,10 +158,36 @@ func (w *worker) do(t task) report {
 			return w.loadSnapshot(t)
 		}
 		return w.loadBrowser(t)
+	case taskTheme:
+		return w.theme(t)
 	case taskEvict:
 		w.closeTab()
 	}
 	return report{}
+}
+
+// theme switches the app's theme in place, which keeps its state, and
+// captures it. A tab that fails is closed.
+func (w *worker) theme(t task) report {
+	ctx, cancel := context.WithTimeout(t.ctx, browserLoadTimeout)
+	defer cancel()
+	err := w.tab.syncTheme(ctx, t.request.Theme)
+	var data []byte
+	if err == nil {
+		data, err = w.tab.snapshot(ctx, themeSettle)
+	}
+	if w.gone.Load() {
+		return w.expired(t.request, t.request.App, nil)
+	}
+	var frame *Snapshot
+	if err == nil {
+		frame, err = NewSnapshot(data)
+	}
+	if err != nil {
+		w.closeTab()
+		return reportError(err, nil)
+	}
+	return report{outcome: shown, frame: frame}
 }
 
 func (w *worker) closeTab() {

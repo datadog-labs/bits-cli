@@ -179,7 +179,8 @@ a view when it has no supported renderer or destination.
 
 When a chart has no time range, snapshots and chart links default to the last
 hour. The browser loads legacy charts through Datadog MCP and restores saved
-apps through the Assistant API; no credentials reach it. Opening the
+apps through the Assistant API; no credentials reach it. Switching the terminal
+theme updates warm charts in place without reloading them. Opening the
 conversation link goes directly to the browser.
 
 `BITS_GRAPHICS=auto` (the default) detects inline images, including the startup logo.

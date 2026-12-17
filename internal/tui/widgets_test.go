@@ -419,8 +419,6 @@ func TestWidgetInlineImage(t *testing.T) {
 	}
 }
 
-// A frame event paces the next listen behind the Kitty write that syncWidgets
-// enqueues, so a slow terminal never queues up stale frames.
 func TestFramePacingWaitsForDrain(t *testing.T) {
 	ch := make(chan viz.Event, 1)
 	client := &widgetTestClient{events: ch}
@@ -467,6 +465,60 @@ func TestFramePacingWaitsForDrain(t *testing.T) {
 	collect(drained)
 	if !gotEvent {
 		t.Fatal("draining the Kitty write did not release the next listen")
+	}
+}
+
+// Switching the terminal theme keeps the view and its Kitty image slot, shows
+// no loading badge over existing pixels, and defers offscreen views until seen.
+func TestThemeSwitchKeepsViewAndSlot(t *testing.T) {
+	client := &widgetTestClient{}
+	m, id, _ := widgetModel(t, client, graphics.Supported, timeseries)
+	defer m.Detach()
+	entry := m.widgets.entries[id]
+	slot := entry.image.ID
+	deliver(m, still(t, entry.view, timeseries.Summary()))
+
+	m.terminal.styles.IsDark = !m.terminal.styles.IsDark
+	_, cmd := m.Update(struct{}{})
+	if raw := runWidgetTasks(m, cmd); strings.Contains(raw, fmt.Sprintf("a=d,d=I,i=%d", slot)) {
+		t.Fatalf("theme switch deleted image slot %d: %q", slot, raw)
+	}
+	if m.widgets.entries[id] != entry || len(client.dropped) != 0 || len(client.themes) != 1 || client.themes[0].Dark != m.terminal.styles.IsDark {
+		t.Fatalf("entry kept=%v dropped=%v themes=%+v", m.widgets.entries[id] == entry, client.dropped, client.themes)
+	}
+	deliver(m, viz.Event{View: entry.view, Mode: viz.Browser, State: viz.State{Phase: viz.Loading, Summary: timeseries.Summary()}})
+	if doc := ansi.Strip(m.list.Document()); strings.Contains(doc, "Rendering") {
+		t.Fatalf("theme reload flashed Rendering over existing pixels:\n%s", doc)
+	}
+	if raw := deliver(m, still(t, entry.view, timeseries.Summary())); !strings.Contains(raw, fmt.Sprintf("i=%d", slot)) || strings.Contains(raw, "a=d") {
+		t.Fatalf("rethemed still did not repaint slot %d in place: %q", slot, raw)
+	}
+}
+
+func TestOffscreenThemeDeferred(t *testing.T) {
+	client := &widgetTestClient{}
+	m, id, _ := widgetModel(t, client, graphics.Supported, timeseries)
+	defer m.Detach()
+	deliver(m, still(t, m.widgets.entries[id].view, timeseries.Summary()))
+
+	// Push the widget above the viewport so it is offscreen.
+	m.state.Blocks = append(m.state.Blocks, agent.Block{
+		ID:       agent.BlockID{Key: "filler"},
+		Kind:     assistant.KindText,
+		Complete: true,
+		Markdown: &assistant.MarkdownPayload{Content: strings.Repeat("filler\n\n", 80)},
+	})
+	m.syncTranscript()
+	m.list.ScrollToBottom()
+	m.terminal.styles.IsDark = !m.terminal.styles.IsDark
+	m.Update(struct{}{})
+	if len(client.themes) != 0 {
+		t.Fatalf("offscreen view called SetTheme early: %+v", client.themes)
+	}
+	m.list.ScrollToTop()
+	m.Update(struct{}{})
+	if len(client.themes) != 1 || client.themes[0].Dark != m.terminal.styles.IsDark {
+		t.Fatalf("scrolled-in view themes = %+v", client.themes)
 	}
 }
 
