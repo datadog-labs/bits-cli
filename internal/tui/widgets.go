@@ -3,8 +3,11 @@ package tui
 import (
 	"bytes"
 	"cmp"
+	"fmt"
 	"image"
+	"image/color"
 	"log/slog"
+	"math"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
@@ -34,13 +37,15 @@ type Visualizer interface {
 }
 
 const (
-	// Images take four fifths of the transcript width, centered in a
-	// full-width band, up to a compact chart.
-	widgetMaxColumns = 80
-	widgetMaxRows    = 16
-	// Until a snapshot arrives, the box assumes a Datadog snapshot's aspect
-	// ratio.
-	widgetDefaultAspect = 450.0 / 820.0
+	// Images fill the transcript width between markdown's margins, up to a
+	// wide interactive card, and stay short enough to fit the viewport.
+	widgetMaxColumns = 132
+	widgetMaxRows    = 32
+	widgetMarginCols = 4
+	// Until the first frame arrives, the placeholder matches the mode's default
+	// render aspect ratio so local cards do not jump when their still lands.
+	widgetBrowserAspect  = 450.0 / 1040.0
+	widgetSnapshotAspect = 450.0 / 820.0
 )
 
 // widgetsInline reports whether views draw in the transcript. A pending
@@ -84,7 +89,8 @@ func (m *Model) syncWidgets() tea.Cmd {
 		// Nobody sees the transcript: start nothing, keep what exists.
 		return m.widgets.nextListen(m.terminal.images)
 	}
-	theme := viz.Theme{Dark: m.terminal.styles.IsDark}
+	// Views draw on the card's surface, so a painted one needs no band around it.
+	theme := viz.Theme{Dark: m.terminal.styles.IsDark, Background: colorHex(m.terminal.styles.Chat.WidgetBox.GetBackground())}
 	cmd := m.widgets.sync(m.terminal.images, m.list, m.widgetsInline(), theme, m.conversationEpoch, m.state.ConversationID, m.terminal.graphics.CellAspect())
 	return tea.Batch(cmd, m.widgets.nextListen(m.terminal.images))
 }
@@ -281,7 +287,7 @@ func (w *widgets) sync(images *graphics.Queue, list *chat.List, inline bool, the
 			live[block.ID] = true
 			e, cmd := w.entry(images, block, conversationID, theme)
 			cmds = append(cmds, cmd)
-			view, cmd := w.view(images, e, inline, visible[block.ID], list.Width())
+			view, cmd := w.view(images, e, inline, visible[block.ID], list.Width(), list.Height(), cellAspect)
 			cmds = append(cmds, cmd)
 			views[block.ID] = view
 		}
@@ -320,7 +326,7 @@ func (w *widgets) webAction(e *widgetEntry, summary assistant.ViewSummary) chat.
 	return chat.WidgetNone
 }
 
-func (w *widgets) view(images *graphics.Queue, e *widgetEntry, inline, visible bool, width int) (chat.WidgetView, tea.Cmd) {
+func (w *widgets) view(images *graphics.Queue, e *widgetEntry, inline, visible bool, width, height int, cellAspect float64) (chat.WidgetView, tea.Cmd) {
 	summary := e.summary()
 	view := chat.WidgetView{Title: summary.Title}
 	if e.request.LegacyWidget != nil {
@@ -354,15 +360,40 @@ func (w *widgets) view(images *graphics.Queue, e *widgetEntry, inline, visible b
 	}
 	var cmd tea.Cmd
 	if inline && (shows || e.frame != nil) {
+		if e.shown && phase == viz.Loading && e.frame == nil {
+			view.Loading = "Rendering"
+		}
+		reserved := 1 // the header
+		if e.frame != nil && e.frame.Local() && view.Note == "" && view.Loading == "" {
+			// The app's own chrome carries the title, also while it redraws,
+			// so the header never comes back; the fallback link stays below
+			// the card for direct browser access.
+			view.Title, view.Action, view.Link = "", chat.WidgetNone, fallback
+			reserved = 0
+		}
+		if view.Link != chat.WidgetNone {
+			reserved++
+		}
+		if view.Note != "" {
+			reserved++
+		}
+		rows := 0 // unbounded
+		if height > 0 {
+			rows = max(1, height-reserved)
+		}
+		if p := w.pointer; p != nil && p.live && p.entry == e && rows > 0 && e.image.Rows > rows {
+			w.leave() // the terminal shrank: the chart refits
+		}
 		if p := w.pointer; p != nil && p.live && p.entry == e {
 			view.Image = e.image // resizing the box would move the chart under the pointer
 		} else if e.frame != nil || phase == viz.Loading {
 			var draw tea.Cmd
-			view.Image, draw = e.place(e.frame, width, visible)
+			defaultAspect := widgetSnapshotAspect
+			if w.mode == viz.Browser {
+				defaultAspect = widgetBrowserAspect
+			}
+			view.Image, draw = e.place(e.frame, width, rows, cellAspect, defaultAspect, visible)
 			cmd = images.Enqueue(draw)
-		}
-		if e.shown && phase == viz.Loading && e.frame == nil {
-			view.Loading = "Rendering"
 		}
 	}
 	if !inline && w.client != nil && w.mode == viz.Browser && e.request.LegacyWidget == nil && e.request.App.ResourceURI == viz.DatavizURI &&
@@ -504,18 +535,28 @@ func (w *widgets) drop(id agent.BlockID) (graphics.Image, bool) {
 	return e.image, e.stored != nil
 }
 
-// place sizes the box to the transcript width. When visible, it stores a new
-// frame under the view's image ID, which replaces the pixels in place, or
-// only re-places a stored one whose size changed. Without pixels the box is
-// reserved at its final size.
-func (e *widgetEntry) place(frame *viz.Snapshot, width int, visible bool) (graphics.Image, tea.Cmd) {
-	aspect := widgetDefaultAspect
+// place fits the box to the frame within the transcript's width between its
+// margins and height rows, if any, with cells cellAspect times taller than
+// wide. When visible, it stores a new frame under the view's image ID, which
+// replaces the pixels in place, or only re-places a stored one whose size
+// changed. Without pixels the box is reserved at its final size.
+func (e *widgetEntry) place(frame *viz.Snapshot, width, height int, cellAspect, defaultAspect float64, visible bool) (graphics.Image, tea.Cmd) {
+	aspect := defaultAspect
 	if frame != nil {
 		aspect = float64(frame.Height()) / float64(frame.Width())
 	}
-	// Cells are about twice as tall as wide.
-	columns := max(1, min(widgetMaxColumns, width*4/5))
-	box := graphics.Image{ID: e.image.ID, Columns: columns, Rows: max(4, min(widgetMaxRows, int(float64(columns)*aspect/2)))}
+	maxColumns := width
+	if width > widgetMarginCols {
+		maxColumns = width - widgetMarginCols
+	}
+	maxColumns = max(1, min(widgetMaxColumns, maxColumns))
+	maxRows := widgetMaxRows
+	if height > 0 {
+		maxRows = min(widgetMaxRows, height)
+	}
+	rows := max(min(4, maxRows), min(maxRows, int(math.Round(float64(maxColumns)*aspect/cellAspect))))
+	columns := max(1, min(maxColumns, int(math.Round(float64(rows)*cellAspect/aspect))))
+	box := graphics.Image{ID: e.image.ID, Columns: columns, Rows: rows}
 	if frame == nil {
 		box.ID = 0
 		return box, nil
@@ -682,4 +723,16 @@ func (w *widgets) leaveMoved(list *chat.List) bool {
 	}
 	w.leave()
 	return true
+}
+
+// colorHex is c as a CSS color, or "" when it is unset or transparent.
+func colorHex(c color.Color) string {
+	if c == nil {
+		return ""
+	}
+	r, g, b, a := c.RGBA()
+	if a == 0 {
+		return ""
+	}
+	return fmt.Sprintf("#%02x%02x%02x", r>>8, g>>8, b>>8)
 }

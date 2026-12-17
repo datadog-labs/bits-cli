@@ -1806,6 +1806,7 @@ func TestWidgetImageAtMatchesPaintedCells(t *testing.T) {
 	img := graphics.Image{ID: 0xB10001, Columns: 40, Rows: 8}
 	for name, view := range map[string]WidgetView{
 		"with header": {Title: "CPU", Image: img},
+		"chromeless":  {Image: img},
 	} {
 		t.Run(name, func(t *testing.T) {
 			list.SetWidgetViews(map[agent.BlockID]WidgetView{id: view})
