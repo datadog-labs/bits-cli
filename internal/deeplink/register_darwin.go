@@ -11,6 +11,8 @@ import (
 	"strings"
 
 	"github.com/gofrs/flock"
+
+	"github.com/datadog-labs/bits-cli/internal/terminal"
 )
 
 const (
@@ -33,7 +35,22 @@ const app = $.NSWorkspace.sharedWorkspace.URLForApplicationToOpenURL($.NSURL.URL
 app.isNil() ? "" : app.path.js;`
 )
 
-func linkTerminal() string { return terminalFor(os.Getenv("TERM_PROGRAM")) }
+// linkTerminal names the terminal links open in from the app a person opened,
+// not the innermost terminal: inherited markers could belong to a tmux
+// server's first client. Any other terminal gives "", which keeps the
+// previous one (Terminal at first).
+//
+// NOTE: a first registration from an unknown terminal stamps "", so a later
+// chat in Terminal rebuilds the same applet once.
+func linkTerminal() string {
+	switch terminal.Program(os.Getenv) {
+	case "iterm2":
+		return iTerm2
+	case "apple-terminal":
+		return appleTerminal
+	}
+	return ""
+}
 
 // prepareHandler returns the applet's source for executable and terminal, the
 // bundle in ~/Applications it is built into, and for iTerm2 the login shell

@@ -3,6 +3,7 @@ package graphics
 import (
 	"bytes"
 	"encoding/base64"
+	"os"
 	"strconv"
 	"strings"
 	"testing"
@@ -14,10 +15,18 @@ import (
 	"github.com/charmbracelet/x/ansi/kitty"
 )
 
+// terminalEnv replaces the whole environment, since terminal detection reads
+// many variables the host terminal sets.
 func terminalEnv(t *testing.T, env map[string]string) {
 	t.Helper()
-	for _, key := range []string{"TERM", "TERM_PROGRAM", "KITTY_WINDOW_ID", "GHOSTTY_RESOURCES_DIR", "TMUX", "STY", "ZELLIJ", "ZELLIJ_SESSION_NAME", "BITS_GRAPHICS"} {
-		t.Setenv(key, env[key])
+	for _, kv := range os.Environ() {
+		// Windows lists per-drive directories as =C:=C:\dir, with no key.
+		if key, _, _ := strings.Cut(kv, "="); key != "" {
+			t.Setenv(key, "")
+		}
+	}
+	for key, value := range env {
+		t.Setenv(key, value)
 	}
 }
 
@@ -31,28 +40,12 @@ func TestLikelySupported(t *testing.T) {
 		"unknown forced on":    {env: map[string]string{"TERM": "xterm-256color", "BITS_GRAPHICS": "on"}, want: true},
 		"forced on inside mux": {env: map[string]string{"TERM": "xterm-256color", "TMUX": "/tmp/tmux", "BITS_GRAPHICS": "on"}, want: false},
 		"unknown default":      {env: map[string]string{"TERM": "xterm-256color"}, want: false},
-	} {
-		t.Run(name, func(t *testing.T) {
-			terminalEnv(t, tc.env)
-			if got := LikelySupported(); got != tc.want {
-				t.Fatalf("LikelySupported() = %v, want %v", got, tc.want)
-			}
-		})
-	}
-}
 
-// Answering the graphics query does not imply placeholder support, so real
-// terminal environments are pinned here. Every case is a terminal someone runs.
-func TestPaintsPlaceholders(t *testing.T) {
-	for name, tc := range map[string]struct {
-		env  map[string]string
-		want bool
-	}{
+		// Answering the graphics query does not imply placeholder support, so
+		// real terminal environments are pinned here.
 		"rex":              {env: map[string]string{"TERM": "xterm-256color", "TERM_PROGRAM": "rex"}, want: true},
-		"kitty via prog":   {env: map[string]string{"TERM": "xterm-256color", "TERM_PROGRAM": "kitty"}, want: true},
 		"kitty":            {env: map[string]string{"TERM": "xterm-kitty"}, want: true},
 		"kitty via id":     {env: map[string]string{"TERM": "xterm-256color", "KITTY_WINDOW_ID": "1"}, want: true},
-		"ghostty":          {env: map[string]string{"TERM": "xterm-ghostty"}, want: true},
 		"ghostty via prog": {env: map[string]string{"TERM": "xterm-256color", "TERM_PROGRAM": "ghostty"}, want: true},
 		// cmux embeds Ghostty but leaves TERM generic and TERM_PROGRAM unset, so
 		// the resource path is the only signal.
@@ -94,8 +87,8 @@ func TestPaintsPlaceholders(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			terminalEnv(t, tc.env)
-			if got := paintsPlaceholders(); got != tc.want {
-				t.Errorf("paintsPlaceholders() = %v, want %v", got, tc.want)
+			if got := LikelySupported(); got != tc.want {
+				t.Fatalf("LikelySupported() = %v, want %v", got, tc.want)
 			}
 		})
 	}
@@ -120,10 +113,11 @@ func TestQuery(t *testing.T) {
 		"screen":                     {env: map[string]string{"STY": "1234.tty", "BITS_GRAPHICS": "on"}, skip: true},
 		"zellij":                     {env: map[string]string{"ZELLIJ": "0", "BITS_GRAPHICS": "on"}, skip: true},
 		"zellij session":             {env: map[string]string{"ZELLIJ_SESSION_NAME": "work", "BITS_GRAPHICS": "on"}, skip: true},
-		"tmux term":                  {env: map[string]string{"TERM": "tmux-256color", "BITS_GRAPHICS": "on"}, skip: true},
-		"screen term":                {env: map[string]string{"TERM": "screen.xterm-kitty", "BITS_GRAPHICS": "on"}, skip: true},
 		"zellij term":                {env: map[string]string{"TERM": "zellij", "BITS_GRAPHICS": "on"}, skip: true},
 		"zellij program":             {env: map[string]string{"TERM_PROGRAM": "zellij", "BITS_GRAPHICS": "on"}, skip: true},
+		"screen program":             {env: map[string]string{"TERM_PROGRAM": "screen", "BITS_GRAPHICS": "on"}, skip: true},
+		"tmux term":                  {env: map[string]string{"TERM": "tmux-256color", "BITS_GRAPHICS": "on"}, skip: true},
+		"screen term":                {env: map[string]string{"TERM": "screen.xterm-kitty", "BITS_GRAPHICS": "on"}, skip: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			terminalEnv(t, tc.env)

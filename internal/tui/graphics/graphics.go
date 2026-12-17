@@ -20,6 +20,8 @@ import (
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/charmbracelet/x/ansi/kitty"
+
+	"github.com/datadog-labs/bits-cli/internal/terminal"
 )
 
 // ProbeID is distinct from every image ID so a probe reply cannot be mistaken
@@ -124,50 +126,18 @@ func LikelySupported() bool {
 	return !disabled && (force || fallback)
 }
 
+// envGraphics vetoes multiplexers, which do not forward placements though the
+// outer terminal may still answer the query. Its fallback names the terminal
+// when XTVERSION is ignored: answering a=q does not imply placeholder support,
+// as partial implementations can ignore U=1 and draw U+10EEEE as an unknown
+// glyph.
 func envGraphics() (disabled, force, fallback bool) {
 	mode := os.Getenv("BITS_GRAPHICS")
-	if mode == "off" || multiplexed() {
+	env := terminal.Detect(os.Getenv)
+	if mode == "off" || env.Multiplexer != "" {
 		return true, false, false
 	}
-	return false, mode == "on", paintsPlaceholders()
-}
-
-// paintsPlaceholders is the fallback when XTVERSION is ignored. Answering a=q
-// does not imply placeholder support: partial implementations can ignore U=1
-// and draw U+10EEEE as an unknown glyph.
-func paintsPlaceholders() bool {
-	term := os.Getenv("TERM")
-	if multiplexed() {
-		return false
-	}
-	switch {
-	case strings.Contains(term, "kitty"):
-		return true
-	case term == "xterm-ghostty", knownPlaceholderTerminal(os.Getenv("TERM_PROGRAM")):
-		return true
-	}
-	// Both terminals export their marker to whatever they launch, so a terminal
-	// that claims TERM_PROGRAM for itself is not the one that set it.
-	if os.Getenv("TERM_PROGRAM") != "" {
-		return false
-	}
-	return os.Getenv("KITTY_WINDOW_ID") != "" || os.Getenv("GHOSTTY_RESOURCES_DIR") != ""
-}
-
-func multiplexed() bool {
-	term := os.Getenv("TERM")
-	// A multiplexer does not forward placements, yet the outer terminal may
-	// still answer the query.
-	if os.Getenv("TMUX") != "" || os.Getenv("STY") != "" || os.Getenv("ZELLIJ") != "" ||
-		os.Getenv("ZELLIJ_SESSION_NAME") != "" || strings.HasPrefix(term, "screen") ||
-		strings.HasPrefix(term, "tmux") || strings.HasPrefix(term, "zellij") {
-		return true
-	}
-	switch terminalName(os.Getenv("TERM_PROGRAM")) {
-	case "tmux", "screen", "zellij":
-		return true
-	}
-	return false
+	return false, mode == "on", knownPlaceholderTerminal(env.Terminal)
 }
 
 // XTVERSION uses both name(version) and name version forms. Match the name
@@ -183,7 +153,7 @@ func terminalName(version string) string {
 
 func knownPlaceholderTerminal(version string) bool {
 	switch terminalName(version) {
-	case "kitty", "ghostty", "rex":
+	case "kitty", "ghostty", "rex", "cmux":
 		return true
 	}
 	return false

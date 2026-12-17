@@ -20,13 +20,7 @@ func TestChatMouseModeDegradesUnderAMultiplexer(t *testing.T) {
 		{"TERM=tmux", map[string]string{"TERM": "tmux-256color"}, tea.MouseModeCellMotion},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Setenv("TMUX", "")
-			t.Setenv("ZELLIJ", "")
-			t.Setenv("STY", "")
-			t.Setenv("TERM", "xterm-256color")
-			for k, v := range tc.env {
-				t.Setenv(k, v)
-			}
+			terminalEnv(t, tc.env)
 			if got := chatMouseMode(); got != tc.want {
 				t.Fatalf("chatMouseMode() = %v, want %v", got, tc.want)
 			}

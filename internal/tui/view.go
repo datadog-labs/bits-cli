@@ -12,6 +12,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/datadog-labs/bits-cli/internal/assistant"
+	terminalenv "github.com/datadog-labs/bits-cli/internal/terminal"
 	"github.com/datadog-labs/bits-cli/internal/tui/chat"
 	"github.com/datadog-labs/bits-cli/internal/tui/components"
 	"github.com/datadog-labs/bits-cli/internal/tui/escape"
@@ -25,24 +26,12 @@ const (
 	chatFooterHeight      = 1
 )
 
-// terminalMultiplexerActive reports whether the process runs inside tmux,
-// Zellij, or screen. AllMotion forwards every pointer move, which these
-// multiplexers noticeably lag on, so hover degrades to CellMotion under them
-// (following earendil-works/pi's mouse handling).
-func terminalMultiplexerActive() bool {
-	for _, env := range []string{"TMUX", "ZELLIJ", "STY"} {
-		if os.Getenv(env) != "" {
-			return true
-		}
-	}
-	term := os.Getenv("TERM")
-	return strings.HasPrefix(term, "tmux") || strings.HasPrefix(term, "screen")
-}
-
 // chatMouseMode escalates to AllMotion so accordion hover can be reported. It
-// never escalates under a terminal multiplexer. Resolved once, in newShell.
+// never escalates under a terminal multiplexer: AllMotion forwards every
+// pointer move, which multiplexers noticeably lag on, so hover degrades to
+// CellMotion under them. Resolved once, in newShell.
 func chatMouseMode() tea.MouseMode {
-	if terminalMultiplexerActive() {
+	if terminalenv.Detect(os.Getenv).Multiplexer != "" {
 		return tea.MouseModeCellMotion
 	}
 	return tea.MouseModeAllMotion

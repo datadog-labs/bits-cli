@@ -19,12 +19,14 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"runtime"
 	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
 
+	"github.com/datadog-labs/bits-cli/internal/terminal"
 	"github.com/datadog-labs/bits-cli/internal/version"
 )
 
@@ -331,7 +333,7 @@ func (c *Client) newRequest(ctx context.Context, method, path string, body any) 
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Datadog-Bits-Surface", "cli")
 	if req.Header.Get("User-Agent") == "" {
-		req.Header.Set("User-Agent", fmt.Sprintf("bits-cli/%s (%s/%s)", version.Build(), runtime.GOOS, runtime.GOARCH))
+		req.Header.Set("User-Agent", UserAgent())
 	}
 	if c.TokenSource != nil {
 		token, err := c.TokenSource.AccessToken(ctx)
@@ -344,6 +346,26 @@ func (c *Client) newRequest(ctx context.Context, method, path string, body any) 
 		req.Header.Set("DD-APPLICATION-KEY", c.AppKey)
 	}
 	return req, nil
+}
+
+// UserAgent identifies the build, platform, and terminal. The backend parses
+// only the leading bits-cli/<version>, so terminal tokens follow the platform.
+func UserAgent() string {
+	return userAgent(terminal.Detect(os.Getenv))
+}
+
+func userAgent(env terminal.Env) string {
+	tokens := []string{fmt.Sprintf("bits-cli/%s (%s/%s)", version.Build(), runtime.GOOS, runtime.GOARCH)}
+	if env.Terminal != "" {
+		tokens = append(tokens, "term/"+env.Terminal)
+	}
+	if env.Multiplexer != "" {
+		tokens = append(tokens, "mux/"+env.Multiplexer)
+	}
+	if env.SSH {
+		tokens = append(tokens, "ssh")
+	}
+	return strings.Join(tokens, " ")
 }
 
 // RefreshesCredentials reports whether credentials the server rejected can
