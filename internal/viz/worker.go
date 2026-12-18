@@ -32,8 +32,8 @@ type tab interface {
 	syncTheme(ctx context.Context, theme Theme) error
 	snapshot(ctx context.Context, settle time.Duration) ([]byte, error)
 	// stream screencasts the tab, once its frame was quiet for settle, until
-	// endStream.
-	stream(ctx context.Context, settle time.Duration) (liveFeed, error)
+	// endStream, capping frames to maxWidth x maxHeight pixels (0 = full 2x).
+	stream(ctx context.Context, settle time.Duration, maxWidth, maxHeight int) (liveFeed, error)
 	dispatch(ctx context.Context, in Input) error
 	endStream(ctx context.Context) error
 	close()
@@ -111,14 +111,16 @@ const (
 
 // task is one job for a view's worker.
 type task struct {
-	kind    taskKind
-	ctx     context.Context // Drop and Close cancel it; Rest too while taskLive starts
-	route   route
-	request Request // the payload to show, and the theme to draw it in
-	expired bool    // the app's relay answered gone
-	backend Backend
-	tabs    browserTabs // routeBrowser and taskLive
-	input   Input       // taskInput, and the pointer that started taskLive
+	kind      taskKind
+	ctx       context.Context // Drop and Close cancel it; Rest too while taskLive starts
+	route     route
+	request   Request // the payload to show, and the theme to draw it in
+	expired   bool    // the app's relay answered gone
+	backend   Backend
+	tabs      browserTabs // routeBrowser and taskLive
+	input     Input       // taskInput, and the pointer that started taskLive
+	maxWidth  int         // taskLive: screencast pixel cap, 0 = full 2x
+	maxHeight int
 }
 
 type reportKind uint8
@@ -222,7 +224,7 @@ func (w *worker) theme(t task) report {
 	}
 	var frame *Snapshot
 	if err == nil {
-		frame, err = NewSnapshot(data, true)
+		frame, err = sizedPNG(data, true)
 	}
 	if err != nil {
 		w.closeTab()
@@ -256,7 +258,7 @@ func (w *worker) loadBrowser(t task) report {
 	}
 	var frame *Snapshot
 	if err == nil {
-		frame, err = NewSnapshot(data, true)
+		frame, err = sizedPNG(data, true)
 	}
 	if err != nil {
 		w.closeTab()

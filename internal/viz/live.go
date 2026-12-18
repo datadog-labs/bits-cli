@@ -3,6 +3,7 @@ package viz
 import (
 	"bytes"
 	"context"
+	"image"
 	"image/png"
 	"log/slog"
 	"time"
@@ -51,11 +52,18 @@ const (
 // opens: the app asks for it asynchronously.
 var liveLinkGrace = 300 * time.Millisecond
 
+// liveFrame is one screencast PNG and the 2x viewport dimensions it came from,
+// or zero when the frame carries only its encoded pixel size.
+type liveFrame struct {
+	data          []byte
+	width, height int
+}
+
 // liveFeed is what a streaming tab sends its worker.
 type liveFeed struct {
-	frames <-chan []byte   // the latest screencast PNG
-	links  <-chan string   // a trusted link the user clicked
-	done   <-chan struct{} // closed once the tab exited
+	frames <-chan liveFrame // the latest screencast frame
+	links  <-chan string    // a trusted link the user clicked
+	done   <-chan struct{}  // closed once the tab exited
 }
 
 // session is one live stream, which its worker owns.
@@ -100,7 +108,7 @@ func (w *worker) startLive(t task) (liveFeed, report) {
 	}
 	var feed liveFeed
 	if err == nil {
-		feed, err = w.tab.stream(ctx, settle)
+		feed, err = w.tab.stream(ctx, settle, t.maxWidth, t.maxHeight)
 	}
 	if w.gone.Load() {
 		return liveFeed{}, w.expired(t.request, app, restored)
@@ -124,12 +132,12 @@ func (w *worker) stream(s *session) {
 		default:
 			select {
 			case t, ok = <-w.in:
-			case data := <-s.feed.frames:
+			case lf := <-s.feed.frames:
 				if w.gone.Load() {
 					w.end()
 					return
 				}
-				w.frame(s, data)
+				w.frame(s, lf)
 				continue
 			case link := <-s.feed.links:
 				w.link(s, link)
@@ -176,16 +184,19 @@ func (w *worker) end() {
 	w.reports <- report{from: w, kind: reportEnded, gone: gone}
 }
 
-// frame forwards a screencast PNG. A new tab paints nothing until its chart
+// frame forwards a screencast PNG. A tab paints nothing until its chart
 // mounts: until the user sees a frame, blank ones keep the still.
-func (w *worker) frame(s *session, data []byte) {
-	f, err := sizedPNG(data, true)
+func (w *worker) frame(s *session, lf liveFrame) {
+	f, err := sizedPNG(lf.data, true)
 	if err != nil {
 		slog.Debug("live view frame", "error", err)
 		return
 	}
+	if lf.width > 0 && lf.height > 0 {
+		f.width, f.height = lf.width, lf.height
+	}
 	if !s.shown {
-		blank, err := transparentPNG(data)
+		blank, err := transparentPNG(lf.data)
 		if err != nil {
 			slog.Debug("live view frame", "error", err)
 			return
@@ -363,13 +374,48 @@ func transparentPNG(data []byte) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	return imageTransparent(img), nil
+}
+
+func imageTransparent(img image.Image) bool {
+	switch img := img.(type) {
+	case *image.NRGBA:
+		return alphaZero(img.Pix, img.Stride, img.Rect.Dx(), img.Rect.Dy())
+	case *image.RGBA:
+		return alphaZero(img.Pix, img.Stride, img.Rect.Dx(), img.Rect.Dy())
+	}
 	b := img.Bounds()
 	for y := b.Min.Y; y < b.Max.Y; y++ {
 		for x := b.Min.X; x < b.Max.X; x++ {
 			if _, _, _, a := img.At(x, y).RGBA(); a != 0 {
-				return false, nil
+				return false
 			}
 		}
 	}
-	return true, nil
+	return true
+}
+
+func alphaZero(pix []byte, stride, width, height int) bool {
+	if width <= 0 || height <= 0 {
+		return true
+	}
+	rowBytes := width * 4
+	if stride == rowBytes {
+		pix = pix[:height*rowBytes]
+		for i := 3; i < len(pix); i += 4 {
+			if pix[i] != 0 {
+				return false
+			}
+		}
+		return true
+	}
+	for y := range height {
+		row := pix[y*stride : y*stride+rowBytes]
+		for i := 3; i < len(row); i += 4 {
+			if row[i] != 0 {
+				return false
+			}
+		}
+	}
+	return true
 }

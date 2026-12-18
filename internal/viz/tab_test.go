@@ -460,7 +460,7 @@ func TestChromeLive(t *testing.T) {
 	if a := receive(t, answers); a != (answer{"unclicked", false}) {
 		t.Fatalf("answer = %+v, want a link without a click refused", a)
 	}
-	feed, err := tab.stream(ctx, liveSettle)
+	feed, err := tab.stream(ctx, liveSettle, 0, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -492,7 +492,7 @@ func TestChromeLive(t *testing.T) {
 		t.Fatalf("move landed at %+v, want %d,160", p, defaultViewportWidth/4)
 	}
 	// Frames follow until one shows the hover.
-	for !hovered(decode(receive(t, feed.frames))) {
+	for !hovered(decode(receive(t, feed.frames).data)) {
 	}
 
 	// Another tab takes the front for its capture, then gives it back.
@@ -518,7 +518,7 @@ func TestChromeLive(t *testing.T) {
 	if p := receive(t, moves); p != (point{defaultViewportWidth / 2, 160}) {
 		t.Fatalf("move landed at %+v", p)
 	}
-	decode(receive(t, feed.frames)) // the live tab still paints
+	decode(receive(t, feed.frames).data) // the live tab still paints
 
 	dispatch(Input{Kind: Press, X: 0.5, Y: 0.25, Button: ButtonLeft})
 	dispatch(Input{Kind: Release, X: 0.5, Y: 0.25, Button: ButtonLeft})
@@ -547,6 +547,43 @@ func TestChromeLive(t *testing.T) {
 	}
 	if hovered(decode(data)) {
 		t.Fatal("the chart rested hovered")
+	}
+
+	// Capping screencast bounds scales live frames proportionally without
+	// altering pointer coordinates or viewport DPR.
+	feed, err = tab.stream(ctx, 0, 1000, 430)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dispatch(Input{Kind: Move, X: 0.25, Y: 0.5})
+	if p := receive(t, moves); p != (point{defaultViewportWidth / 4, 160}) {
+		t.Fatalf("capped move landed at %+v, want %d,160", p, defaultViewportWidth/4)
+	}
+	for {
+		lf := receive(t, feed.frames)
+		img, err := png.Decode(bytes.NewReader(lf.data))
+		if err != nil {
+			t.Fatal(err)
+		}
+		b := img.Bounds()
+		if b.Dx() > 1000 || b.Dy() > 430 {
+			t.Fatalf("capped frame is %dx%d, want <= 1000x430", b.Dx(), b.Dy())
+		}
+		// 1040x320 viewport scaled into 1000x430 fits width 1000 (1000x308),
+		// while metadata preserves the exact 2x viewport size (2080x640).
+		if b.Dx() != 1000 || b.Dy() < 306 || b.Dy() > 310 {
+			t.Fatalf("capped frame is %dx%d, want ~1000x308", b.Dx(), b.Dy())
+		}
+		wantW, wantH := int(defaultViewportWidth*defaultDeviceScaleFactor), int(320*defaultDeviceScaleFactor)
+		if lf.width != wantW || lf.height != wantH {
+			t.Fatalf("capped frame viewport = %dx%d, want %dx%d", lf.width, lf.height, wantW, wantH)
+		}
+		if hovered(img) {
+			break
+		}
+	}
+	if err := tab.endStream(ctx); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -758,6 +795,28 @@ func TestOpenLink(t *testing.T) {
 				if err := tab.openLink(tc.url); err == nil {
 					t.Fatal("one click authorized a second link")
 				}
+			}
+		})
+	}
+}
+
+func TestScreencastBounds(t *testing.T) {
+	for name, tc := range map[string]struct {
+		maxW, maxH   int
+		wantW, wantH int64
+	}{
+		"zero defaults to 2x":         {0, 0, maxScreencastWidth, maxScreencastHeight},
+		"negative defaults to 2x":     {-10, -5, maxScreencastWidth, maxScreencastHeight},
+		"within ceiling":              {1400, 600, 1400, 600},
+		"clamps above 2x ceiling":     {3000, 4000, maxScreencastWidth, maxScreencastHeight},
+		"clamps width only":           {2500, 500, maxScreencastWidth, 500},
+		"minimum 1x1":                 {1, 1, 1, 1},
+		"partial zero falls back dim": {1000, 0, 1000, maxScreencastHeight},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w, h := screencastBounds(tc.maxW, tc.maxH)
+			if w != tc.wantW || h != tc.wantH {
+				t.Fatalf("screencastBounds(%d, %d) = %dx%d, want %dx%d", tc.maxW, tc.maxH, w, h, tc.wantW, tc.wantH)
 			}
 		})
 	}

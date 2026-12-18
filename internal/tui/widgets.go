@@ -30,6 +30,7 @@ type Visualizer interface {
 	Drop(viz.ViewID)
 	Retry(viz.ViewID)
 	SetTheme(viz.ViewID, viz.Theme)
+	SetLiveSize(viz.ViewID, int, int)
 	Pointer(viz.ViewID, viz.Input)
 	Rest(viz.ViewID)
 	Events() <-chan viz.Event
@@ -91,7 +92,7 @@ func (m *Model) syncWidgets() tea.Cmd {
 	}
 	// Views draw on the card's surface, so a painted one needs no band around it.
 	theme := viz.Theme{Dark: m.terminal.styles.IsDark, Background: colorHex(m.terminal.styles.Chat.WidgetBox.GetBackground())}
-	cmd := m.widgets.sync(m.terminal.images, m.list, m.widgetsInline(), theme, m.conversationEpoch, m.state.ConversationID, m.terminal.graphics.CellAspect())
+	cmd := m.widgets.sync(m.terminal.images, m.list, m.widgetsInline(), theme, m.conversationEpoch, m.state.ConversationID, &m.terminal.graphics)
 	return tea.Batch(cmd, m.widgets.nextListen(m.terminal.images))
 }
 
@@ -104,7 +105,7 @@ func (m *Model) applyWidgetEvent(msg widgetEventMsg) tea.Cmd {
 	if msg.event == nil || m.widgets.closed {
 		return nil // closed, or quitting: never listen again
 	}
-	draw, link := m.widgets.event(*msg.event, m.terminal.graphics.FileTransport(), m.terminal.graphics.CellAspect())
+	draw, link := m.widgets.event(*msg.event, &m.terminal.graphics)
 	m.widgets.listening = false
 	m.widgets.pace = msg.event.Frame != nil
 	cmd := m.terminal.images.Enqueue(draw)
@@ -130,7 +131,7 @@ func (m *Model) chartMouse(msg tea.MouseMsg, over region, at image.Point) (tea.C
 			hit = &h
 		}
 	}
-	return m.widgets.mouse(msg, hit, at, m.terminal.graphics.CellAspect())
+	return m.widgets.mouse(msg, hit, at, &m.terminal.graphics)
 }
 
 // quitWith frees the images this session stored in the terminal and resets the
@@ -218,7 +219,7 @@ func (w *widgets) listen() tea.Cmd {
 // clicked to open, unless the view was dropped. sync draws a still; a live
 // frame under the pointer is drawn here, in the same box, so the chart does
 // not move under it. A frame of another size remaps a stationary hover.
-func (w *widgets) event(ev viz.Event, fileTransport bool, cellAspect float64) (tea.Cmd, string) {
+func (w *widgets) event(ev viz.Event, g *graphics.Detection) (tea.Cmd, string) {
 	w.mode = ev.Mode
 	for _, e := range w.entries {
 		if e.view != ev.View {
@@ -233,13 +234,13 @@ func (w *widgets) event(ev viz.Event, fileTransport bool, cellAspect float64) (t
 			return nil, ev.Link
 		}
 		draw := e.image.Transmit
-		if fileTransport {
+		if g.FileTransport() {
 			draw = e.image.TransmitFile
 		}
 		resized := e.stored == nil || e.stored.Width() != ev.Frame.Width() || e.stored.Height() != ev.Frame.Height()
 		e.stored = ev.Frame
 		if resized {
-			w.send(viz.Move, tea.MouseNone, cellAspect)
+			w.send(viz.Move, tea.MouseNone, g.CellAspect())
 		}
 		return draw(ev.Frame.PNG()), ev.Link
 	}
@@ -263,7 +264,7 @@ func (w *widgets) nextListen(images *graphics.Queue) tea.Cmd {
 // sync reconciles every app block with its view, so heights never change on
 // scroll and finished work stops its spinner. Only visible blocks start
 // loading and send pixels.
-func (w *widgets) sync(images *graphics.Queue, list *chat.List, inline bool, theme viz.Theme, epoch uint64, conversationID string, cellAspect float64) tea.Cmd {
+func (w *widgets) sync(images *graphics.Queue, list *chat.List, inline bool, theme viz.Theme, epoch uint64, conversationID string, g *graphics.Detection) tea.Cmd {
 	if w.closed {
 		return nil
 	}
@@ -276,6 +277,7 @@ func (w *widgets) sync(images *graphics.Queue, list *chat.List, inline bool, the
 	// session, so the transcript scrolls without mid-scroll frames.
 	w.leaveMoved(list)
 	live := make(map[agent.BlockID]bool)
+	fileTransport, cellAspect := g.FileTransport(), g.CellAspect()
 	// A second pass catches a widget that a resized box moved into view.
 	for range 2 {
 		blocks, visible := list.Widgets()
@@ -287,7 +289,7 @@ func (w *widgets) sync(images *graphics.Queue, list *chat.List, inline bool, the
 			live[block.ID] = true
 			e, cmd := w.entry(images, block, conversationID, theme)
 			cmds = append(cmds, cmd)
-			view, cmd := w.view(images, e, inline, visible[block.ID], list.Width(), list.Height(), cellAspect)
+			view, cmd := w.view(images, e, inline, visible[block.ID], fileTransport, list.Width(), list.Height(), cellAspect)
 			cmds = append(cmds, cmd)
 			views[block.ID] = view
 		}
@@ -306,7 +308,7 @@ func (w *widgets) sync(images *graphics.Queue, list *chat.List, inline bool, the
 	}
 	if p := w.pointer; p != nil && p.deferred && !p.live && w.canGoLive(p.entry) {
 		p.deferred = false
-		w.goLive(cellAspect)
+		w.goLive(g)
 	}
 	return tea.Batch(cmds...)
 }
@@ -326,7 +328,7 @@ func (w *widgets) webAction(e *widgetEntry, summary assistant.ViewSummary) chat.
 	return chat.WidgetNone
 }
 
-func (w *widgets) view(images *graphics.Queue, e *widgetEntry, inline, visible bool, width, height int, cellAspect float64) (chat.WidgetView, tea.Cmd) {
+func (w *widgets) view(images *graphics.Queue, e *widgetEntry, inline, visible, fileTransport bool, width, height int, cellAspect float64) (chat.WidgetView, tea.Cmd) {
 	summary := e.summary()
 	view := chat.WidgetView{Title: summary.Title}
 	if e.request.LegacyWidget != nil {
@@ -392,7 +394,7 @@ func (w *widgets) view(images *graphics.Queue, e *widgetEntry, inline, visible b
 			if w.mode == viz.Browser {
 				defaultAspect = widgetBrowserAspect
 			}
-			view.Image, draw = e.place(e.frame, width, rows, cellAspect, defaultAspect, visible)
+			view.Image, draw = e.place(e.frame, width, rows, cellAspect, defaultAspect, visible, fileTransport)
 			cmd = images.Enqueue(draw)
 		}
 	}
@@ -540,7 +542,7 @@ func (w *widgets) drop(id agent.BlockID) (graphics.Image, bool) {
 // wide. When visible, it stores a new frame under the view's image ID, which
 // replaces the pixels in place, or only re-places a stored one whose size
 // changed. Without pixels the box is reserved at its final size.
-func (e *widgetEntry) place(frame *viz.Snapshot, width, height int, cellAspect, defaultAspect float64, visible bool) (graphics.Image, tea.Cmd) {
+func (e *widgetEntry) place(frame *viz.Snapshot, width, height int, cellAspect, defaultAspect float64, visible, fileTransport bool) (graphics.Image, tea.Cmd) {
 	aspect := defaultAspect
 	if frame != nil {
 		aspect = float64(frame.Height()) / float64(frame.Width())
@@ -573,6 +575,9 @@ func (e *widgetEntry) place(frame *viz.Snapshot, width, height int, cellAspect, 
 	if resized {
 		return box, box.Place()
 	}
+	if fileTransport {
+		return box, box.TransmitFile(frame.PNG())
+	}
 	return box, box.Transmit(frame.PNG())
 }
 
@@ -603,7 +608,7 @@ var liveButtons = map[tea.MouseButton]viz.MouseButton{
 // or clicking it, makes it live. The chart takes its clicks, which then never
 // start a text selection, and its pointer input once live; the wheel always
 // scrolls the transcript.
-func (w *widgets) mouse(msg tea.MouseMsg, hit *chat.WidgetImageHit, at image.Point, cellAspect float64) (tea.Cmd, bool) {
+func (w *widgets) mouse(msg tea.MouseMsg, hit *chat.WidgetImageHit, at image.Point, g *graphics.Detection) (tea.Cmd, bool) {
 	if _, wheel := msg.(tea.MouseWheelMsg); wheel {
 		return nil, false
 	}
@@ -624,13 +629,14 @@ func (w *widgets) mouse(msg tea.MouseMsg, hit *chat.WidgetImageHit, at image.Poi
 	} else {
 		p.at, p.hit = at, *hit
 	}
+	cellAspect := g.CellAspect()
 	switch msg := msg.(type) {
 	case tea.MouseMotionMsg:
 		w.send(viz.Move, tea.MouseNone, cellAspect)
 	case tea.MouseClickMsg:
 		if !w.pointer.live {
 			// The press would land on a chart the user has yet to see live.
-			w.goLive(cellAspect)
+			w.goLive(g)
 			return cmd, true
 		}
 		w.send(viz.Press, msg.Button, cellAspect)
@@ -656,7 +662,7 @@ func (w *widgets) canGoLive(e *widgetEntry) bool {
 
 // dwell makes the chart live once the pointer rested on that visit. If the
 // chart is redrawing (e.g. a theme change), defer until the new still paints.
-func (w *widgets) dwell(msg widgetDwellMsg, cellAspect float64) {
+func (w *widgets) dwell(msg widgetDwellMsg, g *graphics.Detection) {
 	p := w.pointer
 	if p == nil || p != msg.pointer || p.live {
 		return
@@ -665,13 +671,21 @@ func (w *widgets) dwell(msg widgetDwellMsg, cellAspect float64) {
 		p.deferred = true
 		return
 	}
-	w.goLive(cellAspect)
+	w.goLive(g)
 }
 
-// goLive starts the chart's session, hovering where the pointer rests.
-func (w *widgets) goLive(cellAspect float64) {
+// goLive starts the chart's session, capping screencast frames to the box's
+// physical pixels when known and hovering where the pointer rests.
+func (w *widgets) goLive(g *graphics.Detection) {
 	w.pointer.live = true
-	w.send(viz.Move, tea.MouseNone, cellAspect)
+	cellW, cellH := g.CellSize()
+	maxW, maxH := 0, 0
+	if cellW > 0 && cellH > 0 {
+		maxW = w.pointer.entry.image.Columns * cellW
+		maxH = w.pointer.entry.image.Rows * cellH
+	}
+	w.client.SetLiveSize(w.pointer.entry.view, maxW, maxH)
+	w.send(viz.Move, tea.MouseNone, g.CellAspect())
 }
 
 // send forwards the pointer to the live chart, at its place in the painted
