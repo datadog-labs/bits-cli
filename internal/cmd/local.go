@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/datadog-labs/bits-cli/internal/agent"
+	"github.com/datadog-labs/bits-cli/internal/agent/env"
 	"github.com/datadog-labs/bits-cli/internal/tools"
 	exectool "github.com/datadog-labs/bits-cli/internal/tools/exec"
 	"github.com/datadog-labs/bits-cli/internal/tui"
@@ -33,6 +34,8 @@ func validateLocalAccess(opts ChatOptions) error {
 type localResources struct {
 	workspace *workspace.Workspace
 	commands  *exectool.ExecService
+	// NOTE: they stay open until the chat ends, since a file search started
+	// before the change may still read through one.
 }
 
 // openLocal opens dir as the workspace unless local access is disabled. The
@@ -67,6 +70,26 @@ func (l localResources) backgroundCommands() tui.Commands {
 		return nil
 	}
 	return l.commands
+}
+
+// changeDirectory makes dir the workspace of engine's later turns and returns
+// it with the tool set toolSet builds on it. Commands keep running: they are
+// not bound to a workspace. On error nothing changes, including while a turn
+// is active. The caller closes the workspace it left once nothing reads it.
+func (l *localResources) changeDirectory(engine *agent.Engine, dir string, toolSet func(localResources) (*agent.ToolSet, error)) (*workspace.Workspace, *agent.ToolSet, error) {
+	ws, err := workspace.Open(dir)
+	if err != nil {
+		return nil, nil, err
+	}
+	set, err := toolSet(localResources{workspace: ws, commands: l.commands})
+	if err == nil {
+		err = engine.SetUserContext(env.UserContext(ws, engine.WebOrigin()))
+	}
+	if err != nil {
+		return nil, nil, errors.Join(err, ws.Close())
+	}
+	l.workspace = ws
+	return ws, set, nil
 }
 
 // Close stops the commands still running, then closes the workspace.

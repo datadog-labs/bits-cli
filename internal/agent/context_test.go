@@ -755,3 +755,38 @@ func TestClientSkillInvocationKeepsDiscoveredDefaultName(t *testing.T) {
 		t.Fatal("symlinked skill did not resolve under its discovered name")
 	}
 }
+
+// A new renderer applies from the next user turn, which sends its context
+// because it differs from the delivered one. A turn in progress keeps the
+// renderer it started with.
+func TestSetUserContextAppliesFromTheNextTurn(t *testing.T) {
+	gate := make(chan struct{})
+	backend := &scriptBackend{hold: gate}
+	render := func(cwd string) func(context.Context, env.Capabilities) string {
+		return func(context.Context, env.Capabilities) string { return "<cwd>" + cwd + "</cwd>" }
+	}
+	engine := New(backend, Config{UserContext: render("/a")})
+	turn := turnEvents(engine, context.Background(), TurnInput{Message: "one"})
+	if err := engine.SetUserContext(render("/b")); !errors.Is(err, ErrOperationActive) {
+		t.Fatalf("SetUserContext during a turn = %v, want ErrOperationActive", err)
+	}
+	close(gate)
+	_ = collect(turn)
+	if err := engine.SetUserContext(render("/b")); err != nil {
+		t.Fatal(err)
+	}
+	drain(t, engine, TurnInput{Message: "two"})
+	if first, second := backend.opts[0].CustomUserContext, backend.opts[1].CustomUserContext; first != "<cwd>/a</cwd>" || second != "<cwd>/b</cwd>" {
+		t.Fatalf("contexts = %q, %q; want /a then /b", first, second)
+	}
+
+	// Grants from the old environment do not survive the change, even on a
+	// return to the same directory.
+	engine.do(func() { engine.gate.grant(ApprovalKey{Tool: "write_file", Resource: "/a"}) })
+	if err := engine.SetUserContext(render("/a")); err != nil {
+		t.Fatal(err)
+	}
+	if grants := get(engine, func() int { return len(engine.gate.grants) }); grants != 0 {
+		t.Fatalf("grants after SetUserContext = %d, want 0", grants)
+	}
+}
