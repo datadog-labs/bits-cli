@@ -10,6 +10,7 @@ import (
 	"github.com/datadog-labs/bits-cli/internal/agent"
 	"github.com/datadog-labs/bits-cli/internal/assistant"
 	"github.com/datadog-labs/bits-cli/internal/tui/chat"
+	loginui "github.com/datadog-labs/bits-cli/internal/tui/login"
 )
 
 // A plain click opens only https Datadog pages; the terminal keeps the rest.
@@ -41,6 +42,32 @@ func TestMarkdownLinkClickOpensDatadogPages(t *testing.T) {
 			flattenMsgs(t, clickWidget(t, m, chat.WidgetNone))
 			if !slices.Equal(opened, test.want) {
 				t.Fatalf("opened %q, want %q", opened, test.want)
+			}
+		})
+	}
+}
+
+// ctrl+z suspends from login and chat alike, even where the chat drops input.
+func TestCtrlZSuspends(t *testing.T) {
+	ctrlZ := tea.KeyPressMsg{Code: 'z', Mod: tea.ModCtrl}
+	tests := []struct {
+		name string
+		size tea.WindowSizeMsg
+		root func(*testing.T) tea.Model
+	}{
+		{"login", tea.WindowSizeMsg{Width: 96, Height: 40}, func(*testing.T) tea.Model {
+			return NewStartup(context.Background(), nil, loginui.New(context.Background(), nil), newFakeChat)
+		}},
+		{"chat", tea.WindowSizeMsg{Width: 96, Height: 40}, func(t *testing.T) tea.Model { return newModelWithSpy(t) }},
+		{"chat too small", tea.WindowSizeMsg{Width: 30, Height: 3}, func(t *testing.T) tea.Model { return newModelWithSpy(t) }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root := tt.root(t)
+			root.Update(tt.size)
+			_, cmd := root.Update(ctrlZ)
+			if !slices.Contains(flattenMsgs(t, cmd), tea.Msg(tea.SuspendMsg{})) {
+				t.Fatal("ctrl+z did not suspend")
 			}
 		})
 	}
