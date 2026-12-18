@@ -54,11 +54,13 @@ type fakeTab struct {
 	presented assistant.AppPayload
 	synced    atomic.Int32 // in-place theme changes
 	closes    atomic.Int32
-	closed    chan struct{} // closed by the first close
-	frames    chan []byte   // the screencast the test feeds
-	links     chan string   // links the app opened
-	settled   time.Duration // before the last stream
-	ends      atomic.Int32  // streams ended
+	closed    chan struct{}  // closed by the first close
+	frames    chan liveFrame // the screencast the test feeds
+	links     chan string    // links the app opened
+	settled   time.Duration  // before the last stream
+	maxWidth  int            // last stream's frame cap
+	maxHeight int
+	ends      atomic.Int32 // streams ended
 }
 
 func (f *fakeTab) present(_ context.Context, app assistant.AppPayload, theme Theme) error {
@@ -82,8 +84,9 @@ func (f *fakeTab) snapshot(ctx context.Context, _ time.Duration) ([]byte, error)
 	return f.capture(ctx, f)
 }
 
-func (f *fakeTab) stream(ctx context.Context, settle time.Duration) (liveFeed, error) {
+func (f *fakeTab) stream(ctx context.Context, settle time.Duration, maxWidth, maxHeight int) (liveFeed, error) {
 	f.settled = settle
+	f.maxWidth, f.maxHeight = maxWidth, maxHeight
 	if f.from.streams != nil {
 		f.from.streams <- f
 	}
@@ -152,7 +155,7 @@ func (f *fakeTabs) open(_, _ context.Context, theme Theme, tools toolCaller) (ta
 	}
 	t := &fakeTab{
 		from: f, theme: theme, tools: tools, capture: f.capture,
-		closed: make(chan struct{}), frames: make(chan []byte), links: make(chan string, 1),
+		closed: make(chan struct{}), frames: make(chan liveFrame), links: make(chan string, 1),
 	}
 	f.opened = append(f.opened, t)
 	return t, nil

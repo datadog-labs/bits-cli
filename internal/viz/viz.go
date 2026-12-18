@@ -111,9 +111,10 @@ type Event struct {
 
 // Snapshot is an immutable PNG. Consumers must not modify PNG().
 type Snapshot struct {
-	png           []byte
-	width, height int
-	local         bool
+	png                       []byte
+	width, height             int
+	layoutWidth, layoutHeight int
+	local                     bool
 }
 
 // NewSnapshot validates and copies a PNG of at most 8192 px a side and
@@ -143,10 +144,32 @@ func sizedPNG(data []byte, local bool) (*Snapshot, error) {
 	return &Snapshot{png: data, width: config.Width, height: config.Height, local: local}, nil
 }
 
+// WithLayoutSize returns a copy of s whose layout dimensions are width by
+// height, while keeping the encoded PNG dimensions in Width and Height.
+// Non-positive dimensions reset the layout size to the encoded size.
+func (s *Snapshot) WithLayoutSize(width, height int) *Snapshot {
+	cp := *s
+	if width > 0 && height > 0 {
+		cp.layoutWidth, cp.layoutHeight = width, height
+	} else {
+		cp.layoutWidth, cp.layoutHeight = 0, 0
+	}
+	return &cp
+}
+
 // PNG returns the encoded image without copying.
 func (s *Snapshot) PNG() []byte { return s.png }
 func (s *Snapshot) Width() int  { return s.width }
 func (s *Snapshot) Height() int { return s.height }
+
+// LayoutSize returns the dimensions to size the image box to: the 2x viewport
+// dimensions for a capped screencast frame, or Width and Height otherwise.
+func (s *Snapshot) LayoutSize() (width, height int) {
+	if s.layoutWidth > 0 && s.layoutHeight > 0 {
+		return s.layoutWidth, s.layoutHeight
+	}
+	return s.width, s.height
+}
 
 // Local reports whether the local browser drew the pixels, so the view can
 // go live.

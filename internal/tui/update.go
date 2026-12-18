@@ -219,14 +219,14 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case widgetEventMsg:
 		cmd = m.applyWidgetEvent(msg)
 	case widgetDwellMsg:
-		m.widgets.dwell(msg, m.terminal.graphics.CellAspect())
+		m.widgets.dwell(msg, &m.terminal.graphics)
 	case uv.PrimaryDeviceAttributesEvent, tea.TerminalVersionMsg, uv.CellSizeEvent, uv.KittyGraphicsEvent, tea.ColorProfileMsg:
-		aspect := m.terminal.graphics.CellAspect()
+		cellW, cellH := m.terminal.graphics.CellSize()
 		if m.terminal.observe(msg) && !m.widgets.closed {
 			cmd = m.terminal.images.Enqueue(splash.Transmit())
 		}
-		if m.terminal.graphics.CellAspect() != aspect {
-			m.widgets.leave() // the pointer maps onto the chart with the old aspect
+		if newW, newH := m.terminal.graphics.CellSize(); newW != cellW || newH != cellH {
+			m.widgets.leave() // the pointer and live frame cap used the old cell size
 		}
 	case quitConfirmExpiredMsg:
 		m.expireQuitConfirm(msg)

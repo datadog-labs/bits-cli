@@ -274,6 +274,9 @@ func TestFileTransport(t *testing.T) {
 // A terminal that paints images is asked again, as a font change alters it.
 func TestCellAspect(t *testing.T) {
 	var d Detection
+	if w, h := d.CellSize(); w != 0 || h != 0 {
+		t.Fatalf("default cell size = %dx%d, want 0x0", w, h)
+	}
 	if d.CellAspect() != 2 {
 		t.Fatalf("default aspect = %v, want 2", d.CellAspect())
 	}
@@ -285,7 +288,13 @@ func TestCellAspect(t *testing.T) {
 		t.Fatalf("cell size query = %q", got)
 	}
 	d.ObserveCellSize(0, 0)
+	if w, h := d.CellSize(); w != 0 || h != 0 {
+		t.Fatalf("zero cell size recorded as %dx%d", w, h)
+	}
 	d.ObserveCellSize(10, 22)
+	if w, h := d.CellSize(); w != 10 || h != 22 {
+		t.Fatalf("cell size = %dx%d, want 10x22", w, h)
+	}
 	if d.CellAspect() != 2.2 {
 		t.Fatalf("aspect = %v, want 2.2", d.CellAspect())
 	}

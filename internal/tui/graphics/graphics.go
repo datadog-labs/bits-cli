@@ -110,6 +110,11 @@ func (d *Detection) ObserveCellSize(width, height int) {
 	}
 }
 
+// CellSize returns a cell's physical pixels, or 0, 0 until the terminal said.
+func (d *Detection) CellSize() (width, height int) {
+	return d.cellWidth, d.cellHeight
+}
+
 // CellAspect is a cell's height over its width: 2 until the terminal said.
 func (d *Detection) CellAspect() float64 {
 	if d.cellWidth == 0 {

@@ -106,9 +106,9 @@ type cdpTab struct {
 	theme          Theme
 	shutdownMu     sync.Mutex
 	shutdownReason string
-	frames         chan []byte  // the latest screencast PNG; only onEvent sends
-	links          chan string  // a link the app asked to open after a click
-	clicked        atomic.Int64 // UnixNano of the last click dispatched to the tab
+	frames         chan liveFrame // the latest screencast frame; only onEvent sends
+	links          chan string    // a link the app asked to open after a click
+	clicked        atomic.Int64   // UnixNano of the last click dispatched to the tab
 }
 
 // openTab opens a tab serving hostHTML and returns once its app initialized.
@@ -127,7 +127,7 @@ func (b *browser) openTab(startup context.Context, hostHTML string, theme Theme,
 		desiredHeight: defaultViewportHeight,
 		appliedHeight: defaultViewportHeight,
 		theme:         theme,
-		frames:        make(chan []byte, 1),
+		frames:        make(chan liveFrame, 1),
 		links:         make(chan string, 1),
 	}
 	t.activity.Store(time.Now().UnixNano())
@@ -247,11 +247,16 @@ func (t *cdpTab) screencastFrame(e *page.EventScreencastFrame) {
 			slog.Debug("screencast frame not acknowledged", "error", err)
 		}
 	})
+	frame := liveFrame{data: e.Data}
+	if m := e.Metadata; m != nil && m.DeviceWidth > 0 && m.DeviceHeight > 0 {
+		frame.width = int(math.Round(m.DeviceWidth * defaultDeviceScaleFactor))
+		frame.height = int(math.Round(m.DeviceHeight * defaultDeviceScaleFactor))
+	}
 	select {
 	case <-t.frames:
 	default:
 	}
-	t.frames <- e.Data
+	t.frames <- frame
 }
 
 func (t *cdpTab) recordExecutionContext(e *cdpruntime.EventExecutionContextCreated) {
@@ -690,11 +695,30 @@ func (t *cdpTab) openLink(rawURL string) error {
 	}
 }
 
+const (
+	maxScreencastWidth  = defaultViewportWidth * defaultDeviceScaleFactor
+	maxScreencastHeight = maxContentHeight * defaultDeviceScaleFactor
+)
+
+// screencastBounds clamps requested frame bounds to [1, 2x viewport]; zero or
+// negative falls back to the full 2x ceiling.
+func screencastBounds(maxWidth, maxHeight int) (width, height int64) {
+	width = maxScreencastWidth
+	if maxWidth > 0 {
+		width = min(int64(maxWidth), maxScreencastWidth)
+	}
+	height = maxScreencastHeight
+	if maxHeight > 0 {
+		height = min(int64(maxHeight), maxScreencastHeight)
+	}
+	return width, height
+}
+
 // stream screencasts the tab once its frame was quiet for settle. Headless
 // Chromium paints and routes input only to its front, focused tab, which the
-// tab stays until endStream. Frames keep the 2x scale of the stills at any
-// viewport height.
-func (t *cdpTab) stream(ctx context.Context, settle time.Duration) (liveFeed, error) {
+// tab stays until endStream. Frames stay at most maxWidth x maxHeight pixels,
+// up to the 2x scale of the stills at any viewport height.
+func (t *cdpTab) stream(ctx context.Context, settle time.Duration, maxWidth, maxHeight int) (liveFeed, error) {
 	if settle > 0 {
 		if err := t.waitSettle(ctx, settle); err != nil {
 			return liveFeed{}, err
@@ -731,11 +755,12 @@ func (t *cdpTab) stream(ctx context.Context, settle time.Duration) (liveFeed, er
 	if _, err := chromedp.Call(streamCtx, emulation.SetFocusEmulationEnabled, emulation.SetFocusEmulationEnabledParams{Enabled: true}); err != nil {
 		return liveFeed{}, t.classifyCallError(ctx, err)
 	}
+	w, h := screencastBounds(maxWidth, maxHeight)
 	if _, err := chromedp.Call(streamCtx, page.StartScreencast, page.StartScreencastParams{
 		Format:        page.StartScreencastFormatPng,
 		EveryNthFrame: 1,
-		MaxWidth:      defaultViewportWidth * defaultDeviceScaleFactor,
-		MaxHeight:     maxContentHeight * defaultDeviceScaleFactor,
+		MaxWidth:      w,
+		MaxHeight:     h,
 	}); err != nil {
 		return liveFeed{}, t.classifyCallError(ctx, err)
 	}

@@ -43,6 +43,22 @@ func TestSnapshotOwnsItsBytes(t *testing.T) {
 	if snapshot.Width() != 2 || snapshot.Height() != 3 || !snapshot.Local() {
 		t.Fatal("snapshot size or origin changed")
 	}
+	if lw, lh := snapshot.LayoutSize(); lw != 2 || lh != 3 {
+		t.Fatalf("default LayoutSize = %dx%d, want 2x3", lw, lh)
+	}
+	capped := snapshot.WithLayoutSize(2080, 900)
+	if capped.Width() != 2 || capped.Height() != 3 {
+		t.Fatalf("capped encoded size = %dx%d, want 2x3", capped.Width(), capped.Height())
+	}
+	if lw, lh := capped.LayoutSize(); lw != 2080 || lh != 900 {
+		t.Fatalf("capped LayoutSize = %dx%d, want 2080x900", lw, lh)
+	}
+	if lw, lh := snapshot.LayoutSize(); lw != 2 || lh != 3 {
+		t.Fatalf("WithLayoutSize mutated original: %dx%d", lw, lh)
+	}
+	if lw, lh := capped.WithLayoutSize(0, 0).LayoutSize(); lw != 2 || lh != 3 {
+		t.Fatalf("reset LayoutSize = %dx%d, want 2x3", lw, lh)
+	}
 	if _, err := NewSnapshot([]byte("invalid"), false); err == nil {
 		t.Fatal("accepted invalid PNG")
 	}
