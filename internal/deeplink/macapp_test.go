@@ -25,12 +25,13 @@ func TestHandlerScript(t *testing.T) {
 	cases := []struct {
 		exe      string
 		terminal string
+		name     string // as System Settings lists it under Automation
 		golden   string
 	}{
-		{exe, appleTerminal, "handler-terminal.applescript"},
-		{exe, "", "handler-terminal.applescript"},
+		{exe, appleTerminal, "Terminal", "handler-terminal.applescript"},
+		{exe, "", "Terminal", "handler-terminal.applescript"},
 		// iTerm2 cannot run a bits path containing '.
-		{`/Users/me/My "Tools"/bits`, iTerm2, "handler-iterm.applescript"},
+		{`/Users/me/My "Tools"/bits`, iTerm2, "iTerm", "handler-iterm.applescript"},
 	}
 	for _, tc := range cases {
 		got, err := handlerScript(tc.exe, tc.terminal, "/bin/zsh")
@@ -49,6 +50,13 @@ func TestHandlerScript(t *testing.T) {
 		}
 		if got != strings.ReplaceAll(string(want), "\r\n", "\n") {
 			t.Errorf("handlerScript(%q) changed; rerun with -update only if intended\n got:\n%s", tc.terminal, got)
+		}
+		if !strings.Contains(got, "control "+tc.name+" in System Settings") {
+			t.Errorf("handlerScript(%q) alert does not name %s", tc.terminal, tc.name)
+		}
+		// The probe launches the terminal, so wasRunning must be read first.
+		if w := strings.Index(got, "set wasRunning to running of application id"); w < 0 || w > strings.Index(got, "to count windows") {
+			t.Errorf("handlerScript(%q) reads wasRunning after the probe", tc.terminal)
 		}
 	}
 	for _, bad := range []struct{ exe, terminal string }{

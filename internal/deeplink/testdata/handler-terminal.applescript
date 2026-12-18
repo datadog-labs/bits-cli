@@ -12,6 +12,21 @@ on open location theURL
 		return
 	end if
 	set wasRunning to running of application id "com.apple.Terminal"
+	try
+		tell application id "com.apple.Terminal" to count windows
+	on error number errNum
+		if errNum is not in {-1743, -1712, -600, -609} then return
+		delay 1
+		try
+			tell application id "com.apple.Terminal" to count windows
+		on error number errNum
+			if errNum is -1743 then
+				activate
+				display alert "Bits CLI" message "Allow Bits CLI URL Handler to control Terminal in System Settings → Privacy & Security → Automation." as warning giving up after 10
+			end if
+			return
+		end try
+	end try
 	tell application id "com.apple.Terminal"
 		activate
 		set reuse to false
