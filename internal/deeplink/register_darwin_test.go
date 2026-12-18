@@ -188,7 +188,7 @@ func TestBuildLaunchApp(t *testing.T) {
 			if err != nil {
 				t.Fatalf("commandFor(%q): %v", accepted, err)
 			}
-			checkLoginCommand(t, launchCommand(t, shellLine(t, tc.terminal, command), tc.program, tc.args, login), exe, login, accepted)
+			checkLoginCommand(t, launchCommand(t, command, tc.terminal, tc.args, login), exe, login, accepted)
 		}
 		for _, rejected := range []string{link + "&q=$(touch canary)", link + "&q='", link + "&q=a b", "https://open?conversation=" + id} {
 			if command, err := callApplet(app, "commandFor(item 2 of argv)", rejected); err == nil {
@@ -197,33 +197,38 @@ func TestBuildLaunchApp(t *testing.T) {
 		}
 	}
 	// The applet falls back to Terminal when installed answers false, which
-	// it must do for a missing app rather than raise an error, and, for a
-	// terminal whose bundled program it runs, for a missing program.
-	for _, tc := range []struct {
-		terminal, id, want string
-	}{
-		{kitty, "com.example.none", "false"},
-		{kitty, appleTerminal, "true"},
-		{rex, "com.example.none", "false"},
-		{rex, appleTerminal, "false"},
-	} {
-		app := filepath.Join(root, tc.terminal, appName)
+	// it must do for a missing app rather than raise an error.
+	app := filepath.Join(root, kitty, appName)
+	for _, tc := range []struct{ id, want string }{{"com.example.none", "false"}, {appleTerminal, "true"}} {
 		if got, err := callApplet(app, "installed(item 2 of argv)", tc.id); err != nil || got != tc.want {
-			t.Errorf("%s installed(%q) = %q, %v; want %s", tc.terminal, tc.id, got, err, tc.want)
+			t.Errorf("installed(%q) = %q, %v; want %s", tc.id, got, err, tc.want)
 		}
 	}
-	// installed finds a bundled program that exists, here a file every
-	// Terminal.app holds.
-	for _, tc := range []struct{ binary, want string }{{"Contents/Info.plist", "true"}, {"Contents/MacOS/none", "false"}} {
-		app := filepath.Join(root, "installed", tc.want, appName)
-		if err := os.MkdirAll(filepath.Dir(app), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := buildApp(ctx, app, []byte(installedHandler(tc.binary))); err != nil {
-			t.Fatal(err)
-		}
-		if got, err := callApplet(app, "installed(item 2 of argv)", appleTerminal); err != nil || got != tc.want {
-			t.Errorf("installed(%q) with %s = %q, %v; want %s", appleTerminal, tc.binary, got, err, tc.want)
+	// A Ghostty launch window is reused only when ps names its foreground
+	// process a shell. Ghostty's applet needs Ghostty to compile, so isShell
+	// is built alone.
+	app = filepath.Join(root, "isShell", appName)
+	if err := os.MkdirAll(filepath.Dir(app), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := buildApp(ctx, app, []byte(isShellHandler)); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ procName, want string }{
+		{"-zsh", "true"},
+		{"zsh", "true"},
+		{"/bin/zsh", "true"},
+		{"-/bin/bash", "true"},
+		{"/opt/homebrew/bin/fish", "true"},
+		{"vim", "false"},
+		{"/usr/bin/ssh", "false"},
+		{"-tcsh", "false"},
+		{"login", "false"},
+		{"-", "false"},
+		{"", "false"},
+	} {
+		if got, err := callApplet(app, "isShell(item 2 of argv)", tc.procName); err != nil || got != tc.want {
+			t.Errorf("isShell(%q) = %q, %v; want %s", tc.procName, got, err, tc.want)
 		}
 	}
 }

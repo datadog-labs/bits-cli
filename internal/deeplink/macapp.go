@@ -25,12 +25,6 @@ const (
 	wezterm       = "com.github.wez.wezterm"
 	kitty         = "net.kovidgoyal.kitty"
 	alacritty     = "org.alacritty"
-	rex           = "com.superlogical.rex"
-	// rexBinary is the path of the Rex CLI bundled in Rex.app.
-	//
-	// NOTE: Rex documents that its app bundles the CLI but not where; this
-	// path awaits confirmation on a Mac.
-	rexBinary = "Contents/MacOS/rex"
 	// linkChars are the only characters Build emits: url.Values escapes
 	// everything else and turns spaces into +. The applet refuses any other
 	// character before the link reaches a shell.
@@ -63,17 +57,15 @@ var terminals = map[string]struct {
 	// command builds the AppleScript expression of theCommand from theURL.
 	command func(executable, shell string) (string, error)
 	// run opens a window running theCommand. It may read wasRunning, which
-	// the probe sets.
+	// the probe sets, and theTerminalCommand, Terminal's command, which every
+	// script but Terminal's sets.
 	run string
 	// loginShell is set for terminals that run bits through the user's login
 	// shell rather than typing the command into one, so registration records
 	// which shell that is.
 	loginShell bool
-	// binary is the path, inside the terminal's bundle, of the program the
-	// run block starts, or "". The applet counts the terminal as installed
-	// only when that file exists too, so a bundle without it falls back to
-	// Terminal.
-	binary string
+	// handlers are the handlers run calls besides those every script holds.
+	handlers string
 }{
 	appleTerminal: {"terminal", "Terminal", terminalCommand, `	tell application id "com.apple.Terminal"
 		activate
@@ -103,60 +95,113 @@ var terminals = map[string]struct {
 		activate
 		create window with default profile command theCommand
 	end tell`, true, ""},
-	// Ghostty types the command into the user's shell, as Terminal does.
-	// initial input is written to the shell as is, and return presses Enter.
+	// Ghostty types Terminal's command into the user's shell, as Terminal
+	// does: in a new window, initial input is written to the shell as is, and
+	// return presses Enter.
 	//
-	// Ghostty and cmux refuse scripting commands when macos-applescript =
-	// false is in their config, so their blocks end the link silently on an
-	// error, as a failed probe does.
+	// NOTE: Ghostty opens a window when it launches, so a link that launches
+	// Ghostty types the command into that window rather than opening a second
+	// one, but only when it is provably a fresh, idle local shell: the only
+	// window, with one tab holding one terminal whose foreground process,
+	// Ghostty's pid property, isShell accepts. Ghostty tells no more about a
+	// terminal, so a shell running a script or another shell in that window
+	// cannot be told from an idle one. The command must never be typed into
+	// an existing session, so a terminal that is already running is never
+	// reused, and anything else, including a launch window whose foreground
+	// process is still not a shell after about 3 seconds, gets a new window.
+	// ps runs in the applet, not in Ghostty, which receives the tell's other
+	// commands.
 	//
 	// NOTE: Ghostty before 1.3 has no scripting dictionary, so registering
 	// it fails to compile the applet.
-	ghostty: {"ghostty", "Ghostty", terminalCommand, `	try
+	ghostty: {"ghostty", "Ghostty", textCommand, `	try
 		tell application id "com.mitchellh.ghostty"
 			activate
-			set theConfig to new surface configuration
-			set initial input of theConfig to theCommand & return
-			new window with configuration theConfig
+			set theTerminal to missing value
+			if not wasRunning then
+				repeat 30 times
+					try
+						if (count of windows) = 1 then
+							if (count of tabs of window 1) = 1 then
+								if (count of terminals of tab 1 of window 1) = 1 then
+									set thePid to pid of terminal 1 of tab 1 of window 1
+									tell current application to set procName to do shell script "/bin/ps -o comm= -p " & thePid
+									if my isShell(procName) then set theTerminal to terminal 1 of tab 1 of window 1
+								end if
+							end if
+						end if
+					end try
+					if theTerminal is not missing value then exit repeat
+					delay 0.1
+				end repeat
+			end if
+			if theTerminal is missing value then
+				set theConfig to new surface configuration
+				set initial input of theConfig to theTerminalCommand & return
+				new window with configuration theConfig
+			else
+` + typeCommand("theTerminal", "\t\t\t\t") + `
+			end if
 		end tell
-	end try`, false, ""},
+` + scriptingDisabled, false, isShellHandler},
 	// cmux runs no command of the applet's choosing when it creates a window,
 	// and its socket accepts only processes cmux started, so typing the command
-	// into the new window's shell is the only route: perform action sends
-	// Ghostty's text action, whose \r presses Enter. The window's terminal and
-	// its surface appear shortly after new window returns; until then there is
-	// no terminal to name, an error, or perform action returns false, having
-	// done nothing, so the block retries until it returns true.
-	//
-	// NOTE: a perform action that timed out after cmux ran it would be
-	// retried and type the command twice; cmux has just answered the probe and
-	// new window, so it is not expected to stall.
-	cmux: {"cmux", "cmux", cmuxCommand, `	try
+	// into the new window's shell is the only route.
+	cmux: {"cmux", "cmux", textCommand, `	try
 		tell application id "com.cmuxterm.app"
 			activate
 			set theWindow to new window
-			repeat 30 times
-				try
-					if (perform action ("text:" & theCommand & "\\r") on focused terminal of selected tab of theWindow) then exit repeat
-				end try
-				delay 0.1
-			end repeat
+` + typeCommand("focused terminal of selected tab of theWindow", "\t\t\t") + `
 		end tell
-	end try`, false, ""},
+` + scriptingDisabled, false, ""},
 	wezterm:   {"wezterm", "", loginCommand("/usr/bin/open -n -b " + wezterm + " --args start -- "), openRun, true, ""},
 	kitty:     {"kitty", "", loginCommand("/usr/bin/open -n -b " + kitty + " --args "), openRun, true, ""},
 	alacritty: {"alacritty", "", loginCommand("/usr/bin/open -n -b " + alacritty + " --args -e "), openRun, true, ""},
-	// Rex's CLI opens a new window, focused, running the command, and
-	// starts Rex's local server if it is not running. theCommand holds the
-	// CLI's arguments; the run block finds the CLI in the installed app when
-	// the link is clicked, since commandFor fails only for a bad link.
-	// --shell=none runs the login shell command as is. do shell script waits
-	// until the command's output closes, so the output goes to /dev/null: a
-	// server the CLI starts must not keep it open and hold up the applet.
-	rex: {"rex", "", loginCommand(" run --shell=none -- "), `	try
-		do shell script quoted form of (appPath("com.superlogical.rex") & "` + rexBinary + `") & theCommand & " >/dev/null 2>&1"
-	end try`, true, rexBinary},
 }
+
+// scriptingDisabled ends the try around the blocks of Ghostty and cmux,
+// which refuse every scripting command with macos-applescript = false in
+// their config, but still count no windows rather than fail the probe. Their
+// error names the setting, and the link then opens in Terminal. Any other
+// error ends the link silently, as a failed probe does; a denied Automation
+// permission fails the probe, before the block.
+const scriptingDisabled = `	on error errMsg
+		if errMsg contains "macos-applescript" then openInTerminal(theTerminalCommand)
+	end try`
+
+// typeCommand is the part of a block, indented by tabs, that types
+// theCommand into terminal, a reference to a Ghostty or cmux terminal,
+// through Ghostty's text action, whose \r presses Enter. A terminal and its
+// surface appear shortly after the window; until then there is no terminal
+// to name, an error, or perform action returns false, having done nothing, so
+// the block retries until it returns true.
+//
+// NOTE: a perform action that timed out after the terminal ran it would be
+// retried and type the command twice; the terminal has just answered other
+// events, so it is not expected to stall.
+func typeCommand(terminal, tabs string) string {
+	return tabs + strings.ReplaceAll(`repeat 30 times
+	try
+		if (perform action ("text:" & theCommand & "\\r") on `+terminal+`) then exit repeat
+	end try
+	delay 0.1
+end repeat`, "\n", "\n"+tabs)
+}
+
+// isShellHandler is the applet's isShell handler, which reports whether ps
+// names procName, a process's command, as a shell: a login shell's starts
+// with -, and a command may be a full path.
+const isShellHandler = `
+on isShell(procName)
+	if procName starts with "-" and (length of procName) > 1 then set procName to text 2 thru -1 of procName
+	if procName contains "/" then
+		set AppleScript's text item delimiters to "/"
+		set procName to last text item of procName
+		set AppleScript's text item delimiters to ""
+	end if
+	return procName is in {"sh", "bash", "zsh", "fish", "dash", "ksh"}
+end isShell
+`
 
 // openRun runs theCommand, an open command line. An error ends the link
 // without a message, as a failed probe does.
@@ -173,11 +218,11 @@ func terminalCommand(executable, _ string) (string, error) {
 	return appleScriptString(exe+" deep-link -- ") + " & quoted form of theURL", nil
 }
 
-// cmuxCommand is terminalCommand written for Ghostty's text action, which
+// textCommand is terminalCommand written for Ghostty's text action, which
 // reads Zig string escapes, where only a backslash starts one. The link holds
 // no backslash, so its quoted form needs no escaping; the bits path's only
 // backslashes are those shellQuote writes for a '.
-func cmuxCommand(executable, _ string) (string, error) {
+func textCommand(executable, _ string) (string, error) {
 	exe, err := shellQuote(executable)
 	if err != nil {
 		return "", err
@@ -297,12 +342,10 @@ func validShell(shell, etcShells string) bool {
 
 // detected maps the environment of the chat that registers links to the
 // terminal it runs in: the first row whose TERM_PROGRAM matches and whose
-// env, if any, is set wins. cmux sets Ghostty's TERM_PROGRAM, and Rex, also
-// built on Ghostty's terminal, may too, so their rows come first. kitty and
-// Alacritty set no TERM_PROGRAM, so their markers count only when it is
-// empty: a tmux server they started passes them on to its panes, but tmux
-// sets TERM_PROGRAM. Rex documents no TERM_PROGRAM, so it is also known by
-// REX_APP, which Rex's own apps set in their terminals.
+// env, if any, is set wins. cmux sets Ghostty's TERM_PROGRAM, so its row
+// comes first. kitty and Alacritty set no TERM_PROGRAM, so their markers
+// count only when it is empty: a tmux server they started passes them on to
+// its panes, but tmux sets TERM_PROGRAM.
 //
 // NOTE: a terminal started from another terminal's shell inherits its
 // TERM_PROGRAM, and tmux before 3.2 passes on the server's.
@@ -311,15 +354,12 @@ func validShell(shell, etcShells string) bool {
 // chat in Warp keeps the previous terminal.
 var detected = []struct{ termProgram, env, terminal string }{
 	{"ghostty", "CMUX_WORKSPACE_ID", cmux},
-	{"ghostty", "REX_APP", rex},
 	{"ghostty", "", ghostty},
 	{"iTerm.app", "", iTerm2},
 	{"Apple_Terminal", "", appleTerminal},
 	{"WezTerm", "", wezterm},
 	{"", "KITTY_WINDOW_ID", kitty},
 	{"", "ALACRITTY_WINDOW_ID", alacritty},
-	{"rex", "", rex},
-	{"", "REX_APP", rex},
 }
 
 // terminalFor returns the terminal links open in, read from the environment
@@ -365,8 +405,9 @@ func terminalFor(getenv func(string) string) string {
 // running a script. Every script holds Terminal's block, which uses it.
 //
 // Another terminal's block runs only when installed finds the terminal.
-// Otherwise the link opens in Terminal with Terminal's command, so removing
-// the terminal does not break links.
+// Otherwise openInTerminal opens the link in Terminal with Terminal's
+// command, so removing the terminal does not break links. A return in
+// Terminal's block there ends only the handler, and with it the link.
 //
 // Before the block of a terminal the applet sends Apple Events to, a probe
 // takes the Automation prompt: macOS asks for permission on the applet's
@@ -419,9 +460,9 @@ func handlerScript(executable, terminal, shell string) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		open = fmt.Sprintf("\tif installed(%s) then\n%s\n\telse\n\t\tset theCommand to %s\n%s\n\tend if",
-			appleScriptString(id), indent(open), fallback, indent(openBlock(appleTerminal)))
-		handlers = installedHandler(t.binary)
+		open = fmt.Sprintf("\tset theTerminalCommand to %s\n\tif installed(%s) then\n%s\n\telse\n\t\topenInTerminal(theTerminalCommand)\n\tend if",
+			fallback, appleScriptString(id), indent(open))
+		handlers = "\non openInTerminal(theCommand)\n" + openBlock(appleTerminal) + "\nend openInTerminal\n" + t.handlers + installedHandler
 	}
 	ids := make([]string, 0, len(linkChars))
 	for _, r := range linkChars {
@@ -480,19 +521,11 @@ end commandFor
 %[6]s`, open, appleScriptString(executable), appleScriptString(scheme+"://"), strings.Join(ids, ", "), command, handlers), nil
 }
 
-// installedHandler is the installed handler of the applet, which reports
-// whether the application with bundleID is installed, and with binary, a
-// path in its bundle, whether that file exists. exists application id raises
-// an error for a missing app rather than answering false, so a failed lookup
-// counts as not installed. name is answered locally, without launching the
-// app or sending it an event.
-//
-// With binary it also holds appPath, the path of the app's bundle, ending in
-// /. Launch Services answers it through NSWorkspace: AppleScript's path to
-// application id may launch the app and wait for it.
-func installedHandler(binary string) string {
-	if binary == "" {
-		return `
+// installedHandler reports whether the application with bundleID is
+// installed. exists application id raises an error for a missing app rather
+// than answering false, so a failed lookup counts as not installed. name is
+// answered locally, without launching the app or sending it an event.
+const installedHandler = `
 on installed(bundleID)
 	try
 		name of application id bundleID
@@ -502,30 +535,6 @@ on installed(bundleID)
 	end try
 end installed
 `
-	}
-	return fmt.Sprintf(`
-on installed(bundleID)
-	try
-		name of application id bundleID
-		(POSIX file (appPath(bundleID) & %s)) as alias
-		return true
-	on error
-		return false
-	end try
-end installed
-
-on appPath(bundleID)
-	set thePath to do shell script "/usr/bin/osascript -l JavaScript -e " & quoted form of %s & " " & quoted form of bundleID
-	if thePath is "" then error "not installed"
-	return thePath
-end appPath
-`, appleScriptString(binary), appleScriptString(appPathScript))
-}
-
-// appPathScript prints the path of the app with the bundle id in its first
-// argument, ending in /, or nothing when no app has it. It is one line, since
-// the applet's source goes to osacompile line by line.
-const appPathScript = `function run(argv) { ObjC.import("AppKit"); const app = $.NSWorkspace.sharedWorkspace.URLForApplicationWithBundleIdentifier(argv[0]); return app.isNil() ? "" : app.path.js + "/"; }`
 
 // openBlock is the part of the applet that opens a window in terminal id
 // running theCommand: the probe for a terminal the applet sends Apple Events

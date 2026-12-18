@@ -11,52 +11,13 @@ on open location theURL
 		display alert "Bits CLI" message "Bits CLI isn't installed anymore." as warning giving up after 10
 		return
 	end if
+	set theTerminalCommand to "'/Users/me/My \"Tools\"/bits' deep-link -- " & quoted form of theURL
 	if installed("com.github.wez.wezterm") then
 		try
 			do shell script theCommand
 		end try
 	else
-		set theCommand to "'/Users/me/My \"Tools\"/bits' deep-link -- " & quoted form of theURL
-		set wasRunning to running of application id "com.apple.Terminal"
-		try
-			tell application id "com.apple.Terminal" to count windows
-		on error number errNum
-			if errNum is not in {-1743, -1712, -600, -609} then return
-			delay 1
-			try
-				tell application id "com.apple.Terminal" to count windows
-			on error number errNum
-				if errNum is -1743 then
-					activate
-					display alert "Bits CLI" message "Allow Bits CLI URL Handler to control Terminal in System Settings → Privacy & Security → Automation." as warning giving up after 10
-				end if
-				return
-			end try
-		end try
-		tell application id "com.apple.Terminal"
-			activate
-			set reuse to false
-			if not wasRunning then
-				repeat 30 times
-					try
-						if (count of windows) = 1 then
-							if (count of tabs of window 1) = 1 then
-								if not (busy of tab 1 of window 1) then
-									set reuse to my idleShell(processes of tab 1 of window 1)
-								end if
-							end if
-						end if
-					end try
-					if reuse then exit repeat
-					delay 0.1
-				end repeat
-			end if
-			if reuse then
-				do script theCommand in window 1
-			else
-				do script theCommand
-			end if
-		end tell
+		openInTerminal(theTerminalCommand)
 	end if
 end open location
 
@@ -94,6 +55,49 @@ on commandFor(theURL)
 	end repeat
 	return "/usr/bin/open -n -b com.github.wez.wezterm --args start -- '/bin/zsh' '-l' '-i' '-c' " & quoted form of ("'/Users/me/My \"Tools\"/bits' deep-link -- " & quoted form of theURL & "; exec '/bin/zsh' -l")
 end commandFor
+
+on openInTerminal(theCommand)
+	set wasRunning to running of application id "com.apple.Terminal"
+	try
+		tell application id "com.apple.Terminal" to count windows
+	on error number errNum
+		if errNum is not in {-1743, -1712, -600, -609} then return
+		delay 1
+		try
+			tell application id "com.apple.Terminal" to count windows
+		on error number errNum
+			if errNum is -1743 then
+				activate
+				display alert "Bits CLI" message "Allow Bits CLI URL Handler to control Terminal in System Settings → Privacy & Security → Automation." as warning giving up after 10
+			end if
+			return
+		end try
+	end try
+	tell application id "com.apple.Terminal"
+		activate
+		set reuse to false
+		if not wasRunning then
+			repeat 30 times
+				try
+					if (count of windows) = 1 then
+						if (count of tabs of window 1) = 1 then
+							if not (busy of tab 1 of window 1) then
+								set reuse to my idleShell(processes of tab 1 of window 1)
+							end if
+						end if
+					end if
+				end try
+				if reuse then exit repeat
+				delay 0.1
+			end repeat
+		end if
+		if reuse then
+			do script theCommand in window 1
+		else
+			do script theCommand
+		end if
+	end tell
+end openInTerminal
 
 on installed(bundleID)
 	try
