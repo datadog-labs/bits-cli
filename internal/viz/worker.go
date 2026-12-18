@@ -1,0 +1,332 @@
+package viz
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"slices"
+	"sync/atomic"
+	"time"
+
+	"github.com/datadog-labs/bits-cli/internal/assistant"
+)
+
+const (
+	// browserLoadTimeout bounds a local still: restore, tab, app and capture.
+	browserLoadTimeout = 90 * time.Second
+	// snapshotTimeout bounds a Datadog snapshot. It counts from the load's
+	// slot, so a queued snapshot does not time out.
+	snapshotTimeout = 2 * time.Minute
+)
+
+// Reasons a view shows when it fails.
+const (
+	cannotShow    = "This view can't be shown here."
+	expiredReason = "The visualization session expired."
+)
+
+// tab is one browser tab hosting a view's app; *cdpTab implements it.
+type tab interface {
+	present(ctx context.Context, app assistant.AppPayload, theme Theme) error
+	snapshot(ctx context.Context, settle time.Duration) ([]byte, error)
+	close()
+}
+
+// browserTabs opens views' tabs in one browser, until close; *chromium
+// implements it.
+type browserTabs interface {
+	open(lifetime, startup context.Context, theme Theme, tools toolCaller) (tab, error)
+	close()
+}
+
+// outcome is how a worker's task ended; the actor turns it into a Phase or a
+// fallback.
+type outcome uint8
+
+const (
+	shown       outcome = iota // the report's frame is the view's new still
+	canceled                   // Drop or Close interrupted the task
+	failed                     // reason says why; retrying will not help
+	retryable                  // reason says why; it may pass later
+	noBrowser                  // Chromium cannot run here
+	noSnapshots                // Datadog refused to create snapshots
+	unshown                    // this route cannot show the view
+)
+
+// outcomeError ends a task with a known outcome.
+type outcomeError struct {
+	outcome outcome
+	reason  string
+}
+
+func (e *outcomeError) Error() string { return cmp.Or(e.reason, "visualization not shown") }
+
+var errUnshown = &outcomeError{outcome: unshown}
+
+// classify turns a task's error into its outcome.
+func classify(err error) (outcome, string) {
+	var known *outcomeError
+	var start *startError
+	switch {
+	case errors.As(err, &known):
+		return known.outcome, known.reason
+	case errors.Is(err, context.Canceled):
+		return canceled, ""
+	case errors.Is(err, context.DeadlineExceeded):
+		return retryable, "Visualization timed out."
+	case browserCannotRun(err):
+		return noBrowser, ""
+	case errors.As(err, &start):
+		return retryable, "The browser could not start."
+	}
+	return retryable, "Visualization could not be loaded."
+}
+
+// route is what draws a view's still.
+type route uint8
+
+const (
+	routeBrowser  route = iota // the app in a local Chromium tab
+	routeSnapshot              // a Datadog snapshot of its chart
+)
+
+type taskKind uint8
+
+const (
+	taskLoad  taskKind = iota // draw a still on route, from a new tab
+	taskEvict                 // close the tab
+)
+
+// task is one job for a view's worker.
+type task struct {
+	kind    taskKind
+	ctx     context.Context // Drop and Close cancel it
+	route   route
+	request Request // the payload to show, and the theme to draw it in
+	expired bool    // the app's relay answered gone
+	backend Backend
+	tabs    browserTabs // routeBrowser
+}
+
+// report ends a task.
+type report struct {
+	from    *worker
+	outcome outcome
+	reason  string
+	frame   *Snapshot             // shown: the view's new still
+	app     *assistant.AppPayload // a payload a restore or relay expiry changed
+	gone    string                // a relay handle the server reported gone
+}
+
+// worker runs one view's tasks off the actor, one at a time, and owns its
+// tab. Closing in ends it, and it closes the tab.
+type worker struct {
+	id       ViewID
+	in       chan task       // one task per report: sends never block
+	reports  chan<- report   // the actor's
+	lifetime context.Context // tabs live until the client closes
+	tab      tab             // nil without a tab
+	relay    string          // the relay handle the tab's tools use; "" for direct MCP
+	gone     atomic.Bool     // the relay answered gone, as the tab's tool calls set
+}
+
+func newWorker(id ViewID, lifetime context.Context, reports chan<- report) *worker {
+	return &worker{id: id, in: make(chan task, 1), reports: reports, lifetime: lifetime}
+}
+
+func (w *worker) run() {
+	defer w.closeTab()
+	for t := range w.in {
+		r := w.do(t)
+		if t.ctx.Err() != nil {
+			w.closeTab()
+			r = report{outcome: canceled}
+		}
+		r.from = w
+		w.reports <- r
+	}
+}
+
+func (w *worker) do(t task) report {
+	switch t.kind {
+	case taskLoad:
+		w.closeTab()
+		if t.route == routeSnapshot {
+			return w.loadSnapshot(t)
+		}
+		return w.loadBrowser(t)
+	case taskEvict:
+		w.closeTab()
+	}
+	return report{}
+}
+
+func (w *worker) closeTab() {
+	if w.tab == nil {
+		return
+	}
+	w.tab.close() // waits for the tab's tool calls
+	w.tab, w.relay = nil, ""
+	w.gone.Store(false)
+}
+
+// loadBrowser shows the app in a new tab and captures it. A tab that showed
+// nothing is closed.
+func (w *worker) loadBrowser(t task) report {
+	ctx, cancel := context.WithTimeout(t.ctx, browserLoadTimeout)
+	defer cancel()
+	var (
+		app      assistant.AppPayload
+		restored *assistant.AppPayload
+		tools    toolCaller
+		err      error
+	)
+	if t.request.LegacyWidget != nil {
+		if t.backend.CallLegacyTool == nil {
+			return reportError(errUnshown, nil)
+		}
+		tools = t.backend.CallLegacyTool
+	} else {
+		app, restored, tools, err = w.prepare(ctx, t)
+		if err != nil {
+			return reportError(err, restored)
+		}
+	}
+	opened, err := t.tabs.open(w.lifetime, ctx, t.request.Theme, tools)
+	if err != nil {
+		return reportError(err, restored)
+	}
+	w.tab, w.relay = opened, app.RelayHandle
+	if t.request.LegacyWidget != nil {
+		app, err = fetchLegacyWidget(ctx, t.backend.CallLegacyTool, t.request.LegacyWidget)
+	}
+	if err == nil {
+		err = opened.present(ctx, app, t.request.Theme)
+	}
+	var data []byte
+	if err == nil {
+		data, err = opened.snapshot(ctx, snapshotSettleDelay)
+	}
+	if w.gone.Load() {
+		// A frame can draw its own error once the relay expired.
+		return w.expired(t.request, app, restored)
+	}
+	var frame *Snapshot
+	if err == nil {
+		frame, err = NewSnapshot(data)
+	}
+	if err != nil {
+		w.closeTab()
+		return reportError(err, restored)
+	}
+	return report{outcome: shown, frame: frame, app: restored}
+}
+
+// prepare finds the app to present and the route of its tool calls through its
+// relay session, restoring a saved app that has none.
+func (w *worker) prepare(ctx context.Context, t task) (app assistant.AppPayload, restored *assistant.AppPayload, tools toolCaller, err error) {
+	r := t.request
+	app = r.App
+	if len(app.Result) == 0 || app.RelayHandle == "" || t.expired {
+		if !r.CanRestore() {
+			return app, nil, nil, errUnshown
+		}
+		if app, err = restoreApp(ctx, t.backend.API, r); err != nil {
+			return app, nil, nil, err
+		}
+		restored = &app
+		if app.RelayHandle == "" {
+			return app, restored, nil, errUnshown
+		}
+	}
+	return app, restored, w.relayTools(t.backend.API, app.RelayHandle), nil
+}
+
+// relayTools sends the tab's tool calls through the app's relay session, and
+// notes when the server reports it gone.
+func (w *worker) relayTools(api API, handle string) toolCaller {
+	return func(ctx context.Context, name string, arguments json.RawMessage) (json.RawMessage, error) {
+		result, err := api.CallAppTool(ctx, handle, name, arguments)
+		if errors.Is(err, assistant.ErrGone) {
+			w.gone.Store(true)
+		}
+		return result, err
+	}
+}
+
+// expired closes the tab of an app whose relay the server reported gone. A
+// saved app may restore a new session; another loses only its relay, so a
+// snapshot of its chart can stand in.
+func (w *worker) expired(r Request, app assistant.AppPayload, restored *assistant.AppPayload) report {
+	gone := w.relay
+	w.closeTab()
+	if r.CanRestore() {
+		return report{outcome: retryable, reason: expiredReason, app: restored, gone: gone}
+	}
+	app.RelayHandle = ""
+	return report{outcome: unshown, app: &app, gone: gone}
+}
+
+// loadSnapshot renders the view's chart as a Datadog snapshot, restoring a
+// saved app first to find it.
+func (w *worker) loadSnapshot(t task) report {
+	ctx, cancel := context.WithTimeout(t.ctx, snapshotTimeout)
+	defer cancel()
+	r := t.request
+	var chart *assistant.Chart
+	var restored *assistant.AppPayload
+	if r.LegacyWidget != nil {
+		chart = r.LegacyWidget.Chart(time.Now())
+	} else {
+		chart = r.App.Summary().Chart
+		if len(r.App.Result) == 0 && r.CanRestore() {
+			app, err := restoreApp(ctx, t.backend.API, r)
+			if err != nil {
+				return reportError(err, nil)
+			}
+			restored = &app
+			chart = cmp.Or(app.Summary().Chart, chart)
+		}
+	}
+	if chart == nil {
+		return report{outcome: unshown, app: restored}
+	}
+	data, err := renderSnapshot(ctx, t.backend.API, *chart, t.request.Theme.Dark)
+	if err != nil {
+		return reportError(err, restored)
+	}
+	frame, err := NewSnapshot(data)
+	if err != nil {
+		return report{outcome: retryable, reason: "Datadog returned an unreadable image.", app: restored}
+	}
+	return report{outcome: shown, frame: frame, app: restored}
+}
+
+func reportError(err error, restored *assistant.AppPayload) report {
+	o, reason := classify(err)
+	return report{outcome: o, reason: reason, app: restored}
+}
+
+// restoreApp reopens a saved app with a new relay session.
+func restoreApp(ctx context.Context, api API, r Request) (assistant.AppPayload, error) {
+	app, err := api.RestoreApp(ctx, r.ConversationID, r.MessageID)
+	if err != nil {
+		return assistant.AppPayload{}, restoreError(err)
+	}
+	if app.ResourceURI != DatavizURI || len(app.Result) == 0 {
+		return assistant.AppPayload{}, &outcomeError{outcome: failed, reason: "Datadog did not return a renderable view."}
+	}
+	return app, nil
+}
+
+// restoreError keeps the server's reason when it refuses: the view is gone,
+// or this login may no longer see its data.
+func restoreError(err error) error {
+	refused := []error{assistant.ErrForbidden, assistant.ErrNotFound, assistant.ErrConflict, assistant.ErrGone, assistant.ErrBadRequest}
+	var api *assistant.APIError
+	if errors.As(err, &api) && slices.ContainsFunc(refused, func(e error) bool { return errors.Is(err, e) }) {
+		return &outcomeError{outcome: failed, reason: cmp.Or(api.Detail, api.Title, "This view can no longer be opened.")}
+	}
+	return err
+}

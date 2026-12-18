@@ -9,7 +9,7 @@
     />
     <title>Dataviz MCP Host</title>
     <style>
-      /* Structural reset — predictable layout inside WKWebView */
+      /* Structural reset — predictable layout inside the headless viewport */
       * {
         margin: 0;
         padding: 0;
@@ -29,7 +29,6 @@
         height: 100%;
         overflow: hidden;
         opacity: 0;
-        transition: opacity 0.3s ease;
       }
       .iframe-container.visible {
         opacity: 1;
@@ -49,111 +48,50 @@
         id="app-frame"
         src="{{FRAME_SRC}}"
         sandbox="allow-scripts allow-same-origin"
-        allow="clipboard-read; clipboard-write"
         allowtransparency="true"
       ></iframe>
     </div>
 
     <script nonce="{{CSP_NONCE}}">
       const PROTOCOL_VERSION = '2026-01-26';
+      const MAX_BRIDGE_MESSAGE_BYTES = 32 * 1024 * 1024;
 
-      const DEBUG = {{DEBUG}};
-      const HEADLESS = {{HEADLESS}};
-      // Bidirectional transport (stdio) gates host capabilities that need a
-      // reply path back to the iframe. Unidirectional (hooks) leaves them off.
-      const BIDIRECTIONAL = {{BIDIRECTIONAL}};
-      function debug(...args) {
-          if (DEBUG) console.log('[MCP-HOST]', ...args);
-      }
-      function debugError(...args) {
-          console.error('[MCP-HOST ERROR]', ...args);
-      }
-
-      // ── Native Bridge ──
-      //
-      // All messages between the host and native (Swift) are JSON-RPC 2.0.
-      // The host forwards iframe messages as-is when possible, and
-      // constructs JSON-RPC notifications for host-originated events
-      // (theme changes, shutdown).
-
-      function hasNativeBridge() {
-          return !!(window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.nativeBridge);
-      }
+      // ── Native Bridge (CDP Runtime.addBinding) ──
 
       function sendToNative(msg) {
-          if (!hasNativeBridge()) {
-              debug('sendToNative: bridge not available, skipping');
-              return;
-          }
-          debug('sendToNative:', msg.method || 'response');
-          try {
-              window.webkit.messageHandlers.nativeBridge.postMessage(JSON.stringify(msg));
-          } catch (e) {
-              debugError('sendToNative failed:', e);
-          }
+          if (typeof window.nativeBridge !== 'function') return;
+          const serialized = JSON.stringify(msg);
+          if (serialized.length > MAX_BRIDGE_MESSAGE_BYTES) return;
+          window.nativeBridge(serialized);
       }
 
-      // ── Native → JS Callbacks (called by Swift via evalJs) ──
+      // ── Host → JS Callbacks (called via CDP Runtime.evaluate) ──
 
+      // The app applies the new theme and background in place. Before it
+      // initializes, the change only updates the context ui/initialize sends.
       function handleThemeChanged(payload) {
-          if (!payload || !payload.theme) {
-              debugError('handleThemeChanged: missing theme in payload');
-              return;
-          }
-          debug('Theme changed to:', payload.theme);
+          if (!payload || !payload.theme) return;
           theme = payload.theme;
-
+          if (typeof payload.background === 'string') {
+              backgroundColor = payload.background || 'transparent';
+          }
           if (isInitialized) {
               sendNotification('ui/notifications/host-context-changed', getHostContext());
           }
-      }
-
-      function handleDisplayModeChanged(payload) {
-          if (!payload || !payload.mode) {
-              debugError('handleDisplayModeChanged: missing mode in payload');
-              return;
-          }
-          debug('Display mode changed to:', payload.mode);
-          displayMode = payload.mode;
-
-          if (isInitialized) {
-              sendNotification('ui/notifications/host-context-changed', getHostContext());
-          }
-      }
-
-      function handleFixedHeightChanged(payload) {
-          if (!payload || typeof payload.hasFixedHeight !== 'boolean') {
-              debugError('handleFixedHeightChanged: missing hasFixedHeight in payload');
-              return;
-          }
-          debug('Fixed height changed, hasFixedHeight:', payload.hasFixedHeight);
-          hasFixedHeight = payload.hasFixedHeight;
-
-          if (isInitialized) {
-              sendNotification('ui/notifications/host-context-changed', getHostContext());
-          }
-      }
-
-      function handleWindowFocusChanged(payload) {
-          if (!payload || typeof payload.focused !== 'boolean') {
-              debugError('handleWindowFocusChanged: missing focused in payload');
-              return;
-          }
-          debug('Window focus changed:', payload.focused);
       }
 
       let isInitialized = false;
-      let theme = 'dark';
-      let displayMode = 'inline';
-      let hasFixedHeight = false;
+      let theme = {{THEME}};
+      let backgroundColor = {{BACKGROUND_COLOR}};
       let toolInfo = null;
 
       const frame = document.getElementById('app-frame');
       // May be redirected by the time the iframe loads, so it is refreshed
       // from the first trusted message received (see isTrustedOrigin below).
-      let frameOrigin = new URL('{{FRAME_SRC}}').origin;
+      let frameOrigin = new URL({{FRAME_SRC_JS}}).origin;
 
       const TRUSTED_DOMAIN_SUFFIXES = {{TRUSTED_DOMAIN_SUFFIXES}};
+      const TRUSTED_HOSTS = {{TRUSTED_HOSTS}};
 
       function isTrustedOrigin(origin) {
           let url;
@@ -163,52 +101,48 @@
               return false;
           }
           if (url.protocol !== 'https:') return false;
+          const host = url.hostname.toLowerCase();
+          if (TRUSTED_HOSTS.includes(host)) return true;
           return TRUSTED_DOMAIN_SUFFIXES.some(
-              (suffix) => url.hostname === suffix.slice(1) || url.hostname.endsWith(suffix)
+              (suffix) => host === suffix.slice(1) || host.endsWith(suffix)
           );
       }
 
       // ── Host Context ──
 
+      // The view is always inline. Its height is a maximum, never fixed, so
+      // the app keeps reporting its content size for the viewport to fit.
       function getHostContext() {
           return {
               ...(toolInfo ? { toolInfo: toolInfo } : {}),
               theme: theme,
-              displayMode: displayMode,
-              availableDisplayModes: ['inline', 'fullscreen'],
-              containerDimensions: hasFixedHeight
-                  ? { width: frame.clientWidth, height: frame.clientHeight }
-                  : { width: frame.clientWidth, maxHeight: frame.clientHeight },
+              displayMode: 'inline',
+              availableDisplayModes: ['inline'],
+              containerDimensions: { width: frame.clientWidth, maxHeight: frame.clientHeight },
               userAgent: navigator.userAgent,
               safeAreaInsets: {
                 top: 0,
-                left: HEADLESS ? 0 : 16,
-                right: HEADLESS ? 0 : 16,
+                left: 0,
+                right: 0,
                 bottom: 0
               },
               platform: 'desktop',
-              ...(HEADLESS ? { 'datadog/presentation': { hideChrome: true } } : {}),
-              ...(HEADLESS ? { styles: { variables: { '--color-background-primary': 'transparent' } } } : {}),
+              'datadog/presentation': { padding: 'sm' },
+              // Charts from inline tools otherwise collapse into a pill a still cannot open.
+              'datadog/inline-chart-presentation': 'expanded',
+              styles: { variables: { '--color-background-primary': backgroundColor } },
           };
       }
 
       // ── Message Sending (host → iframe) ──
 
+      // Go names the tool once; the host keeps it in every later context.
       function sendToApp(msg) {
-          debug('sendToApp:', msg.method || 'response');
           if (msg.method === 'ui/notifications/host-context-changed' && msg.params && msg.params.toolInfo) {
               toolInfo = msg.params.toolInfo;
               msg = { jsonrpc: '2.0', method: msg.method, params: getHostContext() };
           }
-          if (!frame.contentWindow) {
-              debugError('frame.contentWindow is null!');
-              return;
-          }
-          try {
-              frame.contentWindow.postMessage(msg, frameOrigin);
-          } catch (e) {
-              debugError('postMessage failed:', e);
-          }
+          frame.contentWindow.postMessage(msg, frameOrigin);
       }
 
       function sendNotification(method, params) {
@@ -229,7 +163,7 @@
           const msg = event.data;
           if (!msg || msg.jsonrpc !== '2.0') return;
 
-          const { id, method, params } = msg;
+          const { id, method } = msg;
           switch (method) {
               // ── Handled locally by the host ──
 
@@ -238,14 +172,18 @@
                       protocolVersion: PROTOCOL_VERSION,
                       hostCapabilities: {
                           openLinks: {},
-                          ...(BIDIRECTIONAL ? { serverTools: {} } : {}),
+                          serverTools: {},
                       },
                       hostInfo: {
-                          name: '{{HOST_NAME}}',
-                          version: '{{HOST_VERSION}}',
+                          name: {{HOST_NAME}},
+                          version: {{HOST_VERSION}},
                       },
                       hostContext: getHostContext(),
                   });
+                  return;
+
+              case 'ui/request-display-mode':
+                  sendResponse(id, { mode: 'inline' });
                   return;
 
               // ── Handled locally + forwarded to native ──
@@ -256,13 +194,6 @@
                       document.querySelector('.iframe-container').classList.add('visible');
                   }
                   break;
-
-              case 'ui/request-display-mode':
-                  if (params && params.mode) {
-                      displayMode = params.mode;
-                  }
-                  sendResponse(id, { mode: displayMode });
-                  break;
           }
 
           // Forward the original JSON-RPC message to native as-is.
@@ -270,7 +201,6 @@
       }
 
       function shutdown(reason) {
-          debugError('Shutdown:', reason);
           sendToNative({
             jsonrpc: '2.0',
             method: 'ui/shutdown',
@@ -281,9 +211,8 @@
       // ── Initialization ──
 
       window.addEventListener('message', handleMessage);
-      debug('MCP Host initialized');
 
-      // Cold WebKit/CDN loads need more time before the native host watchdog.
+      // Cold Chromium/CDN loads need more time before the host watchdog.
       const INIT_TIMEOUT_MS = 30_000;
       frame.addEventListener('error', () => {
           shutdown('Failed to load MCP app: ' + frame.src);
@@ -296,7 +225,6 @@
 
       const resizeObserver = new ResizeObserver(() => {
           if (isInitialized) {
-              debug('Container resized:', frame.clientWidth, 'x', frame.clientHeight);
               sendNotification('ui/notifications/host-context-changed', getHostContext());
           }
       });

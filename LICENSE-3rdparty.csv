@@ -19,12 +19,15 @@ github.com/charmbracelet/x/exp/slice,https://github.com/charmbracelet/x,MIT,"Cop
 github.com/charmbracelet/x/term,https://github.com/charmbracelet/x,MIT,"Copyright (c) 2023 Charmbracelet, Inc."
 github.com/charmbracelet/x/termios,https://github.com/charmbracelet/x,MIT,"Copyright (c) 2023 Charmbracelet, Inc."
 github.com/charmbracelet/x/windows,https://github.com/charmbracelet/x,MIT,"Copyright (c) 2023 Charmbracelet, Inc."
+github.com/chromedp/cdproto,https://github.com/chromedp/cdproto,MIT,Copyright (c) 2016-2026 Kenneth Shaw
+github.com/chromedp/chromedp,https://github.com/chromedp/chromedp,MIT,Copyright (c) 2016-2026 Kenneth Shaw
 github.com/clipperhouse/displaywidth,https://github.com/clipperhouse/displaywidth,MIT,Copyright (c) 2025 Matt Sherman
 github.com/clipperhouse/uax29/v2,https://github.com/clipperhouse/uax29,MIT,Copyright (c) 2020 Matt Sherman
 github.com/coder/acp-go-sdk,https://github.com/coder/acp-go-sdk,Apache-2.0,"Copyright 2025 Coder Technologies, Inc."
 github.com/danieljoos/wincred,https://github.com/danieljoos/wincred,MIT,Copyright (c) 2014 Daniel Joos
 github.com/dlclark/regexp2/v2,https://github.com/dlclark/regexp2,MIT,Copyright (c) Doug Clark
 github.com/git-pkgs/gitignore,https://github.com/git-pkgs/gitignore,MIT,Copyright (c) 2026 Andrew Nesbitt
+github.com/go-json-experiment/json,https://github.com/go-json-experiment/json,BSD-3-Clause,Copyright (c) 2020 The Go Authors. All rights reserved.
 github.com/godbus/dbus/v5,https://github.com/godbus/dbus,BSD-2-Clause,"Copyright (c) 2013, Georg Reinke (<guelfey at gmail dot com>), Google"
 github.com/gofrs/flock,https://github.com/gofrs/flock,BSD-3-Clause,"Copyright (c) 2018-2025, The Gofrs; Copyright (c) 2015-2020, Tim Heckman"
 github.com/golang-jwt/jwt/v5,https://github.com/golang-jwt/jwt,MIT,Copyright (c) 2012 Dave Grijalva; Copyright (c) 2021 golang-jwt maintainers

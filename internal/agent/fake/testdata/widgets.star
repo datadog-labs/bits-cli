@@ -3,8 +3,9 @@
 
 Only assistant messages are faked. Charts render as Datadog snapshots of the
 get_widget payload inside each app's result or from the legacy definition.
-ddviz can render legacy charts with a Bits login that has read-only MCP
-access. The fake opens no relay session for apps. See saved() for real apps.
+Without BITS_VIZ=snapshot, the local browser renders legacy charts with a
+Bits login that has read-only MCP access. The fake opens no relay session for
+apps. See saved() for real apps.
 CPU metrics depend on the account; an empty chart is not necessarily a failure.
 
 Payloads match the backend's mcp_app content: the title lives inside the
@@ -38,7 +39,7 @@ def _chart(definition, id="", from_s=0, to_s=0):
 def saved(message):
     """A real app the assistant saved, at message in the conversation given by
     --conversation. Opening it restores it from Datadog, with a live relay
-    session, so ddviz loads its real data:
+    session, so the local browser loads its real data:
       BITS_FAKE_BACKEND=1 bits --conversation CONVERSATION_ID
       load("widgets.star", "saved"); saved("MESSAGE_ID")
     """

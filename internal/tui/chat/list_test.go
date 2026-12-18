@@ -1573,7 +1573,7 @@ func TestWidgetViewAnimatesAfterTurnAndIsClickable(t *testing.T) {
 	list.SetItems([]agent.Block{{ID: id, Kind: assistant.KindApp, Complete: true, App: &assistant.AppPayload{}}})
 	list.SetRunning(false)
 
-	view := WidgetView{Image: graphics.Image{Columns: 40, Rows: 8}, Loading: "Rendering", Action: WidgetOpen}
+	view := WidgetView{Image: graphics.Image{Columns: 40, Rows: 8}, Loading: "Rendering", Action: WidgetWeb}
 	list.SetWidgetViews(map[agent.BlockID]WidgetView{id: view})
 	list.SetRunning(true)
 	if !list.HasAnimated() || list.Working() {
@@ -1593,7 +1593,7 @@ func TestWidgetViewAnimatesAfterTurnAndIsClickable(t *testing.T) {
 		n := 0
 		for y := range 20 {
 			for x := range 60 {
-				if hit, ok := list.LinkAt(x, y); ok && hit.Action == WidgetOpen {
+				if hit, ok := list.LinkAt(x, y); ok && hit.Action == WidgetWeb {
 					n++
 				}
 			}

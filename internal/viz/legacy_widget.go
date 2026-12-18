@@ -9,12 +9,14 @@ import (
 	"github.com/datadog-labs/bits-cli/internal/assistant"
 )
 
-// NOTE: Keep direct MCP for legacy charts while they still open in ddviz.
-// Legacy messages supply a definition without a tool result or a relay session.
-func (c *localClient) fetchLegacyWidget(ctx context.Context, widget *assistant.LegacyWidget) (assistant.AppPayload, Status) {
+// fetchLegacyWidget asks direct MCP for a legacy chart's tool result.
+//
+// NOTE: Legacy messages supply a definition without a tool result or a relay
+// session: the direct, read-only MCP route renders them.
+func fetchLegacyWidget(ctx context.Context, call toolCaller, widget *assistant.LegacyWidget) (assistant.AppPayload, error) {
 	chart := widget.Chart(time.Now())
-	if chart == nil || c.callLegacyTool == nil {
-		return assistant.AppPayload{}, notShown
+	if chart == nil || call == nil {
+		return assistant.AppPayload{}, errUnshown
 	}
 	args := struct {
 		Definition json.RawMessage `json:"widget_definition"`
@@ -32,20 +34,20 @@ func (c *localClient) fetchLegacyWidget(ctx context.Context, widget *assistant.L
 	}
 	input, err := json.Marshal(args)
 	if err != nil {
-		return assistant.AppPayload{}, failure(err)
+		return assistant.AppPayload{}, err
 	}
 	const name = "get_widget"
-	raw, err := c.callLegacyTool(ctx, name, input)
+	raw, err := call(ctx, name, input)
 	if err != nil {
-		return assistant.AppPayload{}, failure(err)
+		return assistant.AppPayload{}, err
 	}
 	var result struct {
 		IsError           bool            `json:"isError"`
 		StructuredContent json.RawMessage `json:"structuredContent"`
 	}
 	if json.Unmarshal(raw, &result) != nil || result.IsError || len(result.StructuredContent) == 0 || string(result.StructuredContent) == "null" {
-		return assistant.AppPayload{}, Status{Phase: Failed, Reason: "Datadog did not return a renderable widget.", Retry: RetryNotUseful}
+		return assistant.AppPayload{}, &outcomeError{outcome: failed, reason: "Datadog did not return a renderable widget."}
 	}
 	// Only the frame's presentation fields are needed for this direct result.
-	return assistant.AppPayload{ToolName: name, ToolInput: input, Result: raw}, Status{Phase: Succeeded}
+	return assistant.AppPayload{ToolName: name, ToolInput: input, Result: raw}, nil
 }

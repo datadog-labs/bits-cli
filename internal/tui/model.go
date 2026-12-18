@@ -20,7 +20,6 @@ import (
 	statusview "github.com/datadog-labs/bits-cli/internal/tui/status"
 	"github.com/datadog-labs/bits-cli/internal/tui/styles"
 	"github.com/datadog-labs/bits-cli/internal/update"
-	"github.com/datadog-labs/bits-cli/internal/viz"
 	"github.com/datadog-labs/bits-cli/internal/workspace"
 )
 
@@ -66,8 +65,9 @@ type Config struct {
 	Catalog   cards.Catalog
 	Attention AttentionSource
 	Skills    SkillsLister
-	// Visualization renders widgets; nil leaves them as links to the web app.
-	Visualization viz.Client
+	// Visualization shows widgets, and the model closes it; nil leaves them
+	// as links to the web app.
+	Visualization Visualizer
 	Tools         *agent.ToolSet
 	ToolUI        *tools.UI
 	// Commands runs the commands the assistant leaves in the background; nil
@@ -299,6 +299,9 @@ func (m *Model) configure(c Config) {
 	m.attentionSource = c.Attention
 	m.skills = c.Skills
 	m.widgets.client = c.Visualization
+	if c.Visualization != nil {
+		m.widgets.mode = c.Visualization.Mode()
+	}
 	m.tools = c.Tools
 	m.toolUI = c.ToolUI
 	m.backgroundCommands.source = c.Commands

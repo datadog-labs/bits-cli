@@ -18,7 +18,6 @@ type WidgetAction uint8
 
 const (
 	WidgetNone         WidgetAction = iota
-	WidgetOpen                      // open the interactive panel
 	WidgetRetry                     // retry a failed preview
 	WidgetWeb                       // open the web sandbox
 	WidgetConversation              // open the conversation in Datadog
@@ -26,7 +25,6 @@ const (
 
 // widgetSuffix shows the action attached to the title.
 var widgetSuffix = map[WidgetAction]string{
-	WidgetOpen:         " ⧉",
 	WidgetRetry:        " · Retry",
 	WidgetWeb:          " ↗",
 	WidgetConversation: " · " + conversationLinkLabel,

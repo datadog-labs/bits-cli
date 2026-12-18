@@ -1,34 +1,69 @@
-// Package viz renders Datadog views without exposing viewer or auth details.
+// Package viz shows Datadog views, MCP apps and legacy charts, as terminal
+// pictures, without exposing the browser or credentials to callers.
 package viz
 
 import (
 	"bytes"
-	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"image/png"
-	"slices"
+	"time"
 
 	"github.com/datadog-labs/bits-cli/internal/assistant"
 )
 
-// DatavizURI is the only app resource ddviz hosts.
+// DatavizURI is the only app resource the local browser hosts.
 const DatavizURI = "ui://apps/dataviz"
+
+// Mode is what a client can show. It only degrades: Browser, then
+// Snapshots once Chromium cannot run, then Links once Datadog refuses
+// snapshots.
+type Mode uint8
+
+const (
+	Browser   Mode = iota // local Chromium stills of apps; snapshots of charts it cannot host
+	Snapshots             // Datadog snapshots of charts
+	Links                 // no pictures: every view is a link
+)
+
+// Shows reports whether a client in mode m works on r, so a caller can
+// reserve space before the first event. A view it shows may still fail.
+func (m Mode) Shows(r Request) bool {
+	chart := r.Summary().Chart != nil
+	if r.LegacyWidget != nil {
+		return m != Links && chart
+	}
+	app := r.App
+	if app.ResourceURI != DatavizURI {
+		return false
+	}
+	switch m {
+	case Browser:
+		return chart || len(app.Result) > 0 && app.RelayHandle != "" || r.CanRestore()
+	case Snapshots:
+		return chart || len(app.Result) == 0 && r.CanRestore()
+	case Links:
+	}
+	return false
+}
+
+// ViewID names one view for the life of a Client. The caller picks it; 0 is
+// never a view.
+type ViewID uint64
+
+// Theme is the terminal surface a view matches.
+type Theme struct {
+	Dark       bool
+	Background string // CSS color for --color-background-primary; "" is transparent
+}
 
 // Request borrows one app or legacy widget read-only.
 type Request struct {
-	App          assistant.AppPayload
-	LegacyWidget *assistant.LegacyWidget
-	// ConversationID and MessageID locate a saved app for RestoreApp.
-	ConversationID, MessageID string
-	Dark                      bool // for snapshots, matching the terminal; ddviz follows macOS
-}
-
-func (r Request) valid() bool {
-	if r.App.ResourceURI != DatavizURI {
-		return false
-	}
-	return len(r.App.Result) > 0 || r.CanRestore()
+	App                       assistant.AppPayload
+	LegacyWidget              *assistant.LegacyWidget
+	ConversationID, MessageID string // locate a saved app for RestoreApp
+	Theme                     Theme
 }
 
 // CanRestore reports whether the server saved the app and supplied its identity.
@@ -36,77 +71,50 @@ func (r Request) CanRestore() bool {
 	return r.App.Restorable && r.ConversationID != "" && r.MessageID != ""
 }
 
-// Phase includes transient controller states and terminal client outcomes.
+// Summary is the title and chart of r's payload: the legacy widget's own
+// when it has one.
+func (r Request) Summary() assistant.ViewSummary {
+	if w := r.LegacyWidget; w != nil {
+		return assistant.ViewSummary{Title: w.Title, Chart: w.Chart(time.Now())}
+	}
+	return r.App.Summary()
+}
+
+// Phase is where a view stands.
 type Phase uint8
 
 const (
-	Idle Phase = iota
-	Loading
-	Succeeded
-	Unavailable
-	Failed
-	Canceled
+	Loading   Phase = iota // a still is on its way; the last Frame, if any, stays until replaced
+	Still                  // the last Frame is current
+	Failed                 // Reason says why; Retry would not help
+	Retryable              // Reason says why; Retry may succeed
 )
 
-type RetryAdvice uint8
-
-const (
-	RetryNotUseful RetryAdvice = iota
-	RetryAllowed
-)
-
-type Status struct {
-	Phase  Phase
-	Reason string
-	Retry  RetryAdvice
+// State is one view as the client last left it.
+type State struct {
+	Phase   Phase
+	Reason  string                // for Failed and Retryable only
+	Summary assistant.ViewSummary // of the payload the view shows now, restored or not
 }
 
-type Availability struct {
-	Available bool
-	Reason    string
+// Event is one update. Events for a view arrive in order, and an undelivered
+// event is replaced by a newer one, which keeps the last Frame.
+type Event struct {
+	View  ViewID
+	Mode  Mode // the client's mode once this happened
+	State State
+	Frame *Snapshot // new pixels, or nil when they did not change
 }
 
-// Result is the outcome of an operation. App carries the updated payload
-// when an operation restores the app or drops its expired relay.
-type Result struct {
-	Status Status
-	Image  *Snapshot
-	App    *assistant.AppPayload
-}
-
-// Client is safe for concurrent use. Implementations own their resources, but
-// not the injected API. Close cancels and joins viewer work.
-// Render and Open return only terminal statuses, never Idle or Loading.
-type Client interface {
-	Render(context.Context, Request) Result
-	// Open succeeds when presentation is requested, without waiting for panel
-	// closure. Preview-only clients report Unavailable.
-	Open(context.Context, Request) Result
-	// Interactive reports, before any operation, whether Open can present a panel.
-	Interactive() bool
-	Close() error
-}
-
-// Snapshot is an immutable PNG and its presentation metadata.
-// Consumers must treat the encoded bytes as read-only.
+// Snapshot is an immutable PNG. Consumers must not modify PNG().
 type Snapshot struct {
-	png         []byte
-	width       int
-	height      int
-	interactive Availability
+	png           []byte
+	width, height int
 }
 
-// PNG returns the encoded image without copying. Callers must not modify it.
-func (s *Snapshot) PNG() []byte {
-	return s.png
-}
-
-func (s *Snapshot) Width() int                { return s.width }
-func (s *Snapshot) Height() int               { return s.height }
-func (s *Snapshot) Interactive() Availability { return s.interactive }
-
-// NewSnapshot validates and copies a PNG so the snapshot can be safely shared.
-func NewSnapshot(data []byte, interactive Availability) (*Snapshot, error) {
+// NewSnapshot validates and copies a PNG of at most 8192 px a side and
+// 16 Mpx.
+func NewSnapshot(data []byte) (*Snapshot, error) {
 	config, err := png.DecodeConfig(bytes.NewReader(data))
 	if err != nil {
 		return nil, err
@@ -117,46 +125,39 @@ func NewSnapshot(data []byte, interactive Availability) (*Snapshot, error) {
 	if _, err := png.Decode(bytes.NewReader(data)); err != nil {
 		return nil, err
 	}
-
-	return &Snapshot{
-		png:         append([]byte(nil), data...),
-		width:       config.Width,
-		height:      config.Height,
-		interactive: interactive,
-	}, nil
+	return &Snapshot{png: append([]byte(nil), data...), width: config.Width, height: config.Height}, nil
 }
 
-// restorer reopens saved apps; *assistant.Client implements it.
-type restorer interface {
+// PNG returns the encoded image without copying.
+func (s *Snapshot) PNG() []byte { return s.png }
+func (s *Snapshot) Width() int  { return s.width }
+func (s *Snapshot) Height() int { return s.height }
+
+// API reaches the Assistant; *assistant.Client implements it. The server
+// decides which tools an app may call.
+type API interface {
 	RestoreApp(ctx context.Context, conversationID, messageID string) (assistant.AppPayload, error)
+	CallAppTool(ctx context.Context, relayHandle, name string, arguments json.RawMessage) (json.RawMessage, error)
+	RenderSnapshot(context.Context, assistant.SnapshotOptions) ([]byte, error)
 }
 
-// load returns the app to present, restoring a saved one first. The restored
-// app is also returned on its own, for the caller to keep.
-func load(ctx context.Context, api restorer, r Request) (assistant.AppPayload, *assistant.AppPayload, Status) {
-	if !r.valid() {
-		return assistant.AppPayload{}, nil, Status{Phase: Failed, Reason: "Request is invalid.", Retry: RetryNotUseful}
-	}
-	if len(r.App.Result) > 0 {
-		return r.App, nil, Status{Phase: Succeeded}
-	}
-	app, err := api.RestoreApp(ctx, r.ConversationID, r.MessageID)
-	if err != nil {
-		return assistant.AppPayload{}, nil, restoreFailure(err)
-	}
-	if !(Request{App: app}).valid() {
-		return assistant.AppPayload{}, nil, Status{Phase: Failed, Reason: "Datadog did not return a renderable view.", Retry: RetryNotUseful}
-	}
-	return app, &app, Status{Phase: Succeeded}
+// Backend is one login's access, which Config.Connect supplies.
+type Backend struct {
+	API API
+	// CallLegacyTool serves the direct, read-only MCP route of legacy charts;
+	// nil sends them to snapshots.
+	CallLegacyTool func(ctx context.Context, name string, arguments json.RawMessage) (json.RawMessage, error)
+	FrameURL       string   // the dataviz app over HTTPS; "" switches Browser to Snapshots
+	TrustedHosts   []string // exact hostnames trusted besides production suffixes
 }
 
-// restoreFailure keeps the server's reason when it refuses: the view is gone,
-// or this login may no longer see its data.
-func restoreFailure(err error) Status {
-	refused := []error{assistant.ErrForbidden, assistant.ErrNotFound, assistant.ErrConflict, assistant.ErrGone, assistant.ErrBadRequest}
-	var api *assistant.APIError
-	if errors.As(err, &api) && slices.ContainsFunc(refused, func(e error) bool { return errors.Is(err, e) }) {
-		return Status{Phase: Failed, Reason: cmp.Or(api.Detail, api.Title, "This view can no longer be opened."), Retry: RetryNotUseful}
-	}
-	return failure(err)
+// Config binds a client to one login. Recreate the client on account changes.
+type Config struct {
+	Mode Mode
+	// Connect runs once off the caller's goroutine before the first load,
+	// and again after a failure on Retry. It is never called after Close
+	// returns.
+	Connect     func(context.Context) (Backend, error)
+	BrowserPath string // an executable path or command name; "" discovers
+	Version     string
 }

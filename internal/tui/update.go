@@ -20,7 +20,6 @@ import (
 	"github.com/datadog-labs/bits-cli/internal/tui/chat"
 	conversationview "github.com/datadog-labs/bits-cli/internal/tui/conversations"
 	"github.com/datadog-labs/bits-cli/internal/tui/splash"
-	"github.com/datadog-labs/bits-cli/internal/viz"
 )
 
 // historyLoadTimeout bounds the conversation-history fetch on startup.
@@ -217,10 +216,8 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.FocusMsg, tea.BlurMsg, terminalTickMsg:
 		// Terminal events are handled above.
-	case viz.Completion:
-		if page := m.widgets.apply(msg); page != "" {
-			cmd = m.openBrowser(page, "")
-		}
+	case widgetEventMsg:
+		cmd = m.applyWidgetEvent(msg)
 	case uv.PrimaryDeviceAttributesEvent, tea.TerminalVersionMsg, uv.KittyGraphicsEvent, tea.ColorProfileMsg:
 		if m.terminal.observe(msg) && !m.widgets.closed {
 			cmd = m.terminal.images.Enqueue(splash.Transmit())
@@ -655,12 +652,11 @@ func (m *Model) finishLinkClick(msg tea.MouseReleaseMsg) tea.Cmd {
 		return tea.Batch(cmd, m.openEntityCard(hit))
 	}
 	if hit.Action != chat.WidgetNone {
-		action, page := m.widgets.click(hit)
-		if page != "" {
+		if page := m.widgets.click(hit); page != "" {
 			// The URL carries the whole widget: too long to echo as a notice.
-			action = m.openBrowser(page, "")
+			return tea.Batch(cmd, m.openBrowser(page, ""))
 		}
-		return tea.Batch(cmd, action)
+		return cmd
 	}
 	return tea.Batch(cmd, m.openBrowser(hit.URL, "Opened link in your browser"))
 }

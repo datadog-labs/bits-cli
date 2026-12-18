@@ -46,11 +46,13 @@ notices, disclosure, tool grouping, questions, follow-up suggestions
 
 For visualizations, run `BITS_FAKE_BACKEND=1 BITS_VIZ=snapshot` and load
 `widgets.star`. Only assistant messages are faked: rendering still requires a
-stored Bits login with snapshot access. ddviz can render legacy charts with
-a Bits login that has read-only MCP access. The fake opens no app relay session.
+stored Bits login with snapshot access. Without `BITS_VIZ=snapshot`, the local
+browser renders legacy charts with a Bits login that has read-only MCP access.
+The fake opens no app relay session.
 
-To see a real app in ddviz, pass a real conversation to `--conversation`: the
-fake opens it empty, and `saved()` shows the app saved at one of its messages.
+To see a real app in the local browser, pass a real conversation to
+`--conversation`: the fake opens it empty, and `saved()` shows the app saved at
+one of its messages.
 Opening the app restores it from Datadog with a live relay session, so its
 tool calls and data are real. The ids come from a conversation where the
 assistant answered with an app (`BITS_PROFILE=web_ui`).
