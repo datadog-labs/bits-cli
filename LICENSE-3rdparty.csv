@@ -1,6 +1,7 @@
 Component,Origin,License,Copyright
 charm.land/bubbles/v2,https://github.com/charmbracelet/bubbles,MIT,"Copyright (c) 2020-2026 Charmbracelet, Inc."
 charm.land/bubbletea/v2,https://github.com/charmbracelet/bubbletea,MIT,"Copyright (c) 2020-2026 Charmbracelet, Inc."
+charm.land/cvt,https://github.com/charmbracelet/cvt,Apache-2.0,"Copyright 2026 Charmbracelet, Inc."
 charm.land/glamour/v2,https://github.com/charmbracelet/glamour,MIT,"Copyright (c) 2019-2023 Charmbracelet, Inc"
 charm.land/lipgloss/v2,https://github.com/charmbracelet/lipgloss,MIT,"Copyright (c) 2021-2026 Charmbracelet, Inc."
 github.com/MakeNowJust/heredoc,https://github.com/MakeNowJust/heredoc,MIT,Copyright (c) 2014-2019 TSUYUSATO Kitsune
@@ -15,6 +16,7 @@ github.com/charmbracelet/colorprofile,https://github.com/charmbracelet/colorprof
 github.com/charmbracelet/ultraviolet,https://github.com/charmbracelet/ultraviolet,MIT,"Copyright (c) 2025 Charmbracelet, Inc"
 github.com/charmbracelet/x/ansi,https://github.com/charmbracelet/x,MIT,"Copyright (c) 2023 Charmbracelet, Inc."
 github.com/charmbracelet/x/exp/golden,https://github.com/charmbracelet/x,MIT,"Copyright (c) 2023 Charmbracelet, Inc."
+github.com/charmbracelet/x/exp/ordered,https://github.com/charmbracelet/x,MIT,"Copyright (c) 2023 Charmbracelet, Inc."
 github.com/charmbracelet/x/exp/slice,https://github.com/charmbracelet/x,MIT,"Copyright (c) 2023 Charmbracelet, Inc."
 github.com/charmbracelet/x/term,https://github.com/charmbracelet/x,MIT,"Copyright (c) 2023 Charmbracelet, Inc."
 github.com/charmbracelet/x/termios,https://github.com/charmbracelet/x,MIT,"Copyright (c) 2023 Charmbracelet, Inc."
