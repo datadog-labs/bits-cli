@@ -32,6 +32,10 @@
     "origin": "https://github.com/charmbracelet/bubbletea",
     "reason": "charm.land is a vanity domain, so the origin cannot be derived from the module path"
   },
+  "charm.land/cvt": {
+    "origin": "https://github.com/charmbracelet/cvt",
+    "reason": "charm.land is a vanity domain, so the origin cannot be derived from the module path"
+  },
   "charm.land/glamour/v2": {
     "origin": "https://github.com/charmbracelet/glamour",
     "reason": "charm.land is a vanity domain, so the origin cannot be derived from the module path"
