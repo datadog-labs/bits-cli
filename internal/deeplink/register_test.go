@@ -12,6 +12,7 @@ import (
 	"syscall"
 	"testing"
 
+	"github.com/datadog-labs/bits-cli/internal/config"
 	"github.com/gofrs/flock"
 )
 
@@ -142,12 +143,12 @@ func TestEnsure(t *testing.T) {
 				}
 			}
 			if tc.rawPrev != "" {
-				if err := writeFile(path, []byte(tc.rawPrev)); err != nil {
+				if err := config.WriteFile(path, []byte(tc.rawPrev)); err != nil {
 					t.Fatal(err)
 				}
 			}
 			if tc.corrupt {
-				if err := writeFile(path, []byte("{")); err != nil {
+				if err := config.WriteFile(path, []byte("{")); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -189,7 +190,7 @@ func TestEnsure(t *testing.T) {
 			if got := loadStamp(path); got != tc.want {
 				t.Fatalf("stamp = %+v, want %+v", got, tc.want)
 			}
-			if leftovers, err := filepath.Glob(filepath.Join(dir, ".deeplink-*.tmp")); err != nil || len(leftovers) > 0 {
+			if leftovers, err := filepath.Glob(filepath.Join(dir, ".deeplink.json-*.tmp")); err != nil || len(leftovers) > 0 {
 				t.Fatalf("temporary files = %v, %v", leftovers, err)
 			}
 		})
@@ -275,7 +276,7 @@ func TestEnsureReportsRepeatedWriteFailureOnce(t *testing.T) {
 					return entry, []byte("[Desktop Entry]\n"), "", nil
 				},
 				install: func(_ context.Context, target string, data []byte) (bool, error) {
-					return true, writeFile(target, data)
+					return true, config.WriteFile(target, data)
 				},
 			}
 			err := ensure(context.Background(), dir, "/usr/local/bin/bits", "/usr/local/bin/bits", "", h)
