@@ -14,9 +14,9 @@ import (
 )
 
 const (
-	// handlerVersion changes whenever desktopEntry or installHandler does, so
-	// existing installations register again.
-	handlerVersion = 2
+	// Stays at 1 until registration is on by default; bump only when the
+	// generated handler changes after that.
+	handlerVersion = 1
 	desktopFile    = "datadog-bits-cli-url-handler.desktop"
 )
 
@@ -91,22 +91,34 @@ func applicationsDir() (string, error) {
 // Terminal=true lets glib, KDE and xdg-open pick the terminal, where a wrapper
 // command would add a second layer of quoting.
 //
+// TryExec makes launchers that check it, such as KDE's, ignore the entry once
+// bits is removed; glib already skips an entry whose Exec program is missing.
+//
 // NOTE: older upstream xdg-open (without Debian's #964877 change), used with
 // no desktop environment, ignores Terminal=true, so links open without a
 // terminal and fail.
+//
+// NOTE: KDE applies TryExec only when ksycoca rebuilds, which removing the
+// binary does not trigger, and the generic fallbacks of xdg-mime and
+// xdg-open ignore TryExec.
 func desktopEntry(executable string) (string, error) {
 	exe, err := execArg(executable)
 	if err != nil {
 		return "", err
 	}
+	// TryExec is a plain string value, not a command line, so only
+	// backslashes need escaping; glib would otherwise reject the value on an
+	// unknown escape such as \b, or decode \s as a space.
+	tryExec := strings.ReplaceAll(executable, `\`, `\\`)
 	return fmt.Sprintf(`[Desktop Entry]
 Type=Application
 Name=Bits CLI
+TryExec=%s
 Exec=%s deep-link %%u
 Terminal=true
 NoDisplay=true
 MimeType=x-scheme-handler/%s;
-`, exe, scheme), nil
+`, tryExec, exe, scheme), nil
 }
 
 // execReserved are the characters the Desktop Entry spec requires quoting in
