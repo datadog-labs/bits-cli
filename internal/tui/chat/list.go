@@ -582,7 +582,7 @@ func (l *List) itemAtRow(y int) (int, int, bool) {
 }
 
 // WidgetImageAt returns the painted widget image under a transcript viewport
-// cell. The image sits centered under the widget's title row.
+// cell. The image sits under the widget's title row, if any.
 func (l *List) WidgetImageAt(x, y int) (WidgetImageHit, bool) {
 	idx, row, ok := l.itemAtRow(y)
 	if !ok {
@@ -594,7 +594,11 @@ func (l *List) WidgetImageAt(x, y int) (WidgetImageHit, bool) {
 		return WidgetImageHit{}, false
 	}
 	columns := min(v.Image.Columns, l.width)
-	hit := WidgetImageHit{BlockID: item.id, Col: x - (l.width-columns)/2, Row: row - 1, Columns: columns, Rows: v.Image.Rows}
+	header := 0
+	if v.hasHeader() {
+		header = 1
+	}
+	hit := WidgetImageHit{BlockID: item.id, Col: x - widgetLeft(l.width, columns), Row: row - header, Columns: columns, Rows: v.Image.Rows}
 	if hit.Col < 0 || hit.Col >= hit.Columns || hit.Row < 0 || hit.Row >= hit.Rows {
 		return WidgetImageHit{}, false
 	}
