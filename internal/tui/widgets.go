@@ -277,7 +277,7 @@ func (w *widgets) sync(images *graphics.Queue, list *chat.List, inline bool, the
 	// session, so the transcript scrolls without mid-scroll frames.
 	w.leaveMoved(list)
 	live := make(map[agent.BlockID]bool)
-	cellAspect := g.CellAspect()
+	fileTransport, cellAspect := g.FileTransport(), g.CellAspect()
 	// A second pass catches a widget that a resized box moved into view.
 	for range 2 {
 		blocks, visible := list.Widgets()
@@ -289,7 +289,7 @@ func (w *widgets) sync(images *graphics.Queue, list *chat.List, inline bool, the
 			live[block.ID] = true
 			e, cmd := w.entry(images, block, conversationID, theme)
 			cmds = append(cmds, cmd)
-			view, cmd := w.view(images, e, inline, visible[block.ID], list.Width(), list.Height(), cellAspect)
+			view, cmd := w.view(images, e, inline, visible[block.ID], fileTransport, list.Width(), list.Height(), cellAspect)
 			cmds = append(cmds, cmd)
 			views[block.ID] = view
 		}
@@ -328,7 +328,7 @@ func (w *widgets) webAction(e *widgetEntry, summary assistant.ViewSummary) chat.
 	return chat.WidgetNone
 }
 
-func (w *widgets) view(images *graphics.Queue, e *widgetEntry, inline, visible bool, width, height int, cellAspect float64) (chat.WidgetView, tea.Cmd) {
+func (w *widgets) view(images *graphics.Queue, e *widgetEntry, inline, visible, fileTransport bool, width, height int, cellAspect float64) (chat.WidgetView, tea.Cmd) {
 	summary := e.summary()
 	view := chat.WidgetView{Title: summary.Title}
 	if e.request.LegacyWidget != nil {
@@ -394,7 +394,7 @@ func (w *widgets) view(images *graphics.Queue, e *widgetEntry, inline, visible b
 			if w.mode == viz.Browser {
 				defaultAspect = widgetBrowserAspect
 			}
-			view.Image, draw = e.place(e.frame, width, rows, cellAspect, defaultAspect, visible)
+			view.Image, draw = e.place(e.frame, width, rows, cellAspect, defaultAspect, visible, fileTransport)
 			cmd = images.Enqueue(draw)
 		}
 	}
@@ -542,7 +542,7 @@ func (w *widgets) drop(id agent.BlockID) (graphics.Image, bool) {
 // wide. When visible, it stores a new frame under the view's image ID, which
 // replaces the pixels in place, or only re-places a stored one whose size
 // changed. Without pixels the box is reserved at its final size.
-func (e *widgetEntry) place(frame *viz.Snapshot, width, height int, cellAspect, defaultAspect float64, visible bool) (graphics.Image, tea.Cmd) {
+func (e *widgetEntry) place(frame *viz.Snapshot, width, height int, cellAspect, defaultAspect float64, visible, fileTransport bool) (graphics.Image, tea.Cmd) {
 	aspect := defaultAspect
 	if frame != nil {
 		aspect = float64(frame.Height()) / float64(frame.Width())
@@ -574,6 +574,9 @@ func (e *widgetEntry) place(frame *viz.Snapshot, width, height int, cellAspect, 
 	e.image, e.stored = box, frame
 	if resized {
 		return box, box.Place()
+	}
+	if fileTransport {
+		return box, box.TransmitFile(frame.PNG())
 	}
 	return box, box.Transmit(frame.PNG())
 }

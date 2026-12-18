@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -12,6 +13,8 @@ import (
 	"image/png"
 	"math"
 	"net/url"
+	"os"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -1041,6 +1044,64 @@ func TestLiveFramesDrawInPlace(t *testing.T) {
 	rest := still(t, e.view, timeseries.Summary())
 	if raw := deliver(m, rest); e.stored != rest.Frame || !strings.Contains(raw, fmt.Sprintf("a=T,f=100,t=d,U=1,q=1,i=%d,", box.ID)) {
 		t.Fatalf("the chart at rest was not stored: %.80q", raw)
+	}
+}
+
+// When the terminal supports local file reads, stills (initial load, theme
+// redraw, and rest still) transmit via t=t just like live frames, while a
+// box-only resize keeps using a=p without rewriting pixels.
+func TestStillsUseFileTransport(t *testing.T) {
+	m, client, e, _ := liveModel(t)
+	dir := t.TempDir()
+	terminalEnv(t, map[string]string{
+		"TERM":   "xterm-kitty",
+		"TMPDIR": dir,
+		"TMP":    dir,
+		"TEMP":   dir,
+	})
+	m.terminal.graphics = graphics.Detection{}
+	m.terminal.graphics.Query()
+	m.terminal.graphics.Observe(uv.KittyGraphicsEvent{Options: kitty.Options{ID: graphics.ProbeID}, Payload: []byte("OK")}, 42)
+	m.terminal.graphics.Observe(uv.KittyGraphicsEvent{Options: kitty.Options{ID: graphics.FileProbeID}, Payload: []byte("OK")}, 42)
+	m.terminal.graphics.ObserveTerminalVersion("kitty(0.46.2)")
+	m.terminal.graphics.ObserveDeviceAttributes()
+
+	wantMedium := "t=t"
+	if runtime.GOOS == "windows" {
+		wantMedium = "t=d"
+	}
+	wantHeader := fmt.Sprintf("a=T,f=100,%s,U=1,q=1,i=%d,", wantMedium, e.image.ID)
+
+	// Theme redraw still uses file transport.
+	rethemed := still(t, e.view, timeseries.Summary())
+	raw := deliver(m, rethemed)
+	if !strings.Contains(raw, wantHeader) {
+		t.Fatalf("still transmission = %.120q, want %q", raw, wantHeader)
+	}
+	if runtime.GOOS != "windows" {
+		payload := raw[strings.LastIndexByte(raw, ';')+1 : strings.Index(raw, "\x1b\\")]
+		path, err := base64.StdEncoding.DecodeString(payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := os.ReadFile(string(path))
+		if err != nil || !bytes.Equal(got, rethemed.Frame.PNG()) {
+			t.Fatalf("still temp file mismatch: err=%v len=%d want=%d", err, len(got), len(rethemed.Frame.PNG()))
+		}
+	}
+
+	// Leaving a live session transmits its rest still via file transport too.
+	goLive(t, m, client)
+	deliver(m, liveEvent(t, e.view, 820, 450))
+	step(m, tea.MouseMotionMsg{X: 0, Y: m.frame.transcript.Max.Y - 1})
+	rest := still(t, e.view, timeseries.Summary())
+	if raw := deliver(m, rest); !strings.Contains(raw, wantHeader) {
+		t.Fatalf("rest still transmission = %.120q, want %q", raw, wantHeader)
+	}
+
+	// Resizing the terminal re-places the stored still with a=p, no t=t write.
+	if raw := step(m, tea.WindowSizeMsg{Width: 70, Height: 40}); strings.Contains(raw, "a=T") || !strings.Contains(raw, fmt.Sprintf("a=p,U=1,q=1,i=%d,", e.image.ID)) {
+		t.Fatalf("resize wrote %.120q, want a=p only", raw)
 	}
 }
 
