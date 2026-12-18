@@ -78,7 +78,7 @@ func barrier(t *testing.T, c *Client) []Event {
 // show streams frame on view 1's tab and waits until the reader took it.
 func show(t *testing.T, c *Client, tab *fakeTab, frame []byte) {
 	t.Helper()
-	tab.frames <- frame
+	tab.frames <- liveFrame{data: frame}
 	for {
 		ev := receive(t, c.Events())
 		if ev.View == 1 && ev.State.Phase == Live && ev.Frame != nil {
@@ -444,7 +444,7 @@ func TestTransparentFramesBeforeShown(t *testing.T) {
 	hover := Input{Kind: Move, X: 0.5, Y: 0.5}
 	c.Pointer(1, hover)
 	tab := receive(t, tabs.streams)
-	tab.frames <- imageBytes()
+	tab.frames <- liveFrame{data: imageBytes()}
 	const link = "https://app.datadoghq.com/dash/1"
 	tab.links <- link
 	for {
@@ -459,8 +459,8 @@ func TestTransparentFramesBeforeShown(t *testing.T) {
 	// A blank frame arriving after a non-blank one, before the reader takes
 	// either, must not coalesce over the non-blank frame.
 	want := opaque(4)
-	tab.frames <- want
-	tab.frames <- imageBytes()
+	tab.frames <- liveFrame{data: want}
+	tab.frames <- liveFrame{data: imageBytes()}
 	const link2 = "https://app.datadoghq.com/dash/2"
 	tab.links <- link2
 	var got *Snapshot
@@ -477,7 +477,7 @@ func TestTransparentFramesBeforeShown(t *testing.T) {
 		t.Fatalf("pre-shown frame = %+v, want non-blank frame preserved", got)
 	}
 	receive(t, tabs.inputs) // shown
-	tab.frames <- imageBytes()
+	tab.frames <- liveFrame{data: imageBytes()}
 	for {
 		ev := receive(t, c.Events())
 		if ev.View == 1 && ev.Frame != nil {
@@ -689,5 +689,42 @@ func TestPointerWhileRestingResumesLive(t *testing.T) {
 				t.Fatalf("resumed input = %+v, want %+v", in, rehover)
 			}
 		})
+	}
+}
+
+// SetLiveSize caps the screencast frame bounds passed to tab.stream, including
+// across rest and re-hover.
+func TestLiveSizeForwardedToStream(t *testing.T) {
+	prev := liveLinkGrace
+	liveLinkGrace = 0
+	t.Cleanup(func() { liveLinkGrace = prev })
+	tabs := liveTabs()
+	c := liveClient(t, tabs)
+
+	// Default (unset): 0x0 falls back to full 2x.
+	tab := goLive(t, c, tabs, Input{Kind: Move, X: 0.2, Y: 0.2})
+	if tab.maxWidth != 0 || tab.maxHeight != 0 {
+		t.Fatalf("default stream bounds = %dx%d, want 0x0", tab.maxWidth, tab.maxHeight)
+	}
+	c.Rest(1)
+	receive(t, tabs.inputs)
+	untilStill(t, c)
+
+	// Explicit bounds reach the next live session, and viewport metadata sets
+	// the delivered Snapshot dimensions independently of the capped PNG size.
+	c.SetLiveSize(1, 1200, 540)
+	tab = goLive(t, c, tabs, Input{Kind: Move, X: 0.4, Y: 0.5})
+	if tab.maxWidth != 1200 || tab.maxHeight != 540 {
+		t.Fatalf("capped stream bounds = %dx%d, want 1200x540", tab.maxWidth, tab.maxHeight)
+	}
+	tab.frames <- liveFrame{data: opaque(4), width: 2080, height: 646}
+	for {
+		ev := receive(t, c.Events())
+		if ev.View == 1 && ev.Frame != nil {
+			if ev.Frame.Width() != 2080 || ev.Frame.Height() != 646 {
+				t.Fatalf("capped frame dims = %dx%d, want 2080x646", ev.Frame.Width(), ev.Frame.Height())
+			}
+			break
+		}
 	}
 }

@@ -46,16 +46,19 @@ const (
 	cmdDrop
 	cmdRetry
 	cmdTheme
+	cmdLiveSize
 	cmdPointer
 	cmdRest
 )
 
 type command struct {
-	kind    commandKind
-	view    ViewID
-	request Request // cmdShow
-	theme   Theme   // cmdTheme
-	input   Input   // cmdPointer
+	kind      commandKind
+	view      ViewID
+	request   Request // cmdShow
+	theme     Theme   // cmdTheme
+	maxWidth  int     // cmdLiveSize
+	maxHeight int     // cmdLiveSize
+	input     Input   // cmdPointer
 }
 
 // New starts the client's actor. Nothing else runs until the first Show.
@@ -108,6 +111,12 @@ func (c *Client) Retry(id ViewID) { c.send(command{kind: cmdRetry, view: id}) }
 
 // SetTheme redraws id in t; a view that is not shown keeps t for later.
 func (c *Client) SetTheme(id ViewID, t Theme) { c.send(command{kind: cmdTheme, view: id, theme: t}) }
+
+// SetLiveSize caps id's live screencast frames to at most width x height
+// pixels; zero falls back to the full 2x viewport ceiling.
+func (c *Client) SetLiveSize(id ViewID, width, height int) {
+	c.send(command{kind: cmdLiveSize, view: id, maxWidth: width, maxHeight: height})
+}
 
 // Pointer starts id's live session, or feeds it in. Only a still the local
 // browser drew goes live, and only one view at a time: another live view
@@ -189,14 +198,16 @@ type view struct {
 	tab     bool  // holds one of the tabs; parked while work is idle
 	work    work
 	// route draws the load in flight, or drew the last frame.
-	route    route
-	cancel   context.CancelFunc // of the load or live session in flight
-	inflight bool               // a task was sent and its worker has not reported it done
-	queue    []task             // tasks waiting for the one in flight
-	shown    bool               // live: the reader took a live frame
-	pending  *Input             // live: hover waiting for workResting to finish
-	fallback *outcomeError      // the browser's outcome, which a snapshot may replace
-	worker   *worker
+	route     route
+	cancel    context.CancelFunc // of the load or live session in flight
+	inflight  bool               // a task was sent and its worker has not reported it done
+	queue     []task             // tasks waiting for the one in flight
+	shown     bool               // live: the reader took a live frame
+	pending   *Input             // live: hover waiting for workResting to finish
+	maxWidth  int                // live: screencast pixel cap, 0 = full 2x
+	maxHeight int
+	fallback  *outcomeError // the browser's outcome, which a snapshot may replace
+	worker    *worker
 }
 
 func (a *actor) run() {
@@ -245,6 +256,10 @@ func (a *actor) command(cmd command) {
 	case cmdTheme:
 		if v != nil {
 			a.setTheme(v, cmd.theme)
+		}
+	case cmdLiveSize:
+		if v != nil {
+			v.maxWidth, v.maxHeight = cmd.maxWidth, cmd.maxHeight
 		}
 	case cmdPointer:
 		if v != nil {
@@ -649,6 +664,7 @@ func (a *actor) goLive(v *view, in Input) {
 	a.emit(v, nil, "")
 	t := a.task(v, taskLive)
 	t.input = in
+	t.maxWidth, t.maxHeight = v.maxWidth, v.maxHeight
 	a.give(v, t)
 }
 

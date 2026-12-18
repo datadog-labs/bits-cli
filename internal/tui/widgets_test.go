@@ -34,16 +34,17 @@ import (
 // widgetTestClient records the calls the transcript makes. Its events are
 // closed: tests deliver each event with deliver.
 type widgetTestClient struct {
-	mode    viz.Mode
-	shown   []viz.ViewID
-	last    viz.Request // of the last Show
-	dropped []viz.ViewID
-	retried []viz.ViewID
-	themes  []viz.Theme
-	inputs  []viz.Input // every Pointer, for any view
-	rested  []viz.ViewID
-	events  chan viz.Event // optional; nil returns a closed channel
-	closed  bool
+	mode      viz.Mode
+	shown     []viz.ViewID
+	last      viz.Request // of the last Show
+	dropped   []viz.ViewID
+	retried   []viz.ViewID
+	themes    []viz.Theme
+	liveSizes []image.Point // every SetLiveSize, for any view
+	inputs    []viz.Input   // every Pointer, for any view
+	rested    []viz.ViewID
+	events    chan viz.Event // optional; nil returns a closed channel
+	closed    bool
 }
 
 func (c *widgetTestClient) Mode() viz.Mode { return c.mode }
@@ -57,6 +58,9 @@ func (c *widgetTestClient) Drop(id viz.ViewID)  { c.dropped = append(c.dropped, 
 func (c *widgetTestClient) Retry(id viz.ViewID) { c.retried = append(c.retried, id) }
 
 func (c *widgetTestClient) SetTheme(_ viz.ViewID, t viz.Theme) { c.themes = append(c.themes, t) }
+func (c *widgetTestClient) SetLiveSize(_ viz.ViewID, w, h int) {
+	c.liveSizes = append(c.liveSizes, image.Pt(w, h))
+}
 
 func (c *widgetTestClient) Pointer(_ viz.ViewID, in viz.Input) { c.inputs = append(c.inputs, in) }
 func (c *widgetTestClient) Rest(id viz.ViewID)                 { c.rested = append(c.rested, id) }
@@ -1049,6 +1053,7 @@ func TestLeaveRestsOnce(t *testing.T) {
 		"relayout":          func(t *testing.T, m *Model) { step(m, tea.WindowSizeMsg{Width: 60, Height: 40}) },
 		"too small":         func(t *testing.T, m *Model) { step(m, tea.WindowSizeMsg{Width: 100, Height: 4}) },
 		"cell aspect":       func(t *testing.T, m *Model) { step(m, uv.CellSizeEvent{Width: 10, Height: 22}) },
+		"cell pixel scale":  func(t *testing.T, m *Model) { step(m, uv.CellSizeEvent{Width: 16, Height: 32}) },
 		"exit card":         func(t *testing.T, m *Model) { m.openExitCard(); step(m, struct{}{}) },
 		"completion menu":   func(t *testing.T, m *Model) { m.editor.Update(tea.PasteMsg{Content: "/status"}); step(m, struct{}{}) },
 		"height shrinks": func(t *testing.T, m *Model) {
@@ -1217,4 +1222,29 @@ func TestWidgetSurfaceBackground(t *testing.T) {
 	if want := []viz.Theme{{Dark: false, Background: "#fdfdfe"}}; !slices.Equal(client.themes, want) {
 		t.Fatalf("themes = %+v, want %+v", client.themes, want)
 	}
+}
+
+// Going live passes the box's physical pixel bounds when cell size is known,
+// or 0x0 when unknown.
+func TestLiveSizeCap(t *testing.T) {
+	t.Run("unknown cell size defaults to 0x0", func(t *testing.T) {
+		m, client, _, _ := liveModel(t)
+		goLive(t, m, client)
+		if want := []image.Point{{0, 0}}; !slices.Equal(client.liveSizes, want) {
+			t.Fatalf("liveSizes = %+v, want %+v", client.liveSizes, want)
+		}
+	})
+	t.Run("known cell size caps to box pixels", func(t *testing.T) {
+		m, client, e, _ := liveModel(t)
+		step(m, uv.CellSizeEvent{Width: 12, Height: 24})
+		deliver(m, viz.Event{View: e.view, State: viz.State{Phase: viz.Still, Summary: timeseries.Summary()}, Frame: snapshotOf(t, 2080, 900)})
+		box := e.image
+		center := chartCell(t, m, box.Columns/2, box.Rows/2)
+		step(m, tea.MouseMotionMsg{X: center.X, Y: center.Y})
+		step(m, widgetDwellMsg{m.widgets.pointer})
+		want := []image.Point{{box.Columns * 12, box.Rows * 24}}
+		if !slices.Equal(client.liveSizes, want) {
+			t.Fatalf("liveSizes = %+v, want %+v", client.liveSizes, want)
+		}
+	})
 }
