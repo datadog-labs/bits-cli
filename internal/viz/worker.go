@@ -222,7 +222,7 @@ func (w *worker) theme(t task) report {
 	}
 	var frame *Snapshot
 	if err == nil {
-		frame, err = NewSnapshot(data, true)
+		frame, err = sizedPNG(data, true)
 	}
 	if err != nil {
 		w.closeTab()
@@ -256,7 +256,7 @@ func (w *worker) loadBrowser(t task) report {
 	}
 	var frame *Snapshot
 	if err == nil {
-		frame, err = NewSnapshot(data, true)
+		frame, err = sizedPNG(data, true)
 	}
 	if err != nil {
 		w.closeTab()

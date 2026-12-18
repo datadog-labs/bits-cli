@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"image"
+	"image/color"
 	"image/png"
 	"slices"
 	"sync"
@@ -455,7 +456,26 @@ func TestTransparentFramesBeforeShown(t *testing.T) {
 			break
 		}
 	}
-	show(t, c, tab, opaque(4))
+	// A blank frame arriving after a non-blank one, before the reader takes
+	// either, must not coalesce over the non-blank frame.
+	want := opaque(4)
+	tab.frames <- want
+	tab.frames <- imageBytes()
+	const link2 = "https://app.datadoghq.com/dash/2"
+	tab.links <- link2
+	var got *Snapshot
+	for {
+		ev := receive(t, c.Events())
+		if ev.View == 1 && ev.Frame != nil {
+			got = ev.Frame
+		}
+		if ev.Link == link2 {
+			break
+		}
+	}
+	if got == nil || !bytes.Equal(got.PNG(), want) {
+		t.Fatalf("pre-shown frame = %+v, want non-blank frame preserved", got)
+	}
 	receive(t, tabs.inputs) // shown
 	tab.frames <- imageBytes()
 	for {
@@ -466,6 +486,67 @@ func TestTransparentFramesBeforeShown(t *testing.T) {
 			}
 			return
 		}
+	}
+}
+
+func TestTransparentPNG(t *testing.T) {
+	nrgba := func(opaque bool) image.Image {
+		img := image.NewNRGBA(image.Rect(0, 0, 8, 4))
+		if opaque {
+			img.SetNRGBA(7, 3, color.NRGBA{R: 10, G: 20, B: 30, A: 1})
+		}
+		return img
+	}
+	paletted := func(opaque bool) image.Image {
+		img := image.NewPaletted(image.Rect(0, 0, 4, 4), color.Palette{color.NRGBA{A: 0}, color.NRGBA{R: 255, A: 255}})
+		if opaque {
+			img.SetColorIndex(3, 3, 1)
+		}
+		return img
+	}
+	nrgba64 := func(opaque bool) image.Image {
+		img := image.NewNRGBA64(image.Rect(0, 0, 4, 4))
+		if opaque {
+			img.SetNRGBA64(3, 3, color.NRGBA64{A: 1})
+		}
+		return img
+	}
+	for name, tc := range map[string]struct {
+		img  image.Image
+		want bool
+	}{
+		"nrgba transparent":    {nrgba(false), true},
+		"nrgba opaque":         {nrgba(true), false},
+		"paletted transparent": {paletted(false), true},
+		"paletted opaque":      {paletted(true), false},
+		"nrgba64 transparent":  {nrgba64(false), true},
+		"nrgba64 opaque":       {nrgba64(true), false},
+		"gray opaque":          {image.NewGray(image.Rect(0, 0, 4, 4)), false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var b bytes.Buffer
+			if err := png.Encode(&b, tc.img); err != nil {
+				t.Fatal(err)
+			}
+			got, err := transparentPNG(b.Bytes())
+			if err != nil || got != tc.want {
+				t.Fatalf("transparentPNG() = %v, %v, want %v, nil", got, err, tc.want)
+			}
+		})
+	}
+	// Strided sub-images must ignore opaque pixels outside their rect.
+	parent := image.NewNRGBA(image.Rect(0, 0, 10, 6))
+	parent.SetNRGBA(0, 0, color.NRGBA{R: 255, A: 255})
+	sub := parent.SubImage(image.Rect(2, 1, 7, 5))
+	if !imageTransparent(sub) {
+		t.Fatal("strided transparent sub-image reported opaque")
+	}
+	parent.SetNRGBA(6, 4, color.NRGBA{G: 255, A: 1})
+	if imageTransparent(sub) {
+		t.Fatal("strided opaque sub-image reported transparent")
+	}
+	if _, err := transparentPNG([]byte("not a png")); err == nil {
+		t.Fatal("transparentPNG accepted invalid PNG")
 	}
 }
 

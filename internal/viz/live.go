@@ -3,6 +3,7 @@ package viz
 import (
 	"bytes"
 	"context"
+	"image"
 	"image/png"
 	"log/slog"
 	"time"
@@ -176,7 +177,7 @@ func (w *worker) end() {
 	w.reports <- report{from: w, kind: reportEnded, gone: gone}
 }
 
-// frame forwards a screencast PNG. A new tab paints nothing until its chart
+// frame forwards a screencast PNG. A tab paints nothing until its chart
 // mounts: until the user sees a frame, blank ones keep the still.
 func (w *worker) frame(s *session, data []byte) {
 	f, err := sizedPNG(data, true)
@@ -363,13 +364,48 @@ func transparentPNG(data []byte) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	return imageTransparent(img), nil
+}
+
+func imageTransparent(img image.Image) bool {
+	switch img := img.(type) {
+	case *image.NRGBA:
+		return alphaZero(img.Pix, img.Stride, img.Rect.Dx(), img.Rect.Dy())
+	case *image.RGBA:
+		return alphaZero(img.Pix, img.Stride, img.Rect.Dx(), img.Rect.Dy())
+	}
 	b := img.Bounds()
 	for y := b.Min.Y; y < b.Max.Y; y++ {
 		for x := b.Min.X; x < b.Max.X; x++ {
 			if _, _, _, a := img.At(x, y).RGBA(); a != 0 {
-				return false, nil
+				return false
 			}
 		}
 	}
-	return true, nil
+	return true
+}
+
+func alphaZero(pix []byte, stride, width, height int) bool {
+	if width <= 0 || height <= 0 {
+		return true
+	}
+	rowBytes := width * 4
+	if stride == rowBytes {
+		pix = pix[:height*rowBytes]
+		for i := 3; i < len(pix); i += 4 {
+			if pix[i] != 0 {
+				return false
+			}
+		}
+		return true
+	}
+	for y := range height {
+		row := pix[y*stride : y*stride+rowBytes]
+		for i := 3; i < len(row); i += 4 {
+			if row[i] != 0 {
+				return false
+			}
+		}
+	}
+	return true
 }
