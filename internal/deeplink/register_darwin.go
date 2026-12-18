@@ -1,6 +1,7 @@
 package deeplink
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -33,14 +34,14 @@ const app = $.NSWorkspace.sharedWorkspace.URLForApplicationToOpenURL($.NSURL.URL
 app.isNil() ? "" : app.path.js;`
 )
 
-func linkTerminal() string { return terminalFor(os.Getenv("TERM_PROGRAM")) }
+func linkTerminal() string { return terminalFor(os.Getenv) }
 
 // prepareHandler returns the applet's source for executable and terminal, the
-// bundle in ~/Applications it is built into, and for iTerm2 the login shell
-// it runs bits through.
+// bundle in ~/Applications it is built into, and the login shell it runs bits
+// through, for terminals that run one.
 func prepareHandler(executable, terminal string) (string, []byte, string, error) {
 	var shell string
-	if terminal == iTerm2 {
+	if terminals[cmp.Or(terminal, appleTerminal)].loginShell {
 		shell = loginShell()
 	}
 	script, err := handlerScript(executable, terminal, shell)
@@ -54,11 +55,12 @@ func prepareHandler(executable, terminal string) (string, []byte, string, error)
 	return filepath.Join(home, "Applications", appName), []byte(script), shell, nil
 }
 
-// loginShell is the shell iTerm2 links run bits through: the account's login
-// shell, else SHELL, else the default, taking the first that validShell
-// accepts. Any lookup that fails moves on to the next.
+// loginShell is the shell links run bits through in iTerm2 and the terminals
+// started with open: the account's login shell, else SHELL, else the
+// default, taking the first that validShell accepts. Any lookup that fails
+// moves on to the next.
 //
-// NOTE: the lookup runs on every check of an iTerm2 registration, since
+// NOTE: the lookup runs on every check of such a registration, since
 // prepare runs before the stamp is compared.
 //
 // NOTE: prepare has no context; runTool's timeout bounds the lookup.

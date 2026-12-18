@@ -153,6 +153,86 @@ func TestBuildApp(t *testing.T) {
 	}
 }
 
+// The applets of terminals run with do shell script compile without the
+// terminal installed. Each still refuses bad links, and the command it builds
+// with AppleScript's own quoted form starts the terminal with the login
+// shell command that runs bits.
+func TestBuildLaunchApp(t *testing.T) {
+	root := t.TempDir()
+	// The paths cannot hold ', which loginParts refuses.
+	dir := filepath.Join(root, `"é" “q” ¬ «x» $(id) `+"`id`")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	exe := filepath.Join(dir, "bits")
+	loggingTool(t, exe)
+	login := filepath.Join(root, "login-shell")
+	loggingTool(t, login)
+	ctx := context.Background()
+	link := Build(Link{Conversation: id})
+	for _, tc := range launches {
+		script, err := handlerScript(exe, tc.terminal, login)
+		if err != nil {
+			t.Fatal(err)
+		}
+		app := filepath.Join(root, tc.terminal, appName)
+		// osacompile does not create the folder it writes the applet in.
+		if err := os.MkdirAll(filepath.Dir(app), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := buildApp(ctx, app, []byte(script)); err != nil {
+			t.Fatalf("build the %s applet: %v", tc.terminal, err)
+		}
+		for _, accepted := range []string{link, link + "&q=a%0Ab+c%27%24%28id%29&q=--&q=-e"} {
+			command, err := callApplet(app, "commandFor(item 2 of argv)", accepted)
+			if err != nil {
+				t.Fatalf("commandFor(%q): %v", accepted, err)
+			}
+			checkLoginCommand(t, launchCommand(t, command, tc.terminal, tc.args, login), exe, login, accepted)
+		}
+		for _, rejected := range []string{link + "&q=$(touch canary)", link + "&q='", link + "&q=a b", "https://open?conversation=" + id} {
+			if command, err := callApplet(app, "commandFor(item 2 of argv)", rejected); err == nil {
+				t.Errorf("%s commandFor(%q) = %q, want an error", tc.terminal, rejected, command)
+			}
+		}
+	}
+	// The applet falls back to Terminal when installed answers false, which
+	// it must do for a missing app rather than raise an error.
+	app := filepath.Join(root, kitty, appName)
+	for _, tc := range []struct{ id, want string }{{"com.example.none", "false"}, {appleTerminal, "true"}} {
+		if got, err := callApplet(app, "installed(item 2 of argv)", tc.id); err != nil || got != tc.want {
+			t.Errorf("installed(%q) = %q, %v; want %s", tc.id, got, err, tc.want)
+		}
+	}
+	// A Ghostty launch window is reused only when ps names its foreground
+	// process a shell. Ghostty's applet needs Ghostty to compile, so isShell
+	// is built alone.
+	app = filepath.Join(root, "isShell", appName)
+	if err := os.MkdirAll(filepath.Dir(app), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := buildApp(ctx, app, []byte(isShellHandler)); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ procName, want string }{
+		{"-zsh", "true"},
+		{"zsh", "true"},
+		{"/bin/zsh", "true"},
+		{"-/bin/bash", "true"},
+		{"/opt/homebrew/bin/fish", "true"},
+		{"vim", "false"},
+		{"/usr/bin/ssh", "false"},
+		{"-tcsh", "false"},
+		{"login", "false"},
+		{"-", "false"},
+		{"", "false"},
+	} {
+		if got, err := callApplet(app, "isShell(item 2 of argv)", tc.procName); err != nil || got != tc.want {
+			t.Errorf("isShell(%q) = %q, %v; want %s", tc.procName, got, err, tc.want)
+		}
+	}
+}
+
 // A chat with another config directory replacing the bundle holds its lock;
 // this one changes nothing and retries next time, without running any tool.
 func TestInstallHandlerBusyBundle(t *testing.T) {
