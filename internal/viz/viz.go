@@ -1,5 +1,6 @@
 // Package viz shows Datadog views, MCP apps and legacy charts, as terminal
-// pictures, without exposing the browser or credentials to callers.
+// pictures, and streams a chart live under the pointer, without exposing the
+// browser or credentials to callers.
 package viz
 
 import (
@@ -22,7 +23,7 @@ const DatavizURI = "ui://apps/dataviz"
 type Mode uint8
 
 const (
-	Browser   Mode = iota // local Chromium stills of apps; snapshots of charts it cannot host
+	Browser   Mode = iota // local Chromium stills, live charts and full apps; snapshots of charts it cannot host
 	Snapshots             // Datadog snapshots of charts
 	Links                 // no pictures: every view is a link
 )
@@ -86,6 +87,7 @@ type Phase uint8
 const (
 	Loading   Phase = iota // a still is on its way; the last Frame, if any, stays until replaced
 	Still                  // the last Frame is current
+	Live                   // the view streams under the pointer; Frames follow
 	Failed                 // Reason says why; Retry would not help
 	Retryable              // Reason says why; Retry may succeed
 )
@@ -97,24 +99,40 @@ type State struct {
 	Summary assistant.ViewSummary // of the payload the view shows now, restored or not
 }
 
-// Event is one update. Events for a view arrive in order, and an undelivered
-// event is replaced by a newer one, which keeps the last Frame.
+// Event is one update. Events for a view arrive in order. An undelivered
+// Frame is replaced by a newer one; a Link is never merged away.
 type Event struct {
 	View  ViewID
 	Mode  Mode // the client's mode once this happened
 	State State
 	Frame *Snapshot // new pixels, or nil when they did not change
+	Link  string    // a trusted page the user clicked to open, or ""
 }
 
 // Snapshot is an immutable PNG. Consumers must not modify PNG().
 type Snapshot struct {
 	png           []byte
 	width, height int
+	local         bool
 }
 
 // NewSnapshot validates and copies a PNG of at most 8192 px a side and
-// 16 Mpx.
-func NewSnapshot(data []byte) (*Snapshot, error) {
+// 16 Mpx. local says the local browser drew it.
+func NewSnapshot(data []byte, local bool) (*Snapshot, error) {
+	s, err := sizedPNG(data, local)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := png.Decode(bytes.NewReader(data)); err != nil {
+		return nil, err
+	}
+	s.png = append([]byte(nil), data...)
+	return s, nil
+}
+
+// sizedPNG checks a PNG's dimensions without decoding or copying its pixels,
+// for the browser's own frames.
+func sizedPNG(data []byte, local bool) (*Snapshot, error) {
 	config, err := png.DecodeConfig(bytes.NewReader(data))
 	if err != nil {
 		return nil, err
@@ -122,16 +140,17 @@ func NewSnapshot(data []byte) (*Snapshot, error) {
 	if config.Width > 8192 || config.Height > 8192 || config.Width*config.Height > 16<<20 {
 		return nil, errors.New("snapshot dimensions exceed limit")
 	}
-	if _, err := png.Decode(bytes.NewReader(data)); err != nil {
-		return nil, err
-	}
-	return &Snapshot{png: append([]byte(nil), data...), width: config.Width, height: config.Height}, nil
+	return &Snapshot{png: data, width: config.Width, height: config.Height, local: local}, nil
 }
 
 // PNG returns the encoded image without copying.
 func (s *Snapshot) PNG() []byte { return s.png }
 func (s *Snapshot) Width() int  { return s.width }
 func (s *Snapshot) Height() int { return s.height }
+
+// Local reports whether the local browser drew the pixels, so the view can
+// go live.
+func (s *Snapshot) Local() bool { return s.local }
 
 // API reaches the Assistant; *assistant.Client implements it. The server
 // decides which tools an app may call.

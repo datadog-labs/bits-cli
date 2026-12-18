@@ -29,7 +29,13 @@ const (
 // tab is one browser tab hosting a view's app; *cdpTab implements it.
 type tab interface {
 	present(ctx context.Context, app assistant.AppPayload, theme Theme) error
+	syncTheme(ctx context.Context, theme Theme) error
 	snapshot(ctx context.Context, settle time.Duration) ([]byte, error)
+	// stream screencasts the tab, once its frame was quiet for settle, until
+	// endStream.
+	stream(ctx context.Context, settle time.Duration) (liveFeed, error)
+	dispatch(ctx context.Context, in Input) error
+	endStream(ctx context.Context) error
 	close()
 }
 
@@ -46,7 +52,7 @@ type outcome uint8
 
 const (
 	shown       outcome = iota // the report's frame is the view's new still
-	canceled                   // Drop or Close interrupted the task
+	canceled                   // Drop, Close, or Rest while starting interrupted the task
 	failed                     // reason says why; retrying will not help
 	retryable                  // reason says why; it may pass later
 	noBrowser                  // Chromium cannot run here
@@ -95,26 +101,46 @@ type taskKind uint8
 
 const (
 	taskLoad  taskKind = iota // draw a still on route, from a new tab
+	taskTheme                 // redraw the tab's still in request.Theme, or switch a live tab to it
 	taskEvict                 // close the tab
+	taskLive                  // stream the tab, until taskRest
+	taskInput                 // dispatch input to the live tab
+	taskShown                 // the reader took a live frame: input reaches what the user sees
+	taskRest                  // end the live session and park the tab
 )
 
 // task is one job for a view's worker.
 type task struct {
 	kind    taskKind
-	ctx     context.Context // Drop and Close cancel it
+	ctx     context.Context // Drop and Close cancel it; Rest too while taskLive starts
 	route   route
 	request Request // the payload to show, and the theme to draw it in
 	expired bool    // the app's relay answered gone
 	backend Backend
-	tabs    browserTabs // routeBrowser
+	tabs    browserTabs // routeBrowser and taskLive
+	input   Input       // taskInput, and the pointer that started taskLive
 }
 
-// report ends a task.
+type reportKind uint8
+
+const (
+	reportDone  reportKind = iota // a task ended: the worker takes the next
+	reportFrame                   // a live frame
+	reportLink                    // a link the user clicked in the live tab
+	reportEnded                   // the live session ended on its own and closed its tab
+)
+
+// report ends a task, or tells of the live session between tasks.
 type report struct {
 	from    *worker
+	kind    reportKind
+	task    taskKind // reportDone: the task that ended
 	outcome outcome
 	reason  string
-	frame   *Snapshot             // shown: the view's new still
+	frame   *Snapshot             // shown: the view's new still; reportFrame: the live frame
+	theme   *Theme                // live frame or rest still: the theme syncTheme applied, if any
+	link    string                // reportLink
+	parked  bool                  // taskRest: the tab stays, rather than closed
 	app     *assistant.AppPayload // a payload a restore or relay expiry changed
 	gone    string                // a relay handle the server reported gone
 }
@@ -138,14 +164,23 @@ func newWorker(id ViewID, lifetime context.Context, reports chan<- report) *work
 func (w *worker) run() {
 	defer w.closeTab()
 	for t := range w.in {
-		r := w.do(t)
-		if t.ctx.Err() != nil {
-			w.closeTab()
-			r = report{outcome: canceled}
+		if t.kind == taskLive {
+			w.live(t)
+			continue
 		}
-		r.from = w
-		w.reports <- r
+		w.done(t, w.do(t))
 	}
+}
+
+// done reports t ended with r, or canceled, and returns what it reported.
+func (w *worker) done(t task, r report) report {
+	if t.ctx.Err() != nil {
+		w.closeTab()
+		r = report{outcome: canceled}
+	}
+	r.from, r.kind, r.task = w, reportDone, t.kind
+	w.reports <- r
+	return r
 }
 
 func (w *worker) do(t task) report {
@@ -156,10 +191,44 @@ func (w *worker) do(t task) report {
 			return w.loadSnapshot(t)
 		}
 		return w.loadBrowser(t)
+	case taskTheme:
+		if w.tab == nil {
+			// A live session that ended on its own closed the tab before
+			// the theme reached it.
+			return report{outcome: canceled}
+		}
+		return w.theme(t)
 	case taskEvict:
 		w.closeTab()
+	case taskLive, taskInput, taskShown, taskRest:
+		// run streams on taskLive; the others reach a session that ended on
+		// its own.
 	}
 	return report{}
+}
+
+// theme switches the app's theme in place, which keeps its state, and
+// captures it. A tab that fails is closed.
+func (w *worker) theme(t task) report {
+	ctx, cancel := context.WithTimeout(t.ctx, browserLoadTimeout)
+	defer cancel()
+	err := w.tab.syncTheme(ctx, t.request.Theme)
+	var data []byte
+	if err == nil {
+		data, err = w.tab.snapshot(ctx, themeSettle)
+	}
+	if w.gone.Load() {
+		return w.expired(t.request, t.request.App, nil)
+	}
+	var frame *Snapshot
+	if err == nil {
+		frame, err = NewSnapshot(data, true)
+	}
+	if err != nil {
+		w.closeTab()
+		return reportError(err, nil)
+	}
+	return report{outcome: shown, frame: frame}
 }
 
 func (w *worker) closeTab() {
@@ -176,6 +245,29 @@ func (w *worker) closeTab() {
 func (w *worker) loadBrowser(t task) report {
 	ctx, cancel := context.WithTimeout(t.ctx, browserLoadTimeout)
 	defer cancel()
+	app, restored, err := w.present(ctx, t)
+	var data []byte
+	if err == nil {
+		data, err = w.tab.snapshot(ctx, snapshotSettleDelay)
+	}
+	if w.gone.Load() {
+		// A frame can draw its own error once the relay expired.
+		return w.expired(t.request, app, restored)
+	}
+	var frame *Snapshot
+	if err == nil {
+		frame, err = NewSnapshot(data, true)
+	}
+	if err != nil {
+		w.closeTab()
+		return reportError(err, restored)
+	}
+	return report{outcome: shown, frame: frame, app: restored}
+}
+
+// present shows t's app in a new tab: the app it presents, and the payload a
+// restore changed.
+func (w *worker) present(ctx context.Context, t task) (assistant.AppPayload, *assistant.AppPayload, error) {
 	var (
 		app      assistant.AppPayload
 		restored *assistant.AppPayload
@@ -184,43 +276,27 @@ func (w *worker) loadBrowser(t task) report {
 	)
 	if t.request.LegacyWidget != nil {
 		if t.backend.CallLegacyTool == nil {
-			return reportError(errUnshown, nil)
+			return app, nil, errUnshown
 		}
 		tools = t.backend.CallLegacyTool
 	} else {
 		app, restored, tools, err = w.prepare(ctx, t)
 		if err != nil {
-			return reportError(err, restored)
+			return app, restored, err
 		}
 	}
 	opened, err := t.tabs.open(w.lifetime, ctx, t.request.Theme, tools)
 	if err != nil {
-		return reportError(err, restored)
+		return app, restored, err
 	}
 	w.tab, w.relay = opened, app.RelayHandle
 	if t.request.LegacyWidget != nil {
 		app, err = fetchLegacyWidget(ctx, t.backend.CallLegacyTool, t.request.LegacyWidget)
+		if err != nil {
+			return app, nil, err
+		}
 	}
-	if err == nil {
-		err = opened.present(ctx, app, t.request.Theme)
-	}
-	var data []byte
-	if err == nil {
-		data, err = opened.snapshot(ctx, snapshotSettleDelay)
-	}
-	if w.gone.Load() {
-		// A frame can draw its own error once the relay expired.
-		return w.expired(t.request, app, restored)
-	}
-	var frame *Snapshot
-	if err == nil {
-		frame, err = NewSnapshot(data)
-	}
-	if err != nil {
-		w.closeTab()
-		return reportError(err, restored)
-	}
-	return report{outcome: shown, frame: frame, app: restored}
+	return app, restored, opened.present(ctx, app, t.request.Theme)
 }
 
 // prepare finds the app to present and the route of its tool calls through its
@@ -296,7 +372,7 @@ func (w *worker) loadSnapshot(t task) report {
 	if err != nil {
 		return reportError(err, restored)
 	}
-	frame, err := NewSnapshot(data)
+	frame, err := NewSnapshot(data, false)
 	if err != nil {
 		return report{outcome: retryable, reason: "Datadog returned an unreadable image.", app: restored}
 	}

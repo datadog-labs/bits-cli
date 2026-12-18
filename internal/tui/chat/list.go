@@ -92,6 +92,14 @@ type Surface struct {
 	Top     int
 }
 
+// WidgetImageHit is a cell of a widget's painted image box, counted from the
+// box's top left, and the box's size in cells.
+type WidgetImageHit struct {
+	BlockID       agent.BlockID
+	Col, Row      int
+	Columns, Rows int
+}
+
 // LinkHit identifies a hyperlink a block's rendered markdown shows.
 type LinkHit struct {
 	// Action is set on a widget, URL on a markdown link, Ref on an entity
@@ -571,6 +579,26 @@ func (l *List) itemAtRow(y int) (int, int, bool) {
 		row += height + l.gapAfter(idx)
 	}
 	return 0, 0, false
+}
+
+// WidgetImageAt returns the painted widget image under a transcript viewport
+// cell. The image sits centered under the widget's title row.
+func (l *List) WidgetImageAt(x, y int) (WidgetImageHit, bool) {
+	idx, row, ok := l.itemAtRow(y)
+	if !ok {
+		return WidgetImageHit{}, false
+	}
+	item := l.view[idx]
+	v, ok := l.widgets[item.id]
+	if item.kind != itemBlock || !ok || v.Image.ID == 0 {
+		return WidgetImageHit{}, false
+	}
+	columns := min(v.Image.Columns, l.width)
+	hit := WidgetImageHit{BlockID: item.id, Col: x - (l.width-columns)/2, Row: row - 1, Columns: columns, Rows: v.Image.Rows}
+	if hit.Col < 0 || hit.Col >= hit.Columns || hit.Row < 0 || hit.Row >= hit.Rows {
+		return WidgetImageHit{}, false
+	}
+	return hit, true
 }
 
 // LinkAt returns the link under a transcript viewport cell. Parsing the visible

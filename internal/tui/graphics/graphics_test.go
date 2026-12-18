@@ -3,7 +3,9 @@ package graphics
 import (
 	"bytes"
 	"encoding/base64"
+	"errors"
 	"os"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -14,6 +16,14 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/charmbracelet/x/ansi/kitty"
 )
+
+func setTempDir(t *testing.T) {
+	t.Helper()
+	dir := t.TempDir()
+	for _, key := range []string{"TMPDIR", "TMP", "TEMP"} {
+		t.Setenv(key, dir)
+	}
+}
 
 // terminalEnv replaces the whole environment, since terminal detection reads
 // many variables the host terminal sets.
@@ -28,6 +38,7 @@ func terminalEnv(t *testing.T, env map[string]string) {
 	for key, value := range env {
 		t.Setenv(key, value)
 	}
+	setTempDir(t) // for the file probe
 }
 
 func TestLikelySupported(t *testing.T) {
@@ -131,7 +142,12 @@ func TestQuery(t *testing.T) {
 					t.Fatal("skipped probe did not settle support")
 				}
 			} else {
-				want := ansi.KittyGraphics([]byte("AAAA"), "i=31", "s=1", "v=1", "a=q", "t=d", "f=24") + ansi.RequestNameVersion + ansi.RequestPrimaryDeviceAttributes
+				want := ansi.KittyGraphics([]byte("AAAA"), "i=31", "s=1", "v=1", "a=q", "t=d", "f=24")
+				if runtime.GOOS != "windows" {
+					path := []byte(base64.StdEncoding.EncodeToString([]byte(d.fileProbe)))
+					want += ansi.KittyGraphics(path, "i=32", "s=1", "v=1", "a=q", "t=t", "f=24")
+				}
+				want += ansi.RequestNameVersion + "\x1b[16t" + ansi.RequestPrimaryDeviceAttributes
 				if got := cmd().(tea.RawMsg).Msg; got != want {
 					t.Fatalf("query order = %q, want %q", got, want)
 				}
@@ -200,6 +216,107 @@ func TestDetection(t *testing.T) {
 				t.Fatal("duplicate DA1 retransmitted images")
 			}
 		})
+	}
+}
+
+// The terminal reads images from temporary files only once it read the
+// probe's: over SSH it cannot. The probe's file goes once it answered, once
+// DA1 shows it never will, or once the program stops first.
+func TestFileTransport(t *testing.T) {
+	for name, tc := range map[string]struct {
+		reply   string
+		stopped bool // before DA1
+		want    bool
+	}{
+		"read":     {reply: "OK", want: true},
+		"not read": {reply: "ENOENT:No such file"},
+		"ignored":  {},
+		"stopped":  {stopped: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			terminalEnv(t, map[string]string{"TERM": "xterm-kitty"})
+			var d Detection
+			d.Query()
+			probe := d.fileProbe
+			if runtime.GOOS == "windows" {
+				if probe != "" {
+					t.Fatalf("windows created file probe %q", probe)
+				}
+				return
+			}
+			info, err := os.Stat(probe)
+			if err != nil || info.Mode().Perm() != 0o600 || !strings.Contains(probe, "tty-graphics-protocol") {
+				t.Fatalf("probe file %q: %v, %v", probe, info, err)
+			}
+			d.Observe(uv.KittyGraphicsEvent{Options: kitty.Options{ID: ProbeID}, Payload: []byte("OK")}, 42)
+			if tc.reply != "" {
+				d.Observe(uv.KittyGraphicsEvent{Options: kitty.Options{ID: FileProbeID}, Payload: []byte(tc.reply)}, 42)
+			}
+			if d.FileTransport() {
+				t.Fatal("file transport before support settled")
+			}
+			if tc.stopped {
+				d.Close()
+			} else {
+				d.ObserveDeviceAttributes()
+			}
+			if d.FileTransport() != tc.want {
+				t.Fatalf("FileTransport() = %v, want %v", d.FileTransport(), tc.want)
+			}
+			if _, err := os.Stat(probe); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("probe file left behind: %v", err)
+			}
+		})
+	}
+}
+
+// Until the terminal reports its cell size, cells are twice as tall as wide.
+// A terminal that paints images is asked again, as a font change alters it.
+func TestCellAspect(t *testing.T) {
+	var d Detection
+	if d.CellAspect() != 2 {
+		t.Fatalf("default aspect = %v, want 2", d.CellAspect())
+	}
+	if d.QueryCellSize() != nil {
+		t.Fatal("cell size queried before images are supported")
+	}
+	d.Support = Supported
+	if got := d.QueryCellSize()().(tea.RawMsg).Msg; got != "\x1b[16t" {
+		t.Fatalf("cell size query = %q", got)
+	}
+	d.ObserveCellSize(0, 0)
+	d.ObserveCellSize(10, 22)
+	if d.CellAspect() != 2.2 {
+		t.Fatalf("aspect = %v, want 2.2", d.CellAspect())
+	}
+}
+
+// A file transmission names a private temporary file the terminal deletes
+// once read, holding the PNG as is.
+func TestTransmitFile(t *testing.T) {
+	setTempDir(t)
+	png := []byte("png bytes")
+	raw := Image{ID: 7, Columns: 4, Rows: 2}.TransmitFile(png)().(tea.RawMsg).Msg.(string)
+	if runtime.GOOS == "windows" {
+		if !strings.Contains(raw, "a=T,f=100,t=d,U=1,q=1,i=7,p=1,c=4,r=2,m=0;") {
+			t.Fatalf("windows transmission = %q, want direct t=d fallback", raw)
+		}
+		return
+	}
+	payload := raw[strings.LastIndexByte(raw, ';')+1 : strings.Index(raw, "\x1b\\")]
+	path, err := base64.StdEncoding.DecodeString(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(raw, "a=T,f=100,t=t,U=1,q=1,i=7,p=1,c=4,r=2;") {
+		t.Fatalf("transmission = %q", raw)
+	}
+	info, err := os.Stat(string(path))
+	if err != nil || info.Mode().Perm() != 0o600 || !strings.Contains(string(path), "tty-graphics-protocol") {
+		t.Fatalf("file %q: %v, %v", path, info, err)
+	}
+	if got, err := os.ReadFile(string(path)); err != nil || !bytes.Equal(got, png) {
+		t.Fatalf("file holds %q, %v", got, err)
 	}
 }
 

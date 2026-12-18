@@ -31,3 +31,24 @@ func TestQueueOrdersWritesBeforeQuit(t *testing.T) {
 		t.Fatal("quit did not follow deletion")
 	}
 }
+
+// Writes queued later wait with an earlier waiter instead of replacing it.
+func TestQueueDrainThenKeepsEveryWaiter(t *testing.T) {
+	var queue Queue
+	cmd := queue.Enqueue(tea.Raw("frame"))
+	type done struct{ name string }
+	if queue.DrainThen(func() tea.Msg { return done{"live"} }) != nil || queue.DrainThen(tea.Quit) != nil {
+		t.Fatal("waiters ran before the write")
+	}
+	after, _ := queue.Handle(cmd())
+	batch, ok := after().(tea.BatchMsg)
+	if !ok || len(batch) != 2 {
+		t.Fatalf("after the write = %v, want both waiters", batch)
+	}
+	if _, ok := batch[0]().(done); !ok {
+		t.Fatal("first waiter lost")
+	}
+	if _, ok := batch[1]().(tea.QuitMsg); !ok {
+		t.Fatal("quit lost")
+	}
+}

@@ -54,12 +54,13 @@ func (q *Queue) Handle(msg tea.Msg) (tea.Cmd, bool) {
 	return cmd, true
 }
 
-// DrainThen runs cmd after all queued writes, including deletion on quit.
+// DrainThen runs cmd after all queued writes, including deletion on quit,
+// along with every command an earlier call left waiting.
 func (q *Queue) DrainThen(cmd tea.Cmd) tea.Cmd {
 	if !q.busy && len(q.pending) == 0 {
 		return cmd
 	}
-	q.after = cmd
+	q.after = tea.Batch(q.after, cmd)
 	return nil
 }
 

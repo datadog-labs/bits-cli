@@ -218,9 +218,15 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// Terminal events are handled above.
 	case widgetEventMsg:
 		cmd = m.applyWidgetEvent(msg)
-	case uv.PrimaryDeviceAttributesEvent, tea.TerminalVersionMsg, uv.KittyGraphicsEvent, tea.ColorProfileMsg:
+	case widgetDwellMsg:
+		m.widgets.dwell(msg, m.terminal.graphics.CellAspect())
+	case uv.PrimaryDeviceAttributesEvent, tea.TerminalVersionMsg, uv.CellSizeEvent, uv.KittyGraphicsEvent, tea.ColorProfileMsg:
+		aspect := m.terminal.graphics.CellAspect()
 		if m.terminal.observe(msg) && !m.widgets.closed {
 			cmd = m.terminal.images.Enqueue(splash.Transmit())
+		}
+		if m.terminal.graphics.CellAspect() != aspect {
+			m.widgets.leave() // the pointer maps onto the chart with the old aspect
 		}
 	case quitConfirmExpiredMsg:
 		m.expireQuitConfirm(msg)
@@ -293,6 +299,7 @@ func (m *Model) quit() (tea.Model, tea.Cmd) {
 // mouse, and editor-bound input are routed by focus().
 func (m *Model) dispatch(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if mouse, ok := msg.(tea.MouseMsg); ok && m.handleFollowMouse(mouse) {
+		m.widgets.leave()
 		return m, nil
 	}
 	switch msg := msg.(type) {
@@ -312,7 +319,8 @@ func (m *Model) dispatch(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case tea.WindowSizeMsg:
 		m.resize(msg.Width, msg.Height)
-		return m, nil
+		// A font change alters the cell size along with the window size.
+		return m, m.terminal.graphics.QueryCellSize()
 
 	case tea.BackgroundColorMsg:
 		m.setDarkBackground(msg.IsDark())
@@ -700,6 +708,7 @@ func (m *Model) handleMouse(msg tea.MouseMsg) tea.Cmd {
 		return nil
 	}
 	over, at := m.frame.at(pointAt(msg))
+	chart, onChart := m.chartMouse(msg, over, at)
 	// The composer acts on a click only if it held the keyboard as drawn.
 	composer := over == regionComposer && m.focus() == focusEditor
 	if click, ok := msg.(tea.MouseClickMsg); ok && click.Button == tea.MouseLeft {
@@ -726,9 +735,15 @@ func (m *Model) handleMouse(msg tea.MouseMsg) tea.Cmd {
 		} else {
 			m.editor.SetQueuePointer(-1, -1)
 		}
+		if onChart {
+			return chart
+		}
 		m.moveLinkClick(msg)
 		return m.extendSelection(msg)
 	case tea.MouseReleaseMsg:
+		if onChart {
+			return chart
+		}
 		return m.finishLinkClick(msg)
 	}
 	if click, ok := msg.(tea.MouseClickMsg); ok && click.Button == tea.MouseLeft && over == regionPopup {
@@ -773,6 +788,10 @@ func (m *Model) handleMouse(msg tea.MouseMsg) tea.Cmd {
 	case tea.MouseClickMsg:
 		if composer && msg.Button == tea.MouseLeft && m.editor.Click(at.X, at.Y) {
 			return nil
+		}
+		if onChart {
+			m.selection.clear()
+			return chart
 		}
 		if msg.Button == tea.MouseLeft {
 			m.beginLinkClick(msg)

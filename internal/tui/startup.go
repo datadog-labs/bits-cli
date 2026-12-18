@@ -64,7 +64,7 @@ func (s *Startup) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.FocusMsg, tea.BlurMsg, terminalTickMsg:
 		// The terminal handled them above.
-	case uv.PrimaryDeviceAttributesEvent, tea.TerminalVersionMsg, uv.KittyGraphicsEvent, tea.ColorProfileMsg:
+	case uv.PrimaryDeviceAttributesEvent, tea.TerminalVersionMsg, uv.CellSizeEvent, uv.KittyGraphicsEvent, tea.ColorProfileMsg:
 		if s.terminal.observe(msg) {
 			cmd = s.terminal.images.Enqueue(splash.Transmit())
 		}
@@ -157,6 +157,7 @@ func (s *Startup) Err() error {
 
 // Detach detaches the chat Startup handed off to, if any; see Model.Detach.
 func (s *Startup) Detach() {
+	s.terminal.graphics.Close()
 	if s.chat != nil {
 		s.chat.Detach()
 	}

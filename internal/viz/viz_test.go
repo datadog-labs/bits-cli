@@ -28,7 +28,7 @@ func chartApp(definition string, from, to int64) assistant.AppPayload {
 
 func TestSnapshotOwnsItsBytes(t *testing.T) {
 	data := imageBytes()
-	snapshot, err := NewSnapshot(data)
+	snapshot, err := NewSnapshot(data, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -40,10 +40,10 @@ func TestSnapshotOwnsItsBytes(t *testing.T) {
 	if snapshot.PNG()[0] != 137 {
 		t.Fatal("snapshot bytes were mutated")
 	}
-	if snapshot.Width() != 2 || snapshot.Height() != 3 {
-		t.Fatal("snapshot size changed")
+	if snapshot.Width() != 2 || snapshot.Height() != 3 || !snapshot.Local() {
+		t.Fatal("snapshot size or origin changed")
 	}
-	if _, err := NewSnapshot([]byte("invalid")); err == nil {
+	if _, err := NewSnapshot([]byte("invalid"), false); err == nil {
 		t.Fatal("accepted invalid PNG")
 	}
 }

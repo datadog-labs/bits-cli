@@ -288,6 +288,7 @@ func (m *Model) Detach() {
 		_ = closeFiles()
 	}
 	m.widgets.close()
+	m.terminal.graphics.Close()
 	if m.unsubscribe != nil {
 		m.unsubscribe()
 	}
