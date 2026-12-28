@@ -13,34 +13,38 @@ import (
 	"github.com/datadog-labs/bits-cli/internal/tui/graphics"
 )
 
-// The band spans the full width with the image centered in it. The badge
-// replaces only the band's center cells: every image cell must still address
-// its own column, or the picture shifts around the badge. The padded title
-// row heads the band.
+// The image aligns with markdown's left indent. The badge centers over the
+// image box: every image cell must still address its own column, or the
+// picture shifts around the badge. A painted image without a title or action
+// omits the header row, and its margins carry no surface around the picture.
 func TestWidgetBadgeCentersOverImage(t *testing.T) {
 	sty := DefaultStyles(true)
 	band := 80
 	img := graphics.Image{ID: 0xB10001, Columns: 40, Rows: 9}
-	left := (band - img.Columns) / 2
+	left := widgetLeft(band, img.Columns)
+	if left != len(widgetTitlePad) {
+		t.Fatalf("image starts at column %d, want the markdown indent", left)
+	}
 	for name, view := range map[string]WidgetView{
 		"rendering": {Title: "CPU", Image: graphics.Image{Columns: img.Columns, Rows: img.Rows}, Loading: "Rendering"},
 		"opening":   {Title: "CPU", Image: img, Loading: "Opening"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			lines := strings.Split(ansi.Strip(renderWidgetView(view, renderContext{width: 80, sty: sty})), "\n")
+			lines := strings.Split(ansi.Strip(renderWidgetView(view, renderContext{width: band, sty: sty})), "\n")
 			box := lines[1 : 1+img.Rows]
 			for y, row := range box {
-				if w := ansi.StringWidth(row); w != 80 {
+				if w := ansi.StringWidth(row); w != band {
 					t.Fatalf("row %d is %d columns, want the full width", y, w)
 				}
 			}
-			// The title row is the card's header: padded, as wide as the band.
-			if !strings.HasPrefix(lines[0], widgetTitlePad+"CPU") || ansi.StringWidth(lines[0]) != 80 {
-				t.Fatalf("title row %q is not a padded full-width header", lines[0])
+			// The title row shares the image box's left indent and width.
+			if !strings.HasPrefix(lines[0], strings.Repeat(" ", left)+widgetTitlePad+"CPU") || ansi.StringWidth(lines[0]) != left+img.Columns {
+				t.Fatalf("title row %q (width %d) does not align with image box %d+%d", lines[0], ansi.StringWidth(lines[0]), left, img.Columns)
 			}
 			middle := box[img.Rows/2]
-			if at := ansi.StringWidth(middle[:strings.Index(middle, view.Loading)]); at < band/2-len(view.Loading)-4 || at > band/2 {
-				t.Fatalf("badge not centered in %q", middle)
+			center := left + img.Columns/2
+			if at := ansi.StringWidth(middle[:strings.Index(middle, view.Loading)]); at < center-len(view.Loading)-4 || at > center {
+				t.Fatalf("badge not centered over the image in %q", middle)
 			}
 			if view.Image.ID == 0 {
 				return
@@ -63,10 +67,20 @@ func TestWidgetBadgeCentersOverImage(t *testing.T) {
 					i += 3
 				}
 				if row == box[0] && (first != left || last != left+img.Columns-1) {
-					t.Fatalf("image spans %d..%d, want centered at %d..%d", first, last, left, left+img.Columns-1)
+					t.Fatalf("image spans %d..%d, want aligned at %d..%d", first, last, left, left+img.Columns-1)
 				}
 			}
 		})
+	}
+
+	// A painted widget with its own chrome omits Bits's header, and the
+	// transcript, not the card's surface, surrounds the picture.
+	chromeless := renderWidgetView(WidgetView{Image: img}, renderContext{width: band, sty: sty})
+	if lines := strings.Split(ansi.Strip(chromeless), "\n"); len(lines) != img.Rows {
+		t.Fatalf("chromeless widget rendered %d lines, want the image's %d", len(lines), img.Rows)
+	}
+	if surface := sty.WidgetBox.Render(" "); strings.Contains(chromeless, surface) {
+		t.Fatalf("a painted image keeps the card's surface around it: %q", chromeless)
 	}
 
 	// Too narrow for the label: the spinner alone still shows progress.

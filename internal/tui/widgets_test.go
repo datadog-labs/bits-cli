@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"image"
+	"image/color"
 	"image/png"
 	"math"
 	"net/url"
@@ -17,6 +18,7 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/charmbracelet/x/ansi/kitty"
@@ -90,13 +92,26 @@ func still(t *testing.T, view viz.ViewID, summary assistant.ViewSummary) viz.Eve
 	return viz.Event{View: view, State: viz.State{Phase: viz.Still, Summary: summary}, Frame: snapshotOf(t, 820, 450)}
 }
 
+// snapshotStill is view's event with a Datadog snapshot, which has no
+// chrome of its own.
+func snapshotStill(t *testing.T, view viz.ViewID, summary assistant.ViewSummary) viz.Event {
+	t.Helper()
+	return viz.Event{View: view, State: viz.State{Phase: viz.Still, Summary: summary}, Frame: pictureOf(t, 820, 450, false)}
+}
+
+// snapshotOf is a frame the local browser drew.
 func snapshotOf(t *testing.T, width, height int) *viz.Snapshot {
+	t.Helper()
+	return pictureOf(t, width, height, true)
+}
+
+func pictureOf(t *testing.T, width, height int, local bool) *viz.Snapshot {
 	t.Helper()
 	var data bytes.Buffer
 	if err := png.Encode(&data, image.NewRGBA(image.Rect(0, 0, width, height))); err != nil {
 		t.Fatal(err)
 	}
-	snapshot, err := viz.NewSnapshot(data.Bytes(), true)
+	snapshot, err := viz.NewSnapshot(data.Bytes(), local)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -557,7 +572,7 @@ func TestRestoredAppTakesItsTitle(t *testing.T) {
 			if doc := ansi.Strip(m.list.Document()); !strings.Contains(doc, tc.before) {
 				t.Fatalf("view before restore:\n%s", doc)
 			}
-			deliver(m, still(t, m.widgets.entries[id].view, timeseries.Summary()))
+			deliver(m, snapshotStill(t, m.widgets.entries[id].view, timeseries.Summary()))
 			if doc := ansi.Strip(m.list.Document()); !strings.Contains(doc, "CPU") || strings.Contains(doc, tc.before) {
 				t.Fatalf("restored app view:\n%s", doc)
 			}
@@ -660,7 +675,7 @@ func TestSavedAppPreviewKeepsConversationUntilRestored(t *testing.T) {
 		title  string
 		action chat.WidgetAction
 	}{
-		{"chart", still(t, 1, timeseries.Summary()), "CPU", chat.WidgetWeb},
+		{"chart", snapshotStill(t, 1, timeseries.Summary()), "CPU", chat.WidgetWeb},
 		{"product card", viz.Event{View: 1, State: viz.State{Phase: viz.Failed, Reason: "This view can't be shown here.", Summary: incident.Summary()}}, "Incident detail", chat.WidgetConversation},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -685,17 +700,37 @@ func TestSavedAppPreviewKeepsConversationUntilRestored(t *testing.T) {
 }
 
 // A rich definition makes a sandbox URL longer than any OSC 8 hyperlink or web
-// link check allows; the action must still open it whole.
+// link check allows; the action must still open it whole, including below a
+// locally rendered card whose header was omitted.
 func TestLargeWidgetLinkOpens(t *testing.T) {
 	random := make([]byte, 12<<10)
 	if _, err := rand.Read(random); err != nil {
 		t.Fatal(err)
 	}
 	note := chartApp(fmt.Sprintf(`{"type":"note","content":%q}`, hex.EncodeToString(random)))
-	m, _, opened := widgetModel(t, nil, graphics.Unsupported, note)
-	runWidgetTasks(m, clickWidget(t, m, chat.WidgetWeb))
-	if len(*opened) != 1 || !strings.HasPrefix((*opened)[0], "https://demo.datadoghq.com/dataviz/sandbox?") || len((*opened)[0]) <= 8<<10 {
-		t.Fatalf("opened %d URLs", len(*opened))
+	for _, tc := range []struct {
+		name    string
+		local   bool
+		support graphics.Support
+	}{
+		{"links", false, graphics.Unsupported},
+		{"local card", true, graphics.Supported},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var client *widgetTestClient
+			if tc.local {
+				client = &widgetTestClient{}
+			}
+			m, id, opened := widgetModel(t, client, tc.support, note)
+			defer m.Detach()
+			if tc.local {
+				deliver(m, still(t, m.widgets.entries[id].view, note.Summary()))
+			}
+			runWidgetTasks(m, clickWidget(t, m, chat.WidgetWeb))
+			if len(*opened) != 1 || !strings.HasPrefix((*opened)[0], "https://demo.datadoghq.com/dataviz/sandbox?") || len((*opened)[0]) <= 8<<10 {
+				t.Fatalf("opened %d URLs", len(*opened))
+			}
+		})
 	}
 }
 
@@ -847,7 +882,7 @@ func chartCell(t *testing.T, m *Model, col, row int) image.Point {
 // goLive rests the pointer on the chart's center cell until it goes live.
 func goLive(t *testing.T, m *Model, client *widgetTestClient) image.Point {
 	t.Helper()
-	center := chartCell(t, m, 40, 8)
+	center := chartCell(t, m, 47, 13)
 	step(m, tea.MouseMotionMsg{X: center.X, Y: center.Y})
 	step(m, widgetDwellMsg{m.widgets.pointer})
 	if in := client.takeInputs(); len(in) != 1 || in[0].Kind != viz.Move {
@@ -865,12 +900,13 @@ func near(a, b float64) bool { return math.Abs(a-b) < 1e-4 }
 func TestDwellAndClickGoLive(t *testing.T) {
 	t.Run("dwell", func(t *testing.T) {
 		m, client, e, _ := liveModel(t)
-		// An 80x16 box of 2:1 cells paints the 820x450 still 58.31 cells wide
-		// from 10.84: cell 40, 8's center is at (29.66/58.31, 17/32).
-		if e.image.Columns != 80 || e.image.Rows != 16 {
-			t.Fatalf("image box = %dx%d, want 80x16", e.image.Columns, e.image.Rows)
+		// The 820x450 still fits a 95x26 box of 2:1 cells, in which it paints
+		// 94.76 cells wide from 0.12: cell 47, 13's center is at (47.38/94.76,
+		// 27/52).
+		if e.image.Columns != 95 || e.image.Rows != 26 {
+			t.Fatalf("image box = %dx%d, want 95x26", e.image.Columns, e.image.Rows)
 		}
-		center := chartCell(t, m, 40, 8)
+		center := chartCell(t, m, 47, 13)
 		step(m, tea.MouseMotionMsg{X: center.X, Y: center.Y})
 		first := m.widgets.pointer
 		step(m, tea.MouseMotionMsg{X: 0, Y: m.frame.transcript.Max.Y - 1})
@@ -881,7 +917,7 @@ func TestDwellAndClickGoLive(t *testing.T) {
 		}
 		step(m, widgetDwellMsg{m.widgets.pointer})
 		in := client.takeInputs()
-		if len(in) != 1 || in[0].Kind != viz.Move || !near(in[0].X, 0.5086) || !near(in[0].Y, 0.53125) {
+		if len(in) != 1 || in[0].Kind != viz.Move || !near(in[0].X, 0.5) || !near(in[0].Y, 0.51923) {
 			t.Fatalf("inputs = %+v, want a hover at the center", in)
 		}
 		step(m, widgetDwellMsg{m.widgets.pointer})
@@ -891,7 +927,7 @@ func TestDwellAndClickGoLive(t *testing.T) {
 	})
 	t.Run("click", func(t *testing.T) {
 		m, client, _, _ := liveModel(t)
-		center := chartCell(t, m, 40, 8)
+		center := chartCell(t, m, 47, 13)
 		step(m, tea.MouseClickMsg{Button: tea.MouseLeft, X: center.X, Y: center.Y})
 		if in := client.takeInputs(); len(in) != 1 || in[0].Kind != viz.Move {
 			t.Fatalf("inputs = %+v, want only the hover that starts the session", in)
@@ -923,16 +959,8 @@ func TestDwellAndClickGoLive(t *testing.T) {
 	})
 	t.Run("snapshot", func(t *testing.T) {
 		m, client, e, _ := liveModel(t)
-		var data bytes.Buffer
-		if err := png.Encode(&data, image.NewRGBA(image.Rect(0, 0, 820, 450))); err != nil {
-			t.Fatal(err)
-		}
-		remote, err := viz.NewSnapshot(data.Bytes(), false)
-		if err != nil {
-			t.Fatal(err)
-		}
-		deliver(m, viz.Event{View: e.view, State: viz.State{Phase: viz.Still}, Frame: remote})
-		center := chartCell(t, m, 40, 8)
+		deliver(m, snapshotStill(t, e.view, timeseries.Summary()))
+		center := chartCell(t, m, 47, 13)
 		step(m, tea.MouseClickMsg{Button: tea.MouseLeft, X: center.X, Y: center.Y})
 		step(m, widgetDwellMsg{m.widgets.pointer})
 		if len(client.inputs) != 0 || m.widgets.pointer != nil {
@@ -946,16 +974,16 @@ func TestDwellAndClickGoLive(t *testing.T) {
 // wheel and keys stay with the transcript and the composer.
 func TestLiveChartTakesOnlyThePointer(t *testing.T) {
 	m, client, e, _ := liveModel(t)
-	center := goLive(t, m, client)
-	// The 820x900 frame paints 29.16 cells wide from 25.42 in the 80x16 box.
+	goLive(t, m, client)
+	// The 820x900 frame paints 47.38 cells wide from 23.81 in the 95x26 box.
 	deliver(m, liveEvent(t, e.view, 820, 900))
 	client.takeInputs()
-	margin := chartCell(t, m, 2, 8)
+	margin, at := chartCell(t, m, 2, 13), chartCell(t, m, 60, 13)
 	step(m, tea.MouseMotionMsg{X: margin.X, Y: margin.Y})
 	step(m, tea.MouseClickMsg{Button: tea.MouseLeft, X: margin.X, Y: margin.Y})
-	step(m, tea.MouseMotionMsg{X: center.X, Y: center.Y})
-	step(m, tea.MouseClickMsg{Button: tea.MouseLeft, X: center.X, Y: center.Y})
-	step(m, tea.MouseReleaseMsg{Button: tea.MouseLeft, X: center.X, Y: center.Y})
+	step(m, tea.MouseMotionMsg{X: at.X, Y: at.Y})
+	step(m, tea.MouseClickMsg{Button: tea.MouseLeft, X: at.X, Y: at.Y})
+	step(m, tea.MouseReleaseMsg{Button: tea.MouseLeft, X: at.X, Y: at.Y})
 	step(m, tea.KeyPressMsg{Code: 'a', Text: "a"})
 	in := client.takeInputs()
 	kinds := make([]viz.InputKind, len(in))
@@ -963,16 +991,16 @@ func TestLiveChartTakesOnlyThePointer(t *testing.T) {
 		kinds[i] = input.Kind
 	}
 	if !slices.Equal(kinds, []viz.InputKind{viz.Move, viz.Move, viz.Press, viz.Release}) || in[0].X != 0 || in[2].Button != viz.ButtonLeft {
-		t.Fatalf("inputs = %+v, want an edge move, then a click at the center", in)
+		t.Fatalf("inputs = %+v, want an edge move, then a click", in)
 	}
-	if !near(in[2].X, 0.5171) || !near(in[2].Y, 0.53125) || in[3].X != in[2].X {
+	if !near(in[2].X, 0.77439) || !near(in[2].Y, 0.51923) || in[3].X != in[2].X {
 		t.Fatalf("click at %v, %v", in[2].X, in[2].Y)
 	}
 	if m.selection.selecting() || m.editor.Value() != "a" {
 		t.Fatalf("selecting = %v, composer = %q", m.selection.selecting(), m.editor.Value())
 	}
 	top := m.list.VisibleSurface().Top
-	step(m, tea.MouseWheelMsg{Button: tea.MouseWheelDown, X: center.X, Y: center.Y})
+	step(m, tea.MouseWheelMsg{Button: tea.MouseWheelDown, X: at.X, Y: at.Y})
 	if len(client.inputs) != 0 || m.list.VisibleSurface().Top == top {
 		t.Fatalf("the wheel reached the chart (%+v) or did not scroll", client.inputs)
 	}
@@ -986,14 +1014,14 @@ func TestLiveFramesDrawInPlace(t *testing.T) {
 	m, client, e, _ := liveModel(t)
 	goLive(t, m, client)
 	box := e.image
-	// The 820x300 frame paints the box's width, 29.27 rows tall from 1.37.
+	// The 820x300 frame paints the box's width, 34.76 cells tall from 8.62.
 	raw := deliver(m, liveEvent(t, e.view, 820, 300))
-	if !strings.Contains(raw, fmt.Sprintf("a=T,f=100,t=d,U=1,q=1,i=%d,p=1,c=80,r=16", box.ID)) || e.image != box {
+	if !strings.Contains(raw, fmt.Sprintf("a=T,f=100,t=d,U=1,q=1,i=%d,p=1,c=95,r=26", box.ID)) || e.image != box {
 		t.Fatalf("frame not drawn in the chart's box %+v: %.120q", e.image, raw)
 	}
 	in := client.takeInputs()
-	if len(in) != 1 || in[0].Kind != viz.Move || !near(in[0].X, 0.50625) || !near(in[0].Y, 0.53417) {
-		t.Fatalf("inputs after resize = %+v, want the hover remapped to 0.50625, 0.53417", in)
+	if len(in) != 1 || in[0].Kind != viz.Move || !near(in[0].X, 0.5) || !near(in[0].Y, 0.52877) {
+		t.Fatalf("inputs after resize = %+v, want the hover remapped to 0.5, 0.52877", in)
 	}
 	if raw := deliver(m, liveEvent(t, e.view, 820, 300)); !strings.Contains(raw, fmt.Sprintf("i=%d,", box.ID)) || len(client.inputs) != 0 {
 		t.Fatalf("a frame of the same size wrote %.80q and sent %+v", raw, client.inputs)
@@ -1014,26 +1042,33 @@ func TestLiveFramesDrawInPlace(t *testing.T) {
 
 // Every way the pointer can stop pointing at a live chart rests it once.
 func TestLeaveRestsOnce(t *testing.T) {
-	for name, leave := range map[string]func(m *Model){
-		"pointer moves off": func(m *Model) { step(m, tea.MouseMotionMsg{X: 0, Y: m.frame.transcript.Max.Y - 1}) },
-		"focus lost":        func(m *Model) { step(m, tea.BlurMsg{}) },
-		"scroll":            func(m *Model) { m.list.ScrollBy(1); step(m, struct{}{}) },
-		"relayout":          func(m *Model) { step(m, tea.WindowSizeMsg{Width: 60, Height: 40}) },
-		"too small":         func(m *Model) { step(m, tea.WindowSizeMsg{Width: 100, Height: 4}) },
-		"cell aspect":       func(m *Model) { step(m, uv.CellSizeEvent{Width: 10, Height: 22}) },
-		"exit card":         func(m *Model) { m.openExitCard(); step(m, struct{}{}) },
-		"completion menu":   func(m *Model) { m.editor.Update(tea.PasteMsg{Content: "/status"}); step(m, struct{}{}) },
-		"follow control": func(m *Model) {
+	for name, leave := range map[string]func(t *testing.T, m *Model){
+		"pointer moves off": func(t *testing.T, m *Model) { step(m, tea.MouseMotionMsg{X: 0, Y: m.frame.transcript.Max.Y - 1}) },
+		"focus lost":        func(t *testing.T, m *Model) { step(m, tea.BlurMsg{}) },
+		"scroll":            func(t *testing.T, m *Model) { m.list.ScrollBy(1); step(m, struct{}{}) },
+		"relayout":          func(t *testing.T, m *Model) { step(m, tea.WindowSizeMsg{Width: 60, Height: 40}) },
+		"too small":         func(t *testing.T, m *Model) { step(m, tea.WindowSizeMsg{Width: 100, Height: 4}) },
+		"cell aspect":       func(t *testing.T, m *Model) { step(m, uv.CellSizeEvent{Width: 10, Height: 22}) },
+		"exit card":         func(t *testing.T, m *Model) { m.openExitCard(); step(m, struct{}{}) },
+		"completion menu":   func(t *testing.T, m *Model) { m.editor.Update(tea.PasteMsg{Content: "/status"}); step(m, struct{}{}) },
+		"height shrinks": func(t *testing.T, m *Model) {
+			// One row short of the box, the pointer still on it and its
+			// cell unmoved: the chart refits.
+			top := chartCell(t, m, 47, 2)
+			step(m, tea.MouseMotionMsg{X: top.X, Y: top.Y})
+			step(m, tea.WindowSizeMsg{Width: 100, Height: m.terminal.height - (m.list.Height() - 25)})
+		},
+		"follow control": func(t *testing.T, m *Model) {
 			at := m.frame.follow.Min.Add(image.Pt(2, 1))
 			step(m, tea.MouseMotionMsg{X: at.X, Y: at.Y})
 		},
-		"block removed": func(m *Model) {
+		"block removed": func(t *testing.T, m *Model) {
 			m.state.Blocks = m.state.Blocks[1:]
 			m.syncTranscript()
 			step(m, struct{}{})
 		},
-		"conversation changed": func(m *Model) { m.conversationEpoch++; step(m, struct{}{}) },
-		"logging out":          func(m *Model) { m.op.kind = opLogout; step(m, struct{}{}) },
+		"conversation changed": func(t *testing.T, m *Model) { m.conversationEpoch++; step(m, struct{}{}) },
+		"logging out":          func(t *testing.T, m *Model) { m.op.kind = opLogout; step(m, struct{}{}) },
 	} {
 		t.Run(name, func(t *testing.T) {
 			m, client, e, _ := liveModel(t)
@@ -1042,7 +1077,7 @@ func TestLeaveRestsOnce(t *testing.T) {
 			if name == "follow control" && m.frame.follow.Empty() {
 				t.Fatal("no follow control")
 			}
-			leave(m)
+			leave(t, m)
 			step(m, struct{}{})
 			if !slices.Equal(client.rested, []viz.ViewID{e.view}) || m.widgets.pointer != nil {
 				t.Fatalf("rested = %v, pointer = %+v", client.rested, m.widgets.pointer)
@@ -1078,5 +1113,108 @@ func TestLiveChartLinks(t *testing.T) {
 	deliver(m, viz.Event{View: e.view, State: viz.State{Phase: viz.Still}, Link: "https://app.datadoghq.com/dash/2"})
 	if len(*opened) != 1 {
 		t.Fatalf("a dropped view opened %q", *opened)
+	}
+}
+
+// Once the local browser painted a view, the app's own chrome carries its
+// title, so Bits drops its header, also while it redraws, and keeps the
+// fallback link below the card. A failure, a box still waiting for pixels, and
+// a Datadog snapshot keep the header.
+func TestLocalFrameOmitsHeaderAcrossReload(t *testing.T) {
+	saved := timeseries
+	saved.Restorable = true
+	relayedIncident := incident
+	relayedIncident.RelayHandle, relayedIncident.Restorable = "h", true
+	for _, tc := range []struct {
+		name string
+		app  assistant.AppPayload
+		link []chat.WidgetAction // offered once painted
+	}{
+		{"chart", timeseries, []chat.WidgetAction{chat.WidgetWeb}},
+		{"saved chart", saved, []chat.WidgetAction{chat.WidgetWeb}},
+		{"app", relayedIncident, []chat.WidgetAction{chat.WidgetConversation}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m, id, _ := widgetModel(t, &widgetTestClient{}, graphics.Supported, tc.app)
+			defer m.Detach()
+			e := m.widgets.entries[id]
+			title := tc.app.Summary().Title
+			if title == "" {
+				title = "Datadog view"
+			}
+			header := func() bool { return strings.Contains(ansi.Strip(m.list.Document()), title) }
+			if !header() || !strings.Contains(ansi.Strip(m.list.Document()), "Rendering") {
+				t.Fatal("a box waiting for pixels lost its header")
+			}
+			summary := tc.app.Summary()
+			deliver(m, viz.Event{View: e.view, State: viz.State{Phase: viz.Still, Summary: summary}, Frame: snapshotOf(t, 820, 450)})
+			painted := m.list.Document()
+			if header() || !slices.Equal(widgetActions(m), tc.link) {
+				t.Fatalf("painted view offers %v, header %v:\n%s", widgetActions(m), header(), ansi.Strip(painted))
+			}
+			deliver(m, viz.Event{View: e.view, State: viz.State{Phase: viz.Loading, Summary: summary}})
+			if doc := m.list.Document(); lipgloss.Height(doc) != lipgloss.Height(painted) || header() {
+				t.Fatalf("the redrawing view's card changed:\n%s", ansi.Strip(doc))
+			}
+			// Degrading to Snapshots retains the local frame and its footer link.
+			deliver(m, viz.Event{View: e.view, Mode: viz.Snapshots, State: viz.State{Phase: viz.Still, Summary: summary}})
+			if header() || !slices.Equal(widgetActions(m), tc.link) {
+				t.Fatalf("degraded mode offers %v, header %v:\n%s", widgetActions(m), header(), ansi.Strip(m.list.Document()))
+			}
+			deliver(m, viz.Event{View: e.view, Mode: viz.Browser, State: viz.State{Phase: viz.Retryable, Reason: "Visualization timed out.", Summary: summary}})
+			if !header() || !slices.Contains(widgetActions(m), chat.WidgetRetry) {
+				t.Fatalf("a failed view offers %v without its header", widgetActions(m))
+			}
+			deliver(m, viz.Event{View: e.view, State: viz.State{Phase: viz.Still, Summary: summary}, Frame: pictureOf(t, 820, 450, false)})
+			if !header() {
+				t.Fatal("a Datadog snapshot lost its header")
+			}
+		})
+	}
+}
+
+// The box fills the transcript between markdown's margins up to a wide card,
+// and stays short enough for its header to fit the viewport.
+func TestWidgetBoxFitsTranscript(t *testing.T) {
+	for _, tc := range []struct {
+		width, height int
+		columns, rows int // 0: fits the viewport
+	}{
+		{100, 40, 95, 26},
+		{200, 60, 117, 32},
+		{40, 15, 0, 0},
+	} {
+		t.Run(fmt.Sprintf("%dx%d", tc.width, tc.height), func(t *testing.T) {
+			m, id, _ := widgetModel(t, &widgetTestClient{}, graphics.Supported, timeseries)
+			defer m.Detach()
+			deliver(m, snapshotStill(t, m.widgets.entries[id].view, timeseries.Summary()))
+			step(m, tea.WindowSizeMsg{Width: tc.width, Height: tc.height})
+			m.list.ScrollToBottom()
+			box := m.widgets.entries[id].image
+			if tc.columns != 0 && (box.Columns != tc.columns || box.Rows != tc.rows) {
+				t.Fatalf("box = %dx%d, want %dx%d", box.Columns, box.Rows, tc.columns, tc.rows)
+			}
+			if box.Columns > tc.width-4 || box.Rows+1 > m.list.Height() {
+				t.Fatalf("box %dx%d and its header overflow the %dx%d transcript", box.Columns, box.Rows, m.list.Width(), m.list.Height())
+			}
+			if rendered := ansi.Strip(m.list.Render()); !strings.Contains(rendered, "CPU") {
+				t.Fatalf("the transcript clipped the widget's title:\n%s", rendered)
+			}
+		})
+	}
+}
+
+// Views draw on the card's surface, which follows the terminal's theme.
+func TestWidgetSurfaceBackground(t *testing.T) {
+	client := &widgetTestClient{}
+	m, id, _ := widgetModel(t, client, graphics.Supported, timeseries)
+	defer m.Detach()
+	if want := (viz.Theme{Dark: true, Background: "#22252f"}); client.last.Theme != want {
+		t.Fatalf("shown in %+v, want %+v", client.last.Theme, want)
+	}
+	deliver(m, still(t, m.widgets.entries[id].view, timeseries.Summary()))
+	step(m, tea.BackgroundColorMsg{Color: color.White})
+	if want := []viz.Theme{{Dark: false, Background: "#fdfdfe"}}; !slices.Equal(client.themes, want) {
+		t.Fatalf("themes = %+v, want %+v", client.themes, want)
 	}
 }
