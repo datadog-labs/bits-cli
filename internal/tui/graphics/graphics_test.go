@@ -219,19 +219,22 @@ func TestDetection(t *testing.T) {
 	}
 }
 
-// The terminal reads images from temporary files only once it read the
-// probe's: over SSH it cannot. The probe's file goes once it answered, once
+// The terminal reads images from temporary files only once it read and deleted
+// the probe's: over SSH it cannot read it, and with a mismatched TMPDIR it may
+// reply OK without deleting it. The probe's file goes once it answered, once
 // DA1 shows it never will, or once the program stops first.
 func TestFileTransport(t *testing.T) {
 	for name, tc := range map[string]struct {
 		reply   string
+		deleted bool // terminal deleted the probe file before replying
 		stopped bool // before DA1
 		want    bool
 	}{
-		"read":     {reply: "OK", want: true},
-		"not read": {reply: "ENOENT:No such file"},
-		"ignored":  {},
-		"stopped":  {stopped: true},
+		"read and deleted":      {reply: "OK", deleted: true, want: true},
+		"read without deleting": {reply: "OK", deleted: false, want: false},
+		"not read":              {reply: "ENOENT:No such file"},
+		"ignored":               {},
+		"stopped":               {stopped: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			terminalEnv(t, map[string]string{"TERM": "xterm-kitty"})
@@ -249,6 +252,11 @@ func TestFileTransport(t *testing.T) {
 				t.Fatalf("probe file %q: %v, %v", probe, info, err)
 			}
 			d.Observe(uv.KittyGraphicsEvent{Options: kitty.Options{ID: ProbeID}, Payload: []byte("OK")}, 42)
+			if tc.deleted {
+				if err := os.Remove(probe); err != nil {
+					t.Fatal(err)
+				}
+			}
 			if tc.reply != "" {
 				d.Observe(uv.KittyGraphicsEvent{Options: kitty.Options{ID: FileProbeID}, Payload: []byte(tc.reply)}, 42)
 			}

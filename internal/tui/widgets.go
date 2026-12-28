@@ -582,6 +582,9 @@ func (e *widgetEntry) place(width, height int, defaultAspect float64, visible bo
 	if resized {
 		return box, box.Place()
 	}
+	if g.FileTransport() {
+		return box, box.TransmitFile(frame.PNG())
+	}
 	return box, box.Transmit(frame.PNG())
 }
 

@@ -157,7 +157,13 @@ func (d *Detection) Observe(event uv.KittyGraphicsEvent, canary int) {
 	case ok && id == ProbeID && d.Support == Unknown:
 		d.probeOK = true
 	case id == FileProbeID:
-		d.fileTransport = ok
+		// Enable t=t only when the terminal also deleted the probe file:
+		// a terminal that accepts a path outside its safe-delete temp dir
+		// would otherwise leave every TransmitFile PNG behind.
+		if ok && d.fileProbe != "" {
+			_, err := os.Stat(d.fileProbe)
+			d.fileTransport = errors.Is(err, os.ErrNotExist)
+		}
 		d.Close()
 	}
 }
