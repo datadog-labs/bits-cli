@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"flag"
 	"os"
 	osexec "os/exec"
 	"path/filepath"
@@ -107,8 +108,10 @@ func TestWindowsIncompleteSuffix(t *testing.T) {
 }
 
 func TestExecServiceWindowsPowerShellUnicodeOutput(t *testing.T) {
+	t.Parallel()
 	for _, name := range []string{"powershell.exe", "pwsh.exe"} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			shell, err := osexec.LookPath(name)
 			if err != nil {
 				t.Skipf("%s is not installed", name)
@@ -130,6 +133,7 @@ func TestExecServiceWindowsPowerShellUnicodeOutput(t *testing.T) {
 }
 
 func TestWindowsPowerShell51RedirectedUTF8Output(t *testing.T) {
+	t.Parallel()
 	shell, err := osexec.LookPath("powershell.exe")
 	if err != nil {
 		t.Skip("Windows PowerShell 5.1 is not installed")
@@ -171,6 +175,7 @@ if ([Console]::Out.Encoding.CodePage -ne 1252 -or [Console]::Error.Encoding.Code
 // PowerShell commands keep native exit codes, their own error positions, and
 // no length limit from the command line. Their errors are plain text.
 func TestExecServiceWindowsPowerShellCommands(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name, command string
 		exitCode      int
@@ -196,12 +201,14 @@ func TestExecServiceWindowsPowerShellCommands(t *testing.T) {
 	}
 	for _, name := range []string{"powershell.exe", "pwsh.exe"} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			shell, err := osexec.LookPath(name)
 			if err != nil {
 				t.Skipf("%s is not installed", name)
 			}
 			for _, test := range tests {
 				t.Run(test.name, func(t *testing.T) {
+					t.Parallel()
 					outcome := NewExecService(shell).run(t.Context(), ExecRequest{Command: test.command, CWD: t.TempDir()})
 					exitCode := "none"
 					if outcome.ExitCode != nil {
@@ -224,6 +231,7 @@ func TestExecServiceWindowsPowerShellCommands(t *testing.T) {
 }
 
 func TestExecServiceWindowsLegacyOutput(t *testing.T) {
+	t.Parallel()
 	// Write raw bytes to the inherited handles so PowerShell cannot transcode
 	// them first. This models native programs that keep using a legacy code page.
 	outcome := NewExecService(testPowerShell(t)).run(t.Context(), ExecRequest{
@@ -272,6 +280,7 @@ func TestExecServiceWindowsExcludesEnvironmentCaseInsensitively(t *testing.T) {
 }
 
 func TestExecServiceWindowsPowerShellWorkdirAndNonZeroExit(t *testing.T) {
+	t.Parallel()
 	shell := testPowerShell(t)
 	dir := filepath.Join(t.TempDir(), "directory with spaces")
 	if err := os.Mkdir(dir, 0o700); err != nil {
@@ -411,26 +420,36 @@ func TestExecServiceWindowsBashEnvironmentAndExit(t *testing.T) {
 }
 
 func TestExecJobProcessTree(t *testing.T) {
+	t.Parallel()
 	executable, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Run("PowerShell", func(t *testing.T) {
-		command := "& '" + strings.ReplaceAll(executable, "'", "''") + "' '-test.run=^TestExecJobHelper$' '--' '0'"
-		testExecJobProcessTree(t, testPowerShell(t), command)
+		t.Parallel()
+		testExecJobProcessTree(t, testPowerShell(t), func(dir string) string {
+			return "& '" + strings.ReplaceAll(executable, "'", "''") +
+				"' '-test.run=^TestExecJobHelper$' '--' 'exec-job-helper' '" +
+				strings.ReplaceAll(dir, "'", "''") + "' '0'"
+		})
 	})
 	t.Run("Bash", func(t *testing.T) {
-		command := "'" + strings.ReplaceAll(filepath.ToSlash(executable), "'", "'\\''") + "' '-test.run=^TestExecJobHelper$' '--' '0'"
-		testExecJobProcessTree(t, testWindowsBash(t), command)
+		t.Parallel()
+		testExecJobProcessTree(t, testWindowsBash(t), func(dir string) string {
+			return "'" + strings.ReplaceAll(filepath.ToSlash(executable), "'", "'\\''") +
+				"' '-test.run=^TestExecJobHelper$' '--' 'exec-job-helper' '" +
+				strings.ReplaceAll(filepath.ToSlash(dir), "'", "'\\''") + "' '0'"
+		})
 	})
 }
 
-func testExecJobProcessTree(t *testing.T, shell, command string) {
+func testExecJobProcessTree(t *testing.T, shell string, commandForDir func(dir string) string) {
 	t.Helper()
 	for _, mode := range []string{"cancel", "timeout", "shell-exit"} {
 		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
 			dir := t.TempDir()
-			t.Setenv("BITS_EXEC_JOB_HELPER_DIR", dir)
+			command := commandForDir(dir)
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			done := make(chan ExecOutcome, 1)
@@ -508,16 +527,17 @@ func testExecJobProcessTree(t *testing.T, shell, command string) {
 // TestExecJobHelper runs only in child test binaries. Descendants deliberately
 // outlive their parent and inherit its output handles.
 func TestExecJobHelper(t *testing.T) {
-	dir := os.Getenv("BITS_EXEC_JOB_HELPER_DIR")
-	if dir == "" {
+	args := flag.Args()
+	if len(args) != 3 || args[0] != "exec-job-helper" {
 		return
 	}
-	level, err := strconv.Atoi(os.Args[len(os.Args)-1])
+	dir := args[1]
+	level, err := strconv.Atoi(args[2])
 	if err != nil {
 		t.Fatal(err)
 	}
 	if level < 2 {
-		child := osexec.Command(os.Args[0], "-test.run=^TestExecJobHelper$", "--", strconv.Itoa(level+1))
+		child := osexec.Command(os.Args[0], "-test.run=^TestExecJobHelper$", "--", "exec-job-helper", dir, strconv.Itoa(level+1))
 		child.Stdout, child.Stderr = os.Stdout, os.Stderr
 		if err := child.Start(); err != nil {
 			t.Fatal(err)
