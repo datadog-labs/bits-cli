@@ -44,11 +44,61 @@ jobs:
         with:
           persist-credentials: false
       - name: Set up Go
+        id: go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
+          cache: false
+      - name: Resolve Go cache paths
+        if: ${{ !inputs.tag }}
+        id: go-env
+        run: |
+          golangci_lint_version="$(sed -n 's/^GOLANGCI_LINT_VERSION="\([^"]*\)"/\1/p' scripts/lint.sh)"
+          [[ -n "$golangci_lint_version" ]]
+          {
+            echo "gomodcache=$(go env GOMODCACHE)"
+            echo "gocache=$(go env GOCACHE)"
+            echo "gopath=$(go env GOPATH)"
+            echo "golangci_lint_version=$golangci_lint_version"
+          } >>"$GITHUB_OUTPUT"
+          echo "$(go env GOPATH)/bin" >>"$GITHUB_PATH"
+      # Release builds never restore a cache written by other runs.
+      - name: Cache Go modules
+        if: ${{ !inputs.tag }}
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.go-env.outputs.gomodcache }}
+          key: gomod-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-${{ hashFiles('**/go.sum') }}
+          restore-keys: |
+            gomod-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-
+      - name: Cache golangci-lint binary
+        if: ${{ !inputs.tag }}
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.go-env.outputs.gopath }}/bin/golangci-lint
+          key: golangci-lint-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-${{ steps.go-env.outputs.golangci_lint_version }}
+      # PRs restore shared snapshots; only successful main builds refresh them.
+      - name: Restore Go and lint build cache
+        if: ${{ !inputs.tag }}
+        id: go-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ steps.go-env.outputs.gocache }}
+            ~/.cache/golangci-lint
+          key: gocache-${{ runner.os }}-${{ runner.arch }}-lint-${{ steps.go.outputs.go-version }}-${{ github.sha }}
+          restore-keys: |
+            gocache-${{ runner.os }}-${{ runner.arch }}-lint-${{ steps.go.outputs.go-version }}-
       - name: Lint
         run: ./scripts/lint.sh --require-shellcheck
+      - name: Save Go and lint build cache
+        if: ${{ !inputs.tag && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.go-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ steps.go-env.outputs.gocache }}
+            ~/.cache/golangci-lint
+          key: ${{ steps.go-cache.outputs.cache-primary-key }}
 
   # Each OS builds its release targets natively, tests against the built
   # helpers, and hands the install prefixes over to the package job.
@@ -75,11 +125,46 @@ jobs:
         with:
           persist-credentials: false
       - name: Set up Go
+        id: go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-          # Release builds never restore a cache written by other runs.
-          cache: ${{ !inputs.tag }}
+          cache: false
+      - name: Resolve Go cache paths
+        if: ${{ !inputs.tag }}
+        id: go-env
+        run: |
+          if [[ "$RUNNER_OS" == Windows && -d /d ]]; then
+            export GOMODCACHE='D:\go\mod'
+            export GOCACHE='D:\go\build'
+            {
+              echo "GOMODCACHE=$GOMODCACHE"
+              echo "GOCACHE=$GOCACHE"
+            } >>"$GITHUB_ENV"
+          fi
+          {
+            echo "gomodcache=$(go env GOMODCACHE)"
+            echo "gocache=$(go env GOCACHE)"
+          } >>"$GITHUB_OUTPUT"
+      # Release builds never restore a cache written by other runs.
+      - name: Cache Go modules
+        if: ${{ !inputs.tag }}
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.go-env.outputs.gomodcache }}
+          key: gomod-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-${{ hashFiles('**/go.sum') }}
+          restore-keys: |
+            gomod-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-
+      # PRs restore shared snapshots; only successful main builds refresh them.
+      - name: Restore Go build cache
+        if: ${{ !inputs.tag }}
+        id: go-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.go-env.outputs.gocache }}
+          key: gocache-${{ runner.os }}-${{ runner.arch }}-build-${{ steps.go.outputs.go-version }}-${{ github.sha }}
+          restore-keys: |
+            gocache-${{ runner.os }}-${{ runner.arch }}-build-${{ steps.go.outputs.go-version }}-
       - name: Build
         env:
           TAG: ${{ inputs.tag || 'v0.0.0' }}
@@ -136,6 +221,12 @@ jobs:
           path: prefixes-${{ matrix.goos }}.tar
           if-no-files-found: error
           retention-days: 1
+      - name: Save Go build cache
+        if: ${{ !inputs.tag && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.go-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.go-env.outputs.gocache }}
+          key: ${{ steps.go-cache.outputs.cache-primary-key }}
 
   package:
     name: Package
