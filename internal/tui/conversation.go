@@ -37,6 +37,7 @@ func (m *Model) enterConversation() int {
 	m.externalPrompt.pending = ""
 	m.closeEntityCard()
 	m.conn = connectionView{}
+	m.watches.reset()
 	return m.backgroundCommands.stopAll()
 }
 
@@ -176,7 +177,7 @@ func (m *Model) applyConversationSwitchResult(msg conversationSwitchResultMsg) t
 	}
 	m.list.ScrollToBottom()
 	m.dropConversationPicker()
-	return m.resumePendingTools() // Update reconciles focus and animations after the mode change.
+	return tea.Batch(m.resumePendingTools(), m.syncWatches()) // Update reconciles focus and animations after the mode change.
 }
 
 func (m *Model) retryConversationOperation() tea.Cmd {

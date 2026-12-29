@@ -273,6 +273,9 @@ func (m *Model) applyForkResult(msg forkResultMsg) tea.Cmd {
 	}
 	// Finish queued resets before publishing the outcome of the remote mutation.
 	cmd := m.endOperation()
+	if err == nil {
+		cmd = tea.Batch(cmd, m.syncWatches())
+	}
 	if err != nil {
 		if msg.targetID != "" {
 			m.postNotice(m.conversationErrorNotice("could not load fork", err))
@@ -286,19 +289,38 @@ func (m *Model) applyForkResult(msg forkResultMsg) tea.Cmd {
 	return cmd
 }
 
-// transcriptNotices derives the persisted fork marker independently of local
-// notices, so restore, resume and a new fork all use the same boundary.
+// transcriptNotices derives the persisted fork marker and scheduled check
+// dividers independently of local notices, so restore, resume, refresh, and a
+// new fork all use the same boundaries.
 func (m *Model) transcriptNotices() []chat.NoticeItem {
+	var runNotices []chat.NoticeItem
+	if len(m.watches.runs) > 0 {
+		blocks := m.state.Blocks
+		if len(m.state.Tasks) > 0 {
+			blocks = agent.BlocksWithTasks(blocks, m.state.Tasks)
+		}
+		runNotices = m.watches.runNotices(blocks)
+	}
 	fork := m.state.Fork
-	if fork.After == (agent.BlockID{}) {
+	if fork.After == (agent.BlockID{}) && len(runNotices) == 0 {
 		return m.notices
 	}
-	source := fork.SourceID
-	if fork.SourceTitle != "" {
-		source = escape.SingleLine(fork.SourceTitle) + " (" + source + ")"
+	out := make([]chat.NoticeItem, 0, 1+len(runNotices)+len(m.notices))
+	if fork.After != (agent.BlockID{}) {
+		source := fork.SourceID
+		if fork.SourceTitle != "" {
+			source = escape.SingleLine(fork.SourceTitle) + " (" + source + ")"
+		}
+		out = append(out, chat.NoticeItem{
+			After:  fork.After,
+			Notice: notice(chat.NoticeFork, nil, "Forked conversation · %s\nOriginal: %s", m.state.ConversationID, source),
+		})
 	}
-	marker := chat.NoticeItem{After: fork.After, Notice: notice(chat.NoticeFork, nil, "Forked conversation · %s\nOriginal: %s", m.state.ConversationID, source)}
-	return append([]chat.NoticeItem{marker}, m.notices...)
+	// Local notices anchored to the same block were posted before the scheduled
+	// check ran, so place them ahead of the check's divider.
+	out = append(out, m.notices...)
+	out = append(out, runNotices...)
+	return out
 }
 
 func definitiveForkFailure(err error) bool {

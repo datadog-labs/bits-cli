@@ -107,6 +107,7 @@ func (m *Model) stopBackgroundTasks() tea.Cmd {
 	m.skillMenu.task.stop()
 	m.skillsLibrary.task.stop()
 	m.statusTask.stop()
+	m.watches.stop()
 	m.stopEntitySearch()
 	m.preview.stop()
 	m.closeEntityCard()
@@ -200,7 +201,7 @@ func (m *Model) endOperation() tea.Cmd {
 	case done.then == thenNewConversation:
 		return m.startNewConversation()
 	case done.kind == opRestore && done.stop != stopAll:
-		cmd := tea.Batch(notice, m.resumePendingTools())
+		cmd := tea.Batch(notice, m.resumePendingTools(), m.syncWatches())
 		// A resumed turn drains the queue when it completes.
 		if done.completed && !m.op.busy() && len(m.state.Queued) > 0 {
 			cmd = tea.Batch(cmd, m.startTurn(m.engine.SendQueued, agent.TurnInput{}))
@@ -209,9 +210,16 @@ func (m *Model) endOperation() tea.Cmd {
 	case done.kind == opTurn && done.completed && done.stop == stopNone && len(m.state.Queued) > 0:
 		return m.startTurn(m.engine.SendQueued, agent.TurnInput{})
 	case done.kind == opTurn && done.stop != stopNone:
-		return m.recoverQueue()
+		return tea.Batch(m.recoverQueue(), m.flushWatchRefresh(), m.syncWatches())
+	case done.kind == opTurn:
+		if done.completed {
+			// A turn succeeding on a previously uncreated conversation ID makes
+			// it eligible for watch polling again.
+			m.watches.conversationStopped = false
+		}
+		return tea.Batch(notice, m.flushWatchRefresh(), m.syncWatches())
 	}
-	return notice
+	return tea.Batch(notice, m.flushWatchRefresh())
 }
 
 // cancellable reports whether an operation is running that cancelOperation

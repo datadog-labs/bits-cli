@@ -198,7 +198,7 @@ func TestChatFooterRendersBelowEditor(t *testing.T) {
 func TestChatFooterTextIsSafeAndWidthBounded(t *testing.T) {
 	usage := &assistant.Usage{TokensUsed: 330_000}
 	for _, width := range []int{1, 8, 24, 80} {
-		text := chatFooterText("/tmp/private\x1b[31m\nworkspace", true, "", usage, width)
+		text := chatFooterText("/tmp/private\x1b[31m\nworkspace", true, "", "1 watch · next 12:37", usage, width)
 		if strings.ContainsAny(text, "\x1b\n\r") {
 			t.Fatalf("width %d footer retained terminal controls: %q", width, text)
 		}
@@ -207,16 +207,18 @@ func TestChatFooterTextIsSafeAndWidthBounded(t *testing.T) {
 		}
 	}
 	for _, tc := range []struct {
-		turbo bool
-		width int
-		want  string
+		turbo   bool
+		watches string
+		width   int
+		want    string
 	}{
 		{width: 24, want: "…p/workspace · 330K used"},
 		{turbo: true, width: 80, want: "/tmp/workspace · Turbo · 330K used"},
 		{turbo: true, width: 30, want: "…workspace · Turbo · 330K used"},
+		{watches: "1 watch · next 12:37", width: 80, want: "/tmp/workspace · 1 watch · next 12:37 · 330K used"},
 	} {
-		if got := chatFooterText("/tmp/workspace", tc.turbo, "", usage, tc.width); got != tc.want {
-			t.Errorf("footer(turbo=%v, width=%d) = %q, want %q", tc.turbo, tc.width, got, tc.want)
+		if got := chatFooterText("/tmp/workspace", tc.turbo, "", tc.watches, usage, tc.width); got != tc.want {
+			t.Errorf("footer(turbo=%v, watches=%q, width=%d) = %q, want %q", tc.turbo, tc.watches, tc.width, got, tc.want)
 		}
 	}
 }
