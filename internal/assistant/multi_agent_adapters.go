@@ -10,6 +10,25 @@ import (
 )
 
 func adaptMultiAgentToolInput(toolName, input, wireID, localID string) (string, error) {
+	if toolName == spec.MCPToolError {
+		// Rewrite matching tool_call_id so handleMCPToolError correlates it;
+		// leave malformed or mismatched payloads untouched so only that call
+		// fails with Action Failed instead of cancelling the whole run.
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(input), &fields); err != nil {
+			return input, nil
+		}
+		var innerID string
+		if err := json.Unmarshal(fields["tool_call_id"], &innerID); err != nil || innerID != wireID {
+			return input, nil
+		}
+		fields["tool_call_id"], _ = json.Marshal(localID)
+		encoded, err := json.Marshal(fields)
+		if err != nil {
+			return input, nil
+		}
+		return string(encoded), nil
+	}
 	if toolName != spec.ApprovalRequest {
 		return input, nil
 	}

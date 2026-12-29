@@ -37,6 +37,26 @@ func TestMultiAgentApprovalInputUsesLocalCorrelation(t *testing.T) {
 	if _, err := adaptMultiAgentToolInput(spec.ApprovalRequest, input, "different-wire-id", "local"); err == nil {
 		t.Fatal("approval with mismatched inner ID was accepted")
 	}
+	mcpErrInput := `{"tool_name":"atlassian__create_jira_issue","tool_args":{"summary":"Bug"},"tool_call_id":"wire-2","error_content":[{"type":"text","text":"Authorize"}]}`
+	gotMCPErr, err := adaptMultiAgentToolInput(spec.MCPToolError, mcpErrInput, "wire-2", "multi-agent:root:1:wire-2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mcpFields map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(gotMCPErr), &mcpFields); err != nil {
+		t.Fatal(err)
+	}
+	if string(mcpFields["tool_call_id"]) != `"multi-agent:root:1:wire-2"` || string(mcpFields["tool_name"]) != `"atlassian__create_jira_issue"` {
+		t.Fatalf("mcp_tool_error input lost correlation or fields: %s", gotMCPErr)
+	}
+	// Malformed or mismatched mcp_tool_error payloads pass through unchanged
+	// so the tool handler fails only that call rather than cancelling the run.
+	for _, bad := range []string{`{`, `{}`, mcpErrInput} {
+		got, err := adaptMultiAgentToolInput(spec.MCPToolError, bad, "other-wire-id", "multi-agent:root:1:other-wire-id")
+		if err != nil || got != bad {
+			t.Fatalf("bad mcp_tool_error %q = (%q, %v), want passthrough without error", bad, got, err)
+		}
+	}
 }
 
 func TestMultiAgentDashboardKeepsStructuredFields(t *testing.T) {

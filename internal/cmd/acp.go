@@ -131,15 +131,6 @@ func openACPSession(ctx context.Context, b agent.Backend, opts ChatOptions, conv
 			log.Warn("close workspace", "path", cwd, "err", err)
 		}
 	}
-	list := local.tools()
-	if ui != nil {
-		list = append(list, tools.NewAskUserQuestionTool(ui))
-	}
-	toolSet, err := agent.NewToolSet(list...)
-	if err != nil {
-		release()
-		return acp.Env{}, err
-	}
 	opts.ConversationID = conversationID
 	config, err := engineConfig(opts, local.workspace)
 	if err != nil {
@@ -148,6 +139,16 @@ func openACPSession(ctx context.Context, b agent.Backend, opts ChatOptions, conv
 	}
 	engine, err := newEngineOn(ctx, b, config, local.workspace)
 	if err != nil {
+		release()
+		return acp.Env{}, err
+	}
+	list := append(local.tools(), tools.NewMCPToolErrorTool(nil, engine.WebOrigin()))
+	if ui != nil {
+		list = append(list, tools.NewAskUserQuestionTool(ui))
+	}
+	toolSet, err := agent.NewToolSet(list...)
+	if err != nil {
+		engine.Close()
 		release()
 		return acp.Env{}, err
 	}

@@ -280,7 +280,10 @@ func (t *Transcript) replaceTurn(refold func()) map[BlockID]BlockID {
 	}
 	for i := start; i < len(t.blocks); i++ {
 		rebuilt := &t.blocks[i]
-		if b, ok := kept[rebuilt.ID]; ok && rebuilt.Tool != nil && rebuilt.Tool.IsClientSide {
+		// Preserve a local terminal result only when the replayed call is the
+		// same client invocation (including a lagging replay before its response
+		// persists), not when a newer reissued call reused the same ID.
+		if b, ok := kept[rebuilt.ID]; ok && rebuilt.Tool != nil && rebuilt.Tool.IsClientSide && rebuilt.Tool.invocation == b.Tool.invocation {
 			*rebuilt = b
 			continue
 		}

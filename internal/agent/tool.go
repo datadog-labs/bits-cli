@@ -9,9 +9,10 @@ import (
 )
 
 type ToolCall struct {
-	ID    string
-	Name  string
-	Input string
+	ID     string
+	Name   string
+	Input  string
+	Detail string
 }
 
 type ToolResult struct {
@@ -85,6 +86,10 @@ type Tool struct {
 	InputReducer    ToolInputReducer
 	// Hidden registers the handler without advertising the tool to the model.
 	Hidden bool
+	// PromptOnly marks a handler that only prompts the user and performs no
+	// local side effects, so reconnect replay can present it directly instead
+	// of interrupting it outside manual mode.
+	PromptOnly bool
 }
 
 // ToolSet is an immutable registry of client tools. Tools declare their
@@ -97,6 +102,7 @@ type ToolSet struct {
 type registeredTool struct {
 	resumable       bool
 	contextOnResume bool
+	promptOnly      bool
 	handler         ToolHandler
 	approval        ApprovalPolicy
 	inputReducer    ToolInputReducer
@@ -127,7 +133,7 @@ func NewToolSet(tools ...Tool) (*ToolSet, error) {
 		if !tool.Hidden {
 			set.definitions = append(set.definitions, definition)
 		}
-		set.tools[name] = registeredTool{resumable: tool.Resumable, contextOnResume: tool.ContextOnResume, handler: tool.Handler, approval: tool.Approval, inputReducer: tool.InputReducer}
+		set.tools[name] = registeredTool{resumable: tool.Resumable, contextOnResume: tool.ContextOnResume, promptOnly: tool.PromptOnly, handler: tool.Handler, approval: tool.Approval, inputReducer: tool.InputReducer}
 	}
 	return set, nil
 }
@@ -175,6 +181,13 @@ func (s *ToolSet) Has(name string) bool {
 	}
 	_, ok := s.tools[name]
 	return ok
+}
+
+func (s *ToolSet) isPromptOnly(name string) bool {
+	if s == nil {
+		return false
+	}
+	return s.tools[name].promptOnly
 }
 
 func (s *ToolSet) needsContextOnResume(calls []ToolCall) bool {

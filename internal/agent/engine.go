@@ -1402,7 +1402,7 @@ func (t *turn) dispatch(c *clientCall) {
 			return
 		}
 	}
-	if c.offered {
+	if c.offered && (!t.tools.isPromptOnly(c.call.Name) || t.isToolTerminal(c.call.ID)) {
 		t.offer(c)
 		return
 	}
@@ -1413,6 +1413,18 @@ func (t *turn) dispatch(c *clientCall) {
 	}
 	c.gate = requirement
 	t.admit(c, false)
+}
+
+// isToolTerminal reports whether the transcript already holds a terminal local
+// outcome for callID (for example when replaceTurn preserved an answered call
+// across a lagging reconnect replay).
+func (t *turn) isToolTerminal(callID string) bool {
+	if i, ok := t.e.transcript.index[BlockID{Scope: ScopeTool, Key: callID}]; ok {
+		if tool := t.e.transcript.blocks[i].Tool; tool != nil {
+			return tool.Status.IsTerminal()
+		}
+	}
+	return false
 }
 
 // parked returns the call parked as id.
@@ -1570,6 +1582,9 @@ func toolCallOf(content assistant.Content) ToolCall {
 	if content.Tool.Metadata != nil {
 		call.Name = content.Tool.Metadata.Name
 		call.Input = content.Tool.Metadata.Input
+	}
+	if content.Tool.Detail != nil {
+		call.Detail = content.Tool.Detail.Content
 	}
 	return call
 }
