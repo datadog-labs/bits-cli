@@ -330,22 +330,36 @@ func (t *Transcript) upsertTool(msg assistant.Message) (Block, bool) {
 			merged.InputPartial = ""
 			merged.InputPreviewTruncated = false
 		}
-		if tc.Output != "" {
-			merged.Output = tc.Output
-		}
-		if tc.Title != "" {
+		if msg.Content.Type == assistant.ContentClientToolCall {
+			// A fresh client_tool_call reusing an existing tool_call_id (such as
+			// a reissued mcp_tool_error after Retry) starts pending with fresh
+			// metadata rather than keeping a previous result's status or output.
+			if merged.invocation == 0 || merged.Status.IsTerminal() {
+				merged.invocation++
+			}
+			merged.Status = ToolRunning
+			merged.Output = ""
+			merged.Approval = nil
 			merged.Title = tc.Title
-		}
-		if tc.Detail != "" {
 			merged.Detail = tc.Detail
-		}
-		switch merged.Status {
-		case ToolDenied, ToolCancelled:
-			// Wire statuses cannot represent these local outcomes. Preserve them
-			// when an echoed response supplies only a generic error status.
-		case ToolUnknown, ToolRunning, ToolAwaitingApproval, ToolSuccess, ToolError:
-			if tc.Status != ToolUnknown {
-				merged.Status = tc.Status
+		} else {
+			if tc.Output != "" {
+				merged.Output = tc.Output
+			}
+			if tc.Title != "" {
+				merged.Title = tc.Title
+			}
+			if tc.Detail != "" {
+				merged.Detail = tc.Detail
+			}
+			switch merged.Status {
+			case ToolDenied, ToolCancelled:
+				// Wire statuses cannot represent these local outcomes. Preserve them
+				// when an echoed response supplies only a generic error status.
+			case ToolUnknown, ToolRunning, ToolAwaitingApproval, ToolSuccess, ToolError:
+				if tc.Status != ToolUnknown {
+					merged.Status = tc.Status
+				}
 			}
 		}
 		if sided {
@@ -373,6 +387,9 @@ func (t *Transcript) upsertTool(msg assistant.Message) (Block, bool) {
 	// Only a started event initializes the per-call preview accumulator. A
 	// normal final call can still create a block for backwards compatibility
 	// with streams that do not advertise streamed input.
+	if msg.Content.Type == assistant.ContentClientToolCall {
+		tc.invocation = 1
+	}
 	if msg.Content.Type == assistant.ContentToolCallStarted {
 		t.inputPreviews[tp.ToolCallID] = &toolInputPreview{}
 	}

@@ -88,7 +88,12 @@ func (m *Model) openToolUI(ui *tools.Request) {
 	if ui.Context().Err() != nil || m.op.stop != stopNone {
 		return
 	}
-	form, ok := chat.NewToolPrompt(ui.Call)
+	form, ok := chat.NewToolPrompt(ui.Call, chat.ToolPromptHost{
+		WebOrigin: m.engine.WebOrigin(),
+		OpenURL: func(target string) tea.Cmd {
+			return m.openBrowser(target, "Opened link in your browser")
+		},
+	})
 	if !ok {
 		ui.Respond(nil, fmt.Errorf("no interactive UI for tool %q", ui.Call.Name))
 		return

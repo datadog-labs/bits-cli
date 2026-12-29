@@ -117,7 +117,13 @@ type toolRenderSpec struct {
 	// static marks a renderer that ignores disclosure, so List offers no
 	// disclosure control.
 	static   bool
-	interact func(call agent.ToolCall) ToolPrompt // nil = not interactive
+	interact func(call agent.ToolCall, host ToolPromptHost) ToolPrompt // nil = not interactive
+}
+
+// ToolPromptHost supplies context from the TUI host to an interactive tool prompt.
+type ToolPromptHost struct {
+	WebOrigin string // trusted Datadog web origin for resolving relative auth URLs
+	OpenURL   func(string) tea.Cmd
 }
 
 // ToolPrompt is the interactive UI a client tool asks the user through. The
@@ -129,18 +135,19 @@ type ToolPrompt interface {
 }
 
 // NewToolPrompt builds the interactive UI registered for a client tool.
-func NewToolPrompt(call agent.ToolCall) (ToolPrompt, bool) {
+func NewToolPrompt(call agent.ToolCall, host ToolPromptHost) (ToolPrompt, bool) {
 	renderSpec := toolRenderSpecFor(spec.Identity{ClientSide: true, Name: call.Name})
 	if renderSpec.interact == nil {
 		return nil, false
 	}
-	prompt := renderSpec.interact(call)
+	prompt := renderSpec.interact(call, host)
 	return prompt, prompt != nil
 }
 
 var (
 	serverToolRenderSpec       = &toolRenderSpec{render: renderServerTool, group: serverGroup}
 	questionToolRenderSpec     = &toolRenderSpec{render: renderQuestionsTool, spacing: itemSpacing{before: 1, after: 1}, static: true, interact: newQuestionPrompt}
+	mcpActionToolRenderSpec    = &toolRenderSpec{render: renderSimpleTool, action: toolAction{base: "Action required", active: "Action required", success: "Action completed", failure: "Action failed"}, interact: newMCPActionPrompt}
 	simpleToolRenderSpec       = &toolRenderSpec{render: renderSimpleTool}
 	spawnAgentRenderSpec       = &toolRenderSpec{render: renderSimpleTool, action: toolAction{base: "Start subagent", active: "Starting subagent", success: "Started subagent", failure: "Subagent start failed"}}
 	sendAgentMessageRenderSpec = &toolRenderSpec{render: renderSimpleTool, action: toolAction{base: "Send message", active: "Sending message", success: "Sent message", failure: "Message failed"}}
@@ -342,6 +349,11 @@ func classifyTool(tool *agent.ToolBlock) toolPresentation {
 			p.argument = "Reason: " + escape.Inline(in.Reason)
 		}
 		p.validInput = true
+	case spec.ClientMCPToolError:
+		if in, err := spec.ParseMCPToolError(input); err == nil {
+			p.argument = escape.Inline(in.ToolName)
+		}
+		p.validInput = true
 	default:
 		p.argument, p.validInput = compactInput(input), true
 	}
@@ -361,6 +373,8 @@ func toolRenderSpecFor(id spec.Identity) *toolRenderSpec {
 	switch id {
 	case spec.ClientAskUserQuestion:
 		return questionToolRenderSpec
+	case spec.ClientMCPToolError:
+		return mcpActionToolRenderSpec
 	case spec.ClientReadFile:
 		return readToolRenderSpec
 	case spec.ClientListFiles:
@@ -1493,7 +1507,7 @@ func renderQuestionsTool(tool *agent.ToolBlock, p toolPresentation, c renderCont
 // questionPrompt asks ask_user_question's questions with a Questionnaire.
 type questionPrompt struct{ form *components.Questionnaire }
 
-func newQuestionPrompt(call agent.ToolCall) ToolPrompt {
+func newQuestionPrompt(call agent.ToolCall, _ ToolPromptHost) ToolPrompt {
 	input, err := spec.ParseQuestions(call.Input)
 	if err != nil {
 		return nil

@@ -16,6 +16,7 @@ import (
 	"github.com/datadog-labs/bits-cli/internal/headless"
 	"github.com/datadog-labs/bits-cli/internal/headless/adeep"
 	"github.com/datadog-labs/bits-cli/internal/imageinput"
+	"github.com/datadog-labs/bits-cli/internal/tools"
 	"github.com/spf13/cobra"
 )
 
@@ -180,15 +181,15 @@ func runRunWithStore(ctx context.Context, opts RunOptions, store auth.Credential
 	}
 	// The run is finished only once no command it started is left running.
 	defer func() { err = errors.Join(err, local.Close()) }()
-	toolSet, err := agent.NewToolSet(local.tools()...)
-	if err != nil {
-		return err
-	}
 	engine, err := newEngine(ctx, opts.ChatOptions, local.workspace, store)
 	if err != nil {
 		return err
 	}
 	defer engine.Close()
+	toolSet, err := agent.NewToolSet(append(local.tools(), tools.NewMCPToolErrorTool(nil, engine.WebOrigin()))...)
+	if err != nil {
+		return err
+	}
 	return runEngineTurn(ctx, engine, agent.TurnInput{Tools: toolSet, Context: opts.Context}, opts, out)
 }
 

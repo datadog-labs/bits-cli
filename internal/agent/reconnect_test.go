@@ -466,6 +466,30 @@ func TestReplaceTurn(t *testing.T) {
 			anchor: "startBackgroundTask:started",
 		},
 		{
+			name:   "lagging replay without response preserves local result",
+			live:   call("running")[:1],
+			local:  true,
+			replay: call("running")[:1],
+			want:   []string{"earlier", "earlier answer", "prompt", "read_file:from this run"},
+			anchor: "read_file:from this run",
+		},
+		{
+			name:   "reissued pending client call under a local call's id",
+			live:   call("running")[:1],
+			local:  true,
+			replay: append(call("success"), clientCallMsg("c1", "mcp_tool_error", `{}`)),
+			want:   []string{"earlier", "earlier answer", "prompt", "mcp_tool_error:"},
+			anchor: "mcp_tool_error:",
+		},
+		{
+			name:   "reissued client call answered locally before lagging replay",
+			live:   append(call("success"), clientCallMsg("c1", "mcp_tool_error", `{}`)),
+			local:  true,
+			replay: append(call("success"), clientCallMsg("c1", "mcp_tool_error", `{}`)),
+			want:   []string{"earlier", "earlier answer", "prompt", "mcp_tool_error:from this run"},
+			anchor: "mcp_tool_error:from this run",
+		},
+		{
 			name: "interrupted streamed tool input clears preview",
 			live: []assistant.Message{
 				assistant.AssistantMessage("start-1", assistant.Content{

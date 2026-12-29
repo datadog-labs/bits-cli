@@ -183,7 +183,7 @@ func builtinCall(thread *starlark.Thread, b *starlark.Builtin, args starlark.Tup
 	}
 	for _, s := range specs {
 		s.id = r.out.nextID()
-		if s.name == toolspec.ApprovalRequest {
+		if s.name == toolspec.ApprovalRequest || s.name == toolspec.MCPToolError {
 			s.input = withToolCallID(s.input, s.id)
 		}
 		if err := r.emitToolCall(s, toolEmit{client: true, stream: stream, breakInput: breakInput, at: at}); err != nil {
@@ -263,7 +263,7 @@ func (r *run) streamsInput(name string, style toolEmit) bool {
 	if !style.client {
 		return true
 	}
-	if name == toolspec.ApprovalRequest {
+	if name == toolspec.ApprovalRequest || name == toolspec.MCPToolError {
 		return false
 	}
 	for _, tool := range r.opts.ClientTools {

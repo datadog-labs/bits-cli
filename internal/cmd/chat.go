@@ -260,7 +260,7 @@ func connectChat(ctx context.Context, opts ChatOptions, ws *workspace.Workspace,
 // links is nil.
 func startupModelWithStore(ctx context.Context, opts ChatOptions, store auth.CredentialStore, local localResources, upgrade *update.Offer, links *deepLinks) (rootModel, error) {
 	toolUI := tools.NewUI()
-	clientTools := append(local.tools(), tools.NewAskUserQuestionTool(toolUI), tools.NewHandoffTool())
+	clientTools := append(local.tools(), tools.NewAskUserQuestionTool(toolUI), tools.NewHandoffTool(), tools.NewMCPToolErrorTool(toolUI, ""))
 	toolSet, err := agent.NewToolSet(clientTools...)
 	if err != nil {
 		return nil, err

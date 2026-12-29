@@ -82,6 +82,9 @@ type ToolBlock struct {
 	RenderState  any
 	IsClientSide bool
 	Approval     *ApprovalPrompt
+	// invocation counts client_tool_call messages seen under this tool_call_id
+	// so reconnect replay matches local terminal results to the exact invocation.
+	invocation int
 }
 
 // Identity is the call's exact tool identity, which presentation keys on: a
