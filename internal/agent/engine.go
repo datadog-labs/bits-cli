@@ -869,9 +869,24 @@ func (e *Engine) segment(ctx context.Context, t *turn, in TurnInput, resumed []T
 	}
 	e.do(func() {
 		if err == nil {
-			if len(resumed) == 0 {
-				// Starting a new exchange supersedes any unanswered calls left
-				// in continuation (including browser-only approval gates).
+			blocksBefore := len(e.transcript.blocks)
+			e.delivery.pending(request)
+			t.request = &request
+			t.ex = e.newExchange(request, resumed)
+			err = t.drive()
+			if err != nil && len(e.transcript.blocks) == blocksBefore {
+				// Restore pending continuation (including browser-only approval
+				// gates) if the request failed before any server block arrived.
+				if len(resumed) == 0 && len(abandoned) > 0 {
+					e.continuation = abandoned
+				}
+				if hasUnsent {
+					unsent.maybePersisted = true
+					e.unsentPrompts = append(e.unsentPrompts, unsent)
+				}
+			} else if len(resumed) == 0 {
+				// The new exchange was acknowledged; supersede any unanswered
+				// calls left in continuation (including browser-only gates).
 				for _, call := range abandoned {
 					if call.Tool == nil || call.Tool.ToolCallID == "" {
 						continue
@@ -882,15 +897,6 @@ func (e *Engine) segment(ctx context.Context, t *turn, in TurnInput, resumed []T
 						}
 					}
 				}
-			}
-			blocksBefore := len(e.transcript.blocks)
-			e.delivery.pending(request)
-			t.request = &request
-			t.ex = e.newExchange(request, resumed)
-			err = t.drive()
-			if err != nil && hasUnsent && len(e.transcript.blocks) == blocksBefore {
-				unsent.maybePersisted = true
-				e.unsentPrompts = append(e.unsentPrompts, unsent)
 			}
 		} else {
 			if len(resumed) == 0 && len(abandoned) > 0 {

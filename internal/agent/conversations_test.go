@@ -1210,8 +1210,11 @@ func TestRefreshConversation(t *testing.T) {
 		stopMsg := assistant.AssistantMessage("stop", assistant.Content{Type: assistant.ContentUserStop, Stop: &assistant.StopPayload{Content: "stopped"}})
 		localCall := clientCallMsg("c2", "read_file", `{"path":"a.go"}`)
 		backend := &historyBackend{
-			scriptBackend: scriptBackend{rounds: [][]assistant.Message{{assistant.AssistantMessage("m-next", assistant.TextContent("ok"))}}},
-			resp:          makeResponse("Title", stoppedApproval, stopMsg, approvalCall, localCall),
+			scriptBackend: scriptBackend{rounds: [][]assistant.Message{
+				nil,
+				{assistant.AssistantMessage("m-next", assistant.TextContent("ok"))},
+			}},
+			resp: makeResponse("Title", stoppedApproval, stopMsg, approvalCall, localCall),
 		}
 		e := New(backend, Config{})
 		defer e.Close()
@@ -1238,7 +1241,17 @@ func TestRefreshConversation(t *testing.T) {
 			t.Fatalf("abandoned local tool status = %v, want ToolCancelled", st.Blocks[2].Tool.Status)
 		}
 
-		// Starting a new user turn settles the kept browser-only approval gate.
+		// A send failure before any server response keeps the browser approval
+		// gate and its continuation intact.
+		backend.err = errors.New("connection refused")
+		backend.failOn = 1
+		collect(turnEvents(e, context.Background(), TurnInput{Message: "offline prompt"}))
+		if got := e.State().Blocks[1].Tool.Status; got != ToolAwaitingApproval {
+			t.Fatalf("approval_request after failed send = %v, want ToolAwaitingApproval", got)
+		}
+
+		// A succeeding turn settles the kept browser-only approval gate.
+		backend.err = nil
 		collect(turnEvents(e, context.Background(), TurnInput{Message: "move on"}))
 		if got := e.State().Blocks[1].Tool.Status; got != ToolCancelled {
 			t.Fatalf("approval_request after new turn = %v, want ToolCancelled", got)

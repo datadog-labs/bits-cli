@@ -295,7 +295,7 @@ func (m *Model) scheduleWatchPolls() tea.Cmd {
 	}
 	var cmds []tea.Cmd
 	epoch := m.conversationEpoch
-	active := len(m.watches.followUps) > 0 || m.watches.hasActiveRun() || hasUnansweredApprovalBlock(m.state.Blocks)
+	active := len(m.watches.followUps) > 0 || m.watches.hasActiveRun() || needsBrowserApprovalRefresh(m.state.Blocks)
 	if m.watches.shouldPollRuns() && !m.watches.runsTask.running() {
 		interval := watchIdlePollInterval
 		if active || (m.watches.pendingRefresh && m.watches.refreshFailures < watchMaxRetries) {
@@ -356,11 +356,12 @@ func (m *Model) applyWatchRunsTick(msg watchRunsTickMsg) tea.Cmd {
 	var cmds []tea.Cmd
 	if m.watches.pendingRefresh && !m.op.busy() && m.watches.refreshDue(now) {
 		cmds = append(cmds, m.flushWatchRefresh())
-	} else if hasUnansweredApprovalBlock(m.state.Blocks) && !m.op.busy() && m.watches.refreshDue(now) &&
+	} else if needsBrowserApprovalRefresh(m.state.Blocks) && !m.op.busy() && m.watches.refreshDue(now) &&
 		(m.watches.lastApprovalRefreshAt.IsZero() || now.Sub(m.watches.lastApprovalRefreshAt) >= watchListPollInterval) {
-		// Approving a watch check in the browser can persist the reply without
-		// changing the run's requires_action state, so refresh periodically on
-		// the runs poll (which covers both owned and shared conversations).
+		// Approving a watch check in the browser can persist the approval and
+		// reply without changing the run's requires_action state, so refresh
+		// periodically on the runs poll (which covers both owned and shared
+		// conversations) until the check's reply lands.
 		m.watches.lastApprovalRefreshAt = now
 		cmds = append(cmds, m.requestWatchRefresh())
 	}
@@ -375,10 +376,20 @@ func (w *watches) refreshDue(now time.Time) bool {
 	return w.nextRefreshRetryAt.IsZero() || !now.Before(w.nextRefreshRetryAt)
 }
 
-func hasUnansweredApprovalBlock(blocks []agent.Block) bool {
-	for _, b := range blocks {
-		if b.Tool != nil && b.Tool.Name == spec.ApprovalRequest && !b.Tool.Status.IsTerminal() {
-			return true
+// needsBrowserApprovalRefresh reports whether the transcript tail ends at a
+// server approval_request that is still awaiting approval or was approved in
+// the browser without its follow-up assistant answer saved yet.
+func needsBrowserApprovalRefresh(blocks []agent.Block) bool {
+	for i := len(blocks) - 1; i >= 0; i-- {
+		b := blocks[i]
+		if b.Role == assistant.RoleUser && b.Kind == assistant.KindText {
+			return false
+		}
+		if _, ok := b.Answer(); ok && b.Complete {
+			return false
+		}
+		if b.Tool != nil && b.Tool.Name == spec.ApprovalRequest {
+			return !b.Tool.Status.IsTerminal() || b.Tool.Status == agent.ToolSuccess
 		}
 	}
 	return false
@@ -923,7 +934,7 @@ func (m *Model) openWatches(argument string) tea.Cmd {
 		m.watches.disabled = false
 		m.watches.conversationStopped = false
 		cmds := []tea.Cmd{m.fetchWatchRuns()}
-		if m.watches.pendingRefresh || hasUnansweredApprovalBlock(m.state.Blocks) {
+		if m.watches.pendingRefresh || needsBrowserApprovalRefresh(m.state.Blocks) {
 			m.watches.refreshFailures = 0
 			m.watches.nextRefreshRetryAt = time.Time{}
 			cmds = append(cmds, m.requestWatchRefresh())
@@ -945,7 +956,7 @@ func (m *Model) openWatches(argument string) tea.Cmd {
 	m.watches.conversationStopped = false
 	m.watches.openPromptAfterLoad = true
 	cmds := []tea.Cmd{m.fetchWatchList(), m.fetchWatchRuns()}
-	if m.watches.pendingRefresh || hasUnansweredApprovalBlock(m.state.Blocks) {
+	if m.watches.pendingRefresh || needsBrowserApprovalRefresh(m.state.Blocks) {
 		m.watches.refreshFailures = 0
 		m.watches.nextRefreshRetryAt = time.Time{}
 		cmds = append(cmds, m.requestWatchRefresh())

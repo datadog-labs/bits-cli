@@ -677,6 +677,32 @@ func TestWatchesHardeningEdgeCases(t *testing.T) {
 		}
 	})
 
+	t.Run("needsBrowserApprovalRefresh continues after approval ToolSuccess until answer lands", func(t *testing.T) {
+		approved := agent.Block{
+			ID:   agent.BlockID{Scope: agent.ScopeTool, Key: "a1"},
+			Kind: assistant.KindToolCall,
+			Tool: &agent.ToolBlock{Name: "approval_request", Status: agent.ToolSuccess},
+		}
+		if !needsBrowserApprovalRefresh([]agent.Block{approved}) {
+			t.Fatal("expected refresh to continue while approved gate has no assistant reply yet")
+		}
+		reply := agent.Block{
+			ID:       agent.BlockID{Scope: agent.ScopeMessage, Key: "m-ans", Kind: assistant.KindText},
+			Role:     assistant.RoleAssistant,
+			Kind:     assistant.KindText,
+			Complete: true,
+			Markdown: &assistant.MarkdownPayload{Content: "Done."},
+		}
+		if needsBrowserApprovalRefresh([]agent.Block{approved, reply}) {
+			t.Fatal("expected refresh to stop once assistant reply landed")
+		}
+		denied := approved
+		denied.Tool = &agent.ToolBlock{Name: "approval_request", Status: agent.ToolError}
+		if needsBrowserApprovalRefresh([]agent.Block{denied}) {
+			t.Fatal("expected refresh to stop when approval gate failed/denied")
+		}
+	})
+
 	t.Run("discovering an open watch shortens a pending idle runs tick to active cadence", func(t *testing.T) {
 		backend := &fakeWatchBackend{}
 		engine := agent.New(backend, agent.Config{ConversationID: watchTestConvID})
