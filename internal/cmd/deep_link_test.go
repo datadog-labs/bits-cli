@@ -311,7 +311,7 @@ func TestTargetedDeepLinkReauthHintIncludesMatchedSite(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			_, err = startupModelWithStore(context.Background(), opts, store, localResources{}, nil, nil)
+			_, err = startupModelWithStore(context.Background(), opts, store, &localResources{}, nil, nil)
 			if err == nil || !strings.Contains(err.Error(), tt.wantHint) {
 				t.Fatalf("err = %v, want %q", err, tt.wantHint)
 			}

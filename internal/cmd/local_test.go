@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -107,5 +108,74 @@ func TestLocalAccessDecidesWhatTheBackendReceives(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// After /cd the next turn tells the model the new directory, and the rebuilt
+// tools resolve relative paths in it. The workspace left behind stays open
+// until Close, which closes every one.
+func TestChangeDirectoryMovesTheNextTurn(t *testing.T) {
+	start := t.TempDir()
+	next := filepath.Join(start, "service")
+	if err := os.Mkdir(next, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(next, "marker.txt"), []byte("in service"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	local, err := openLocal(false, start)
+	if err != nil {
+		t.Fatal(err)
+	}
+	toolSetOn := func(l localResources) (*agent.ToolSet, error) { return agent.NewToolSet(l.tools()...) }
+	toolSet, err := toolSetOn(local)
+	if err != nil {
+		t.Fatal(err)
+	}
+	backend := &recordingBackend{Fake: fake.New()}
+	config, err := engineConfig(ChatOptions{PermissionsMode: agent.ModeSkipPermissions}, local.workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	engine, err := newEngineOn(context.Background(), backend, config, local.workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer engine.Close()
+	run := RunOptions{Prompt: `say("ok")`, Delivery: "adeep"}
+	if err := runEngineTurn(context.Background(), engine, agent.TurnInput{Tools: toolSet}, run, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	original := local.workspace
+
+	if _, _, err := local.changeDirectory(engine, filepath.Join(start, "missing"), toolSetOn); err == nil || local.workspace != original {
+		t.Fatalf("missing directory: err = %v, workspace changed = %v", err, local.workspace != original)
+	}
+	ws, toolSet, err := local.changeDirectory(engine, next, toolSetOn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ws != local.workspace || ws.Path() != next {
+		t.Fatalf("workspace = %q, want %q", ws.Path(), next)
+	}
+	result, err := toolSet.Run(context.Background(), agent.ToolCall{Name: spec.ReadFile, Input: `{"path":"marker.txt"}`})
+	if err != nil || result.IsError || !strings.Contains(result.Output, "in service") {
+		t.Fatalf("relative read after /cd = %+v, %v", result, err)
+	}
+	if err := runEngineTurn(context.Background(), engine, agent.TurnInput{Tools: toolSet}, run, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if got := backend.sent[len(backend.sent)-1].CustomUserContext; !strings.Contains(got, "<cwd>"+next+"</cwd>") {
+		t.Fatalf("context after /cd lacks the new directory:\n%s", got)
+	}
+	// The chat closes the workspace it left; local closes the current one.
+	if _, err := original.OSRoot().Stat("."); err != nil {
+		t.Fatalf("the workspace left behind was closed early: %v", err)
+	}
+	if err := errors.Join(original.Close(), local.Close()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ws.OSRoot().Stat("."); err == nil {
+		t.Fatal("the current workspace was not closed")
 	}
 }

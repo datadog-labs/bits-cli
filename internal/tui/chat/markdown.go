@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 
 	"github.com/yuin/goldmark"
@@ -211,7 +212,7 @@ type markdownRenderer struct {
 // SetLinks sets how root-relative links resolve and drops the prefix
 // rendered with the old setting, reporting whether it changed.
 func (r *markdownRenderer) SetLinks(links browser.Links) bool {
-	if links == r.links {
+	if links.Origin == r.links.Origin && links.Workspace == r.links.Workspace && slices.Equal(links.Left, r.links.Left) {
 		return false
 	}
 	r.links = links

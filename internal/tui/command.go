@@ -2,6 +2,7 @@ package tui
 
 import (
 	"strings"
+	"unicode"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
@@ -42,6 +43,7 @@ const (
 	commandUpdate
 	commandSkillsLibrary
 	commandStopCommands
+	commandCd
 )
 
 type commandDefinition struct {
@@ -75,6 +77,12 @@ var commandDefinitions = []commandDefinition{
 		name:                  "resume",
 		activeOperationPolicy: commandRejectedDuringOperation,
 		description:           "resume a conversation",
+	},
+	{
+		id:                    commandCd,
+		name:                  "cd",
+		activeOperationPolicy: commandRejectedDuringOperation,
+		description:           "change the working directory",
 	},
 	{
 		id:                    commandStatus,
@@ -191,6 +199,17 @@ func parseCommand(input string) (string, string, bool) {
 	return name, argument, true
 }
 
+// commandRemainder returns what follows a command's name as typed, without
+// the whitespace around it, where parseCommand joins the words with single
+// spaces.
+func commandRemainder(input string) string {
+	input = strings.TrimSpace(input)
+	if i := strings.IndexFunc(input, unicode.IsSpace); i >= 0 {
+		return strings.TrimSpace(input[i:])
+	}
+	return ""
+}
+
 // dispatchCommand routes a parsed slash command and its argument remainder to
 // its handler and returns the (model, cmd) the caller returns from Update.
 // Recognized commands own their side effects (turn cancellation, notices).
@@ -219,7 +238,7 @@ func (m *Model) dispatchCommand(name, argument string) (tea.Model, tea.Cmd) {
 	if m.op.busy() {
 		switch definition.activeOperationPolicy {
 		case commandRejectedDuringOperation:
-			if definition.id == commandCopy || definition.id == commandExport {
+			if definition.id == commandCopy || definition.id == commandExport || definition.id == commandCd {
 				return m, m.postNotice(notice(chat.NoticeWarn, nil, "Wait for the current operation to finish before using /%s.", definition.name))
 			}
 			return m, m.postNotice(notice(chat.NoticeWarn, nil, "Command unavailable during an active operation: /%s", name))
@@ -274,6 +293,8 @@ func (m *Model) dispatchCommand(name, argument string) (tea.Model, tea.Cmd) {
 		return m, tea.Batch(m.stopCompletionSearches(), m.switchTurbo(strings.ToLower(argument)))
 	case commandUpdate:
 		return m.requestUpgrade()
+	case commandCd:
+		return m, m.cd(argument)
 	case commandStopCommands:
 		return m, m.postNotice(notice(chat.NoticeInfo, nil, "%s", stopCommandsNotice(m.backgroundCommands.stopAll())))
 	default:

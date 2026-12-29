@@ -75,9 +75,13 @@ type Config struct {
 	Commands  Commands
 	Version   string
 	Workspace *workspace.Workspace
-	OpenURL   func(context.Context, string) error
-	Logout    LogoutFunc
-	Upgrade   *update.Offer // nil when this installation cannot update itself
+	// ChangeDirectory makes dir the session's workspace for engine's later
+	// turns and returns it with the tools rebuilt on it; nothing changes on
+	// error. Nil when the session cannot change directory.
+	ChangeDirectory func(engine *agent.Engine, dir string) (*workspace.Workspace, *agent.ToolSet, error)
+	OpenURL         func(context.Context, string) error
+	Logout          LogoutFunc
+	Upgrade         *update.Offer // nil when this installation cannot update itself
 	// InitialPrompt is sent verbatim as the first message once chat is ready.
 	InitialPrompt string
 	// ResumeCommand constructs a terminal restart command for the active conversation.
@@ -103,6 +107,8 @@ type Model struct {
 	status               statusview.Model
 	workspace            *workspace.Workspace
 	workspaceDisplayPath string
+	workspacesLeft       []string // workspaces /cd moved away from, for file links
+	changeDirectory      func(*agent.Engine, string) (*workspace.Workspace, *agent.ToolSet, error)
 	fileSearchSession    *workspace.FileSearchSession
 	fileSearchQuery      string
 	fileSearchGeneration uint64
@@ -276,6 +282,7 @@ func (m *Model) links() browser.Links {
 	if m.workspace != nil {
 		links.Workspace = m.workspace.Path()
 	}
+	links.Left = m.workspacesLeft
 	return links
 }
 
@@ -307,6 +314,7 @@ func (m *Model) configure(c Config) {
 	m.toolUI = c.ToolUI
 	m.backgroundCommands.source = c.Commands
 	m.workspace = c.Workspace
+	m.changeDirectory = c.ChangeDirectory
 	if m.workspace != nil {
 		m.workspaceDisplayPath = m.workspace.DisplayPath()
 	}
