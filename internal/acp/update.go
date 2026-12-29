@@ -255,6 +255,11 @@ func toolUpdate(root string, id acp.ToolCallId, block agent.Block, seen bool) ac
 		// shows it: the call's own result settles the card.
 		status = acp.ToolCallStatusPending
 	}
+	if isGate && tool.Status == agent.ToolAwaitingApproval && tool.Approval == nil {
+		// ACP has no browser-approval handoff for restored gates; emit a
+		// settled card instead of an unresolvable pending spinner.
+		status = acp.ToolCallStatusFailed
+	}
 	var raw json.RawMessage
 	if tool.HasFinalInput && json.Valid([]byte(input)) {
 		raw = json.RawMessage(input)

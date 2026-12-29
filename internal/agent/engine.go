@@ -93,9 +93,13 @@ type State struct {
 	// ReadOnly means the conversation belongs to someone else, who shared
 	// it: it takes no turns, though forking makes a copy that does.
 	ReadOnly bool
-	Fork     ForkBoundary
-	Blocks   []Block
-	Usage    *assistant.Usage // nil until a turn reports it
+	// OwnerUnknown is true when history named an owner whose identity could not
+	// be checked against CurrentUser. Callers reading owner-scoped endpoints
+	// should request the server's access-checked shared view.
+	OwnerUnknown bool
+	Fork         ForkBoundary
+	Blocks       []Block
+	Usage        *assistant.Usage // nil until a turn reports it
 	// Tasks are the background tasks the conversation started, in start
 	// order. Their blocks are apart from Blocks.
 	Tasks []Task
@@ -128,12 +132,12 @@ func (s State) HasStreamingContent() bool {
 	return false
 }
 
-// PendingApprovals returns tool blocks awaiting an approval decision, in
-// transcript order.
+// PendingApprovals returns tool blocks awaiting a local approval decision, in
+// transcript order. Browser-only approval gates (Approval == nil) are excluded.
 func (s State) PendingApprovals() []Block {
 	var pending []Block
 	for _, block := range s.Blocks {
-		if block.Tool != nil && block.Tool.Status == ToolAwaitingApproval {
+		if block.Tool != nil && block.Tool.Status == ToolAwaitingApproval && block.Tool.Approval != nil {
 			pending = append(pending, block)
 		}
 	}
@@ -312,20 +316,25 @@ type Engine struct {
 	wakeup   chan struct{}
 	// queue holds the conversation's prompts waiting for a turn to send
 	// them: the running turn once it completes, or else SendQueued.
-	queue       []QueuedPrompt
-	lastQueued  QueueID
-	version     uint64 // the last published state version
-	subs        map[*outbox]struct{}
-	usage       *assistant.Usage // the conversation's latest, if a turn reported it
-	title       string
-	sharedUntil *time.Time
-	readOnly    bool
+	queue        []QueuedPrompt
+	lastQueued   QueueID
+	version      uint64 // the last published state version
+	subs         map[*outbox]struct{}
+	usage        *assistant.Usage // the conversation's latest, if a turn reported it
+	title        string
+	sharedUntil  *time.Time
+	readOnly     bool
+	ownerUnknown bool
 	// tasks are the conversation's background tasks. Their observers are
 	// workers too, stopped when the conversation changes.
 	tasks []*task
 	// follower follows a turn whose response stream broke; nil fails it.
 	follower TaskBackend
 	outages  []Connection
+	// unsentPrompts are local user blocks whose turn failed before reaching
+	// the backend, anchored after the block that preceded them so background
+	// history refreshes keep them in their original position.
+	unsentPrompts []unsentPrompt
 
 	requests chan func() // run on the actor
 	// life ends when Close starts, cancelling every operation's worker.
@@ -646,16 +655,20 @@ func (e *Engine) launch(ctx context.Context, in TurnInput, resumed []ToolCall) (
 	if e.readOnly {
 		return 0, ErrReadOnlyConversation
 	}
-	e.continuation = nil
 	run, err := e.claim()
 	if err != nil {
 		return 0, err
 	}
+	// Preserve pending continuation calls until segment() actually sends so a
+	// local pre-send failure (e.g. missing skill) does not settle a still-open
+	// browser approval gate.
+	abandoned := e.continuation
+	e.continuation = nil
 	e.turnRun = run
 	// The turn's mode is the one set as it starts: it prepares its prompt
 	// off the actor, while the mode may change.
 	mode := e.opts.InferenceMode
-	e.work(ctx, func(ctx context.Context) { e.run(ctx, run, in, resumed, mode) })
+	e.work(ctx, func(ctx context.Context) { e.run(ctx, run, in, resumed, abandoned, mode) })
 	return run, nil
 }
 
@@ -785,22 +798,22 @@ func (e *Engine) command(fn func(*turn) error) error {
 
 // run drives a claimed turn, then one more for each request the queue sends,
 // until a turn ends without sending it.
-func (e *Engine) run(ctx context.Context, run RunID, in TurnInput, resumed []ToolCall, mode string) {
+func (e *Engine) run(ctx context.Context, run RunID, in TurnInput, resumed []ToolCall, abandoned []assistant.Content, mode string) {
 	round := 0
 	for {
 		t := &turn{e: e, parent: ctx, tools: in.Tools, onDeny: in.OnDeny, run: run, base: round, round: round, mode: mode}
-		next, nextMode, more := e.segment(ctx, t, in, resumed)
+		next, nextMode, more := e.segment(ctx, t, in, resumed, abandoned)
 		if !more {
 			return
 		}
-		in, resumed, round, mode = next, nil, t.round, nextMode
+		in, resumed, abandoned, round, mode = next, nil, nil, t.round, nextMode
 	}
 }
 
 // segment prepares one turn off the actor, where it may block on files and
 // the environment, then drives it on the actor until it ends. A turn that
 // completes returns the queue's next request instead of ending the run.
-func (e *Engine) segment(ctx context.Context, t *turn, in TurnInput, resumed []ToolCall) (next TurnInput, nextMode string, more bool) {
+func (e *Engine) segment(ctx context.Context, t *turn, in TurnInput, resumed []ToolCall, abandoned []assistant.Content) (next TurnInput, nextMode string, more bool) {
 	run := t.run
 	sentContext, imageNotices, err := prepareImageContext(ctx, in.Context)
 	if err != nil {
@@ -809,6 +822,8 @@ func (e *Engine) segment(ctx context.Context, t *turn, in TurnInput, resumed []T
 	}
 	var opts assistant.SendOptions
 	var delivery contextDelivery
+	var unsent unsentPrompt
+	var hasUnsent bool
 	e.do(func() {
 		// The turn answers restored calls: they are its own, even if it is
 		// cancelled before it changes them.
@@ -823,7 +838,9 @@ func (e *Engine) segment(ctx context.Context, t *turn, in TurnInput, resumed []T
 			if sentContext != nil {
 				sent = sentContext.Entities
 			}
-			e.transcript.AppendUser(in.Message, sent)
+			after := lastBlockID(e.transcript)
+			unsent = unsentPrompt{after: after, block: e.transcript.AppendUser(in.Message, sent)}
+			hasUnsent = true
 			e.emit(run, Event{Kind: EventState, State: e.state()})
 		}
 		opts, delivery = e.sendOptions(in.Tools), e.delivery
@@ -852,10 +869,36 @@ func (e *Engine) segment(ctx context.Context, t *turn, in TurnInput, resumed []T
 	}
 	e.do(func() {
 		if err == nil {
+			if len(resumed) == 0 {
+				// Starting a new exchange supersedes any unanswered calls left
+				// in continuation (including browser-only approval gates).
+				for _, call := range abandoned {
+					if call.Tool == nil || call.Tool.ToolCallID == "" {
+						continue
+					}
+					if idx, ok := e.transcript.index[BlockID{Scope: ScopeTool, Key: call.Tool.ToolCallID}]; ok {
+						if tb := e.transcript.blocks[idx].Tool; tb != nil && !tb.Status.IsTerminal() {
+							e.transcript.MarkToolExecuted(call.Tool.ToolCallID, interruptedResult())
+						}
+					}
+				}
+			}
+			blocksBefore := len(e.transcript.blocks)
 			e.delivery.pending(request)
 			t.request = &request
 			t.ex = e.newExchange(request, resumed)
 			err = t.drive()
+			if err != nil && hasUnsent && len(e.transcript.blocks) == blocksBefore {
+				unsent.maybePersisted = true
+				e.unsentPrompts = append(e.unsentPrompts, unsent)
+			}
+		} else {
+			if len(resumed) == 0 && len(abandoned) > 0 {
+				e.continuation = abandoned
+			}
+			if hasUnsent {
+				e.unsentPrompts = append(e.unsentPrompts, unsent)
+			}
 		}
 		end := t.conclude(err)
 		if end.Kind == EventDone && !t.stopRequested {
@@ -961,7 +1004,7 @@ func (e *Engine) publish() {
 // retain: the engine keeps mutating its own transcript on later folds.
 func (e *Engine) state() State {
 	return State{
-		Version: e.version, ConversationID: e.opts.ConversationID, Title: e.title, SharedUntil: e.sharedUntil, ReadOnly: e.readOnly, Blocks: slices.Clone(e.transcript.Blocks()),
+		Version: e.version, ConversationID: e.opts.ConversationID, Title: e.title, SharedUntil: e.sharedUntil, ReadOnly: e.readOnly, OwnerUnknown: e.ownerUnknown, Blocks: slices.Clone(e.transcript.Blocks()),
 		Usage: e.usage, Tasks: e.taskViews(), Fork: e.fork, Queued: slices.Clone(e.queue), InferenceMode: e.opts.InferenceMode,
 		Outages: slices.Clone(e.outages),
 	}

@@ -16,6 +16,7 @@ const ownerLookupTimeout = 5 * time.Second
 
 var (
 	ErrConversationListUnsupported = errors.New("backend does not support listing conversations")
+	ErrConversationMismatch        = errors.New("conversation does not match active conversation")
 	ErrInvalidConversationID       = errors.New("conversation id is invalid")
 	ErrMalformedConversationList   = errors.New("conversation list response is malformed")
 	ErrMalformedHistory            = errors.New("conversation history response is malformed")
@@ -32,6 +33,12 @@ type ConversationListResult struct {
 	Err           error
 }
 
+type unsentPrompt struct {
+	after          BlockID
+	block          Block
+	maybePersisted bool
+}
+
 // Conversation is a validated history ready to install. Loading it does not
 // read or change the engine's current conversation. Install transfers ownership
 // to the engine; a Conversation must only be installed once.
@@ -40,6 +47,7 @@ type Conversation struct {
 	title        string
 	sharedUntil  *time.Time
 	readOnly     bool
+	ownerChecked bool
 	fork         ForkBoundary
 	forkPoints   []ForkPoint
 	transcript   *Transcript
@@ -129,7 +137,10 @@ func (e *Engine) LoadConversation(ctx context.Context, conversationID string) (*
 		cancel()
 		if err == nil {
 			conversation.readOnly = owner != user.ID
+			conversation.ownerChecked = true
 		}
+	} else {
+		conversation.ownerChecked = true
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -150,18 +161,179 @@ func (e *Engine) InstallConversation(ctx context.Context, conversation *Conversa
 	})
 }
 
+// RefreshConversation updates the active conversation's transcript and metadata
+// in place while idle, preserving queued prompts, grants, usage, and context.
+// It returns the map of replaced local block IDs (user prompts, error blocks,
+// and deduplicated send-failed prompts) to their persisted history IDs so UI
+// callers can rebase session-only notice anchors.
+//
+// NOTE: RefreshConversation reflects persisted server history (matching
+// /resume), so any follow-up text the backend saved after StopTools becomes
+// visible on refresh just as it does after reopening the conversation.
+func (e *Engine) RefreshConversation(ctx context.Context, conversation *Conversation) (map[BlockID]BlockID, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if conversation == nil {
+		return nil, ErrInvalidConversationID
+	}
+	var localRemap map[BlockID]BlockID
+	err := e.idle(func() error {
+		if e.opts.ConversationID != conversation.id {
+			return ErrConversationMismatch
+		}
+		e.title = conversation.title
+		e.sharedUntil = conversation.sharedUntil
+		if conversation.ownerChecked {
+			e.readOnly = conversation.readOnly
+			e.ownerUnknown = false
+		}
+		e.fork = conversation.fork
+		var resolvedTools map[string]bool
+		localRemap = map[BlockID]BlockID{}
+		if e.transcript != nil {
+			var unsentIDs map[BlockID]bool
+			if len(e.unsentPrompts) > 0 {
+				unsentIDs = make(map[BlockID]bool, len(e.unsentPrompts))
+				for _, u := range e.unsentPrompts {
+					unsentIDs[u.block.ID] = true
+				}
+			}
+			localRemap = matchLocalUserBlocks(e.transcript.blocks, conversation.transcript.blocks, unsentIDs)
+			resolvedTools = conversation.transcript.preserveLocalOutcomes(e.transcript, localRemap)
+			conversation.transcript.supersede(e.transcript)
+			conversation.transcript.userSeq = max(conversation.transcript.userSeq, e.transcript.userSeq)
+		}
+		claimed := make(map[BlockID]bool, len(localRemap))
+		if e.transcript != nil {
+			for _, b := range e.transcript.blocks {
+				if b.Role == assistant.RoleUser && b.ID.Scope != ScopeLocal {
+					claimed[b.ID] = true
+				}
+			}
+		}
+		for _, to := range localRemap {
+			claimed[to] = true
+		}
+		remaining := e.unsentPrompts[:0]
+		for _, unsent := range e.unsentPrompts {
+			if to, ok := localRemap[unsent.after]; ok {
+				unsent.after = to
+			}
+			if unsent.maybePersisted {
+				if persistedID, matched := conversation.transcript.matchPersistedUserAfter(unsent.after, unsent.block, claimed); matched {
+					localRemap[unsent.block.ID] = persistedID
+					continue
+				}
+			}
+			conversation.transcript.insertAfter(unsent.after, unsent.block)
+			remaining = append(remaining, unsent)
+		}
+		e.unsentPrompts = remaining
+		for i := range e.outages {
+			if to, ok := localRemap[e.outages[i].After]; ok {
+				e.outages[i].After = to
+			}
+		}
+		e.transcript = conversation.transcript
+		e.continuation = filterResolvedContinuation(conversation.continuation, resolvedTools)
+		e.reconcileTasks(conversation.tasks, localRemap)
+		e.publish()
+		return nil
+	})
+	return localRemap, err
+}
+
+func filterResolvedContinuation(pending []assistant.Content, resolved map[string]bool) []assistant.Content {
+	if len(pending) == 0 || len(resolved) == 0 {
+		return pending
+	}
+	kept := make([]assistant.Content, 0, len(pending))
+	for _, call := range pending {
+		if call.Tool != nil && resolved[call.Tool.ToolCallID] {
+			continue
+		}
+		kept = append(kept, call)
+	}
+	return kept
+}
+
+// reconcileTasks merges refreshed history tasks with live observed tasks so a
+// history snapshot taken while an observer is streaming never rolls back live
+// progress or kills an active observer unnecessarily.
+func (e *Engine) reconcileTasks(incoming []*task, localRemap map[BlockID]BlockID) {
+	prevByID := make(map[string]*task, len(e.tasks))
+	for _, t := range e.tasks {
+		prevByID[t.ID] = t
+	}
+	top := 0
+	for _, next := range incoming {
+		for _, p := range next.Places {
+			top = max(top, p.Arrival)
+		}
+	}
+	kept := make([]*task, 0, len(incoming))
+	var toObserve []*task
+	for _, next := range incoming {
+		old, exists := prevByID[next.ID]
+		if exists {
+			delete(prevByID, next.ID)
+			// Keep the live task whenever history still reports it running,
+			// the local task has not failed, and the live observer is not behind
+			// history's block count.
+			if next.Status == TaskRunning && old.Status != TaskFailed && len(old.transcript.blocks) >= len(next.transcript.blocks) {
+				// Adopt history's anchors and arrival ordering for blocks it
+				// already has, then rebase and number any live tail past top.
+				n := copy(old.Places, next.Places)
+				for i := n; i < len(old.Places); i++ {
+					if to, ok := localRemap[old.Places[i].After]; ok {
+						old.Places[i].After = to
+					}
+					top++
+					old.Places[i].Arrival = top
+				}
+				kept = append(kept, old)
+				continue
+			}
+			old.stop()
+			next.transcript.supersede(old.transcript)
+		}
+		kept = append(kept, next)
+		toObserve = append(toObserve, next)
+	}
+	for _, stale := range prevByID {
+		stale.stop()
+	}
+	e.tasks = kept
+	backend, ok := e.backend.(TaskBackend)
+	conversation := e.opts.ConversationID
+	if !ok || conversation == "" || e.life.Err() != nil {
+		return
+	}
+	for _, t := range toObserve {
+		if t.Status == TaskRunning {
+			var ctx context.Context
+			ctx, t.stop = context.WithCancel(context.Background())
+			e.workers.Add(1)
+			e.work(ctx, func(ctx context.Context) { e.observe(ctx, backend, conversation, t) })
+		}
+	}
+}
+
 // installConversation runs on the actor, while idle or restoring.
 func (e *Engine) installConversation(conversation *Conversation) {
 	e.opts.ConversationID = conversation.id
 	e.title = conversation.title
 	e.sharedUntil = conversation.sharedUntil
 	e.readOnly = conversation.readOnly
+	e.ownerUnknown = conversation.id != "" && !conversation.ownerChecked
 	e.fork = conversation.fork
 	e.opts.MessageHistory = nil
 	e.resetContext()
 	e.transcript = conversation.transcript
 	e.usage = nil
 	e.outages = nil
+	e.unsentPrompts = nil
 	e.continuation = conversation.continuation
 	e.queue = nil
 	clear(e.gate.grants)
