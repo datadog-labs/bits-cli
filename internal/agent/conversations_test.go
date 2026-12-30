@@ -236,11 +236,13 @@ func TestShareConversation(t *testing.T) {
 // identityBackend serves history and the current user, or fails with err.
 type identityBackend struct {
 	historyBackend
-	user assistant.CurrentUser
-	err  error
+	user  assistant.CurrentUser
+	err   error
+	calls int
 }
 
 func (b *identityBackend) CurrentUser(ctx context.Context) (assistant.CurrentUser, error) {
+	b.calls++
 	if _, ok := ctx.Deadline(); !ok {
 		return assistant.CurrentUser{}, errors.New("the owner lookup has no deadline of its own")
 	}
@@ -932,17 +934,85 @@ func TestRefreshConversation(t *testing.T) {
 			t.Fatal("setup: conversation not read-only")
 		}
 
-		// Simulate transient CurrentUser failure on refresh.
+		// Simulate transient CurrentUser failure on an uncached refresh.
+		e.do(func() { e.currentUserID = "" })
 		backend.err = errors.New("profile unavailable")
 		refreshed, err := e.LoadConversation(context.Background(), testConversationID)
 		if err != nil {
 			t.Fatal(err)
+		}
+		if refreshed.ownerChecked {
+			t.Fatal("setup: refreshed conversation unexpectedly checked owner")
 		}
 		if _, err := e.RefreshConversation(context.Background(), refreshed); err != nil {
 			t.Fatal(err)
 		}
 		if !e.State().ReadOnly {
 			t.Fatal("refresh cleared read-only after identity lookup failure")
+		}
+	})
+
+	t.Run("LoadConversation caches non-empty user ID while CurrentUser stays live", func(t *testing.T) {
+		resp := makeResponse("Shared", assistant.AssistantMessage("m1", assistant.TextContent("hi")))
+		resp.Data.Attributes.OwnerUserUUID = "other-user"
+		backend := &identityBackend{
+			historyBackend: historyBackend{resp: resp},
+			err:            errors.New("transient error"),
+		}
+		e := New(backend, Config{})
+		defer e.Close()
+
+		// Transient error is not cached.
+		first, err := e.LoadConversation(context.Background(), testConversationID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if first.ownerChecked || backend.calls != 1 {
+			t.Fatalf("after error: ownerChecked=%v calls=%d, want false, 1", first.ownerChecked, backend.calls)
+		}
+
+		// Empty user ID is not cached and does not mark the conversation read-only.
+		backend.err = nil
+		backend.user = assistant.CurrentUser{ID: ""}
+		second, err := e.LoadConversation(context.Background(), testConversationID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if second.ownerChecked || second.readOnly || backend.calls != 2 {
+			t.Fatalf("after empty ID: ownerChecked=%v readOnly=%v calls=%d, want false, false, 2", second.ownerChecked, second.readOnly, backend.calls)
+		}
+
+		// Non-empty user ID is cached across subsequent LoadConversation calls.
+		backend.user = assistant.CurrentUser{ID: "me"}
+		third, err := e.LoadConversation(context.Background(), testConversationID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !third.ownerChecked || !third.readOnly || backend.calls != 3 {
+			t.Fatalf("after valid ID: ownerChecked=%v readOnly=%v calls=%d, want true, true, 3", third.ownerChecked, third.readOnly, backend.calls)
+		}
+		fourth, err := e.LoadConversation(context.Background(), testConversationID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !fourth.ownerChecked || !fourth.readOnly || backend.calls != 3 {
+			t.Fatalf("cached load: ownerChecked=%v readOnly=%v calls=%d, want true, true, 3", fourth.ownerChecked, fourth.readOnly, backend.calls)
+		}
+
+		// Explicit CurrentUser still hits the backend live and refreshes the cached ID.
+		backend.user = assistant.CurrentUser{ID: "other-user"}
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		got, err := e.CurrentUser(ctx)
+		if err != nil || got.ID != "other-user" || backend.calls != 4 {
+			t.Fatalf("CurrentUser = (%+v, %v, calls=%d), want other-user, nil, 4", got, err, backend.calls)
+		}
+		fifth, err := e.LoadConversation(context.Background(), testConversationID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !fifth.ownerChecked || fifth.readOnly || backend.calls != 4 {
+			t.Fatalf("after live refresh: ownerChecked=%v readOnly=%v calls=%d, want true, false, 4", fifth.ownerChecked, fifth.readOnly, backend.calls)
 		}
 	})
 

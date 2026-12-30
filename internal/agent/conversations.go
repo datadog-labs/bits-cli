@@ -128,15 +128,27 @@ func (e *Engine) LoadConversation(ctx context.Context, conversationID string) (*
 	conversation.title = response.Data.Attributes.Title
 	conversation.sharedUntil = unixMilli(response.Data.Attributes.SharedExpires)
 	if owner := response.Data.Attributes.OwnerUserUUID; owner != "" {
-		// The identity is a convenience: credentials may read the history but
-		// not the profile, and the server refuses other people's turns anyway.
-		// So a conversation whose owner is unknown opens writable, and a slow
-		// lookup must not spend the deadline the history load shares.
-		identityCtx, cancel := context.WithTimeout(ctx, ownerLookupTimeout)
-		user, err := e.CurrentUser(identityCtx)
-		cancel()
-		if err == nil {
-			conversation.readOnly = owner != user.ID
+		var userID string
+		ch := make(chan string, 1)
+		if e.doCtx(ctx, func() { ch <- e.currentUserID }) {
+			userID = <-ch
+		} else if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if userID == "" {
+			// The identity is a convenience: credentials may read the history but
+			// not the profile, and the server refuses other people's turns anyway.
+			// So a conversation whose owner is unknown opens writable, and a slow
+			// lookup must not spend the deadline the history load shares.
+			identityCtx, cancel := context.WithTimeout(ctx, ownerLookupTimeout)
+			user, err := e.CurrentUser(identityCtx)
+			cancel()
+			if err == nil {
+				userID = user.ID
+			}
+		}
+		if userID != "" {
+			conversation.readOnly = owner != userID
 			conversation.ownerChecked = true
 		}
 	} else {

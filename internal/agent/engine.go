@@ -319,15 +319,16 @@ type Engine struct {
 	wakeup   chan struct{}
 	// queue holds the conversation's prompts waiting for a turn to send
 	// them: the running turn once it completes, or else SendQueued.
-	queue        []QueuedPrompt
-	lastQueued   QueueID
-	version      uint64 // the last published state version
-	subs         map[*outbox]struct{}
-	usage        *assistant.Usage // the conversation's latest, if a turn reported it
-	title        string
-	sharedUntil  *time.Time
-	readOnly     bool
-	ownerUnknown bool
+	queue         []QueuedPrompt
+	lastQueued    QueueID
+	version       uint64 // the last published state version
+	subs          map[*outbox]struct{}
+	usage         *assistant.Usage // the conversation's latest, if a turn reported it
+	title         string
+	sharedUntil   *time.Time
+	readOnly      bool
+	ownerUnknown  bool
+	currentUserID string // cached authenticated user ID for LoadConversation ownership checks
 	// tasks are the conversation's background tasks. Their observers are
 	// workers too, stopped when the conversation changes.
 	tasks []*task
@@ -491,6 +492,25 @@ func (e *Engine) do(fn func()) {
 	case e.requests <- func() { defer close(done); fn() }:
 		<-done
 	case <-e.closing:
+	}
+}
+
+// doCtx runs fn on the actor unless ctx ends or the engine closes first.
+// Callers must not read variables mutated by fn when doCtx returns false.
+func (e *Engine) doCtx(ctx context.Context, fn func()) bool {
+	done := make(chan struct{})
+	select {
+	case e.requests <- func() { defer close(done); fn() }:
+	case <-ctx.Done():
+		return false
+	case <-e.closing:
+		return false
+	}
+	select {
+	case <-done:
+		return true
+	case <-ctx.Done():
+		return false
 	}
 }
 
@@ -1044,13 +1064,20 @@ func (e *Engine) SetInferenceMode(mode string) error {
 }
 
 // CurrentUser loads the authenticated Datadog identity when the backend
-// exposes that optional capability.
+// exposes that optional capability. Calls always hit the backend so callers
+// like /status verify live authentication; a non-empty user ID is remembered
+// for subsequent LoadConversation ownership checks.
 func (e *Engine) CurrentUser(ctx context.Context) (assistant.CurrentUser, error) {
 	backend, ok := e.backend.(CurrentUserBackend)
 	if !ok {
 		return assistant.CurrentUser{}, ErrCurrentUserUnsupported
 	}
-	return backend.CurrentUser(ctx)
+	user, err := backend.CurrentUser(ctx)
+	if err == nil && user.ID != "" {
+		id := user.ID
+		e.doCtx(ctx, func() { e.currentUserID = id })
+	}
+	return user, err
 }
 
 // PreviousConversationID reports the most recent non-empty conversation that
