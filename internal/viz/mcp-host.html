@@ -35,6 +35,7 @@
       }
 
       iframe {
+        display: block;
         width: 100%;
         height: 100%;
         border: none;
@@ -118,7 +119,7 @@
               theme: theme,
               displayMode: 'inline',
               availableDisplayModes: ['inline'],
-              containerDimensions: { width: frame.clientWidth, maxHeight: frame.clientHeight },
+              containerDimensions: { width: frame.clientWidth, maxHeight: {{MAX_CONTENT_HEIGHT}} },
               userAgent: navigator.userAgent,
               safeAreaInsets: {
                 top: 0,
@@ -222,13 +223,6 @@
               shutdown('MCP app did not initialize within ' + INIT_TIMEOUT_MS + 'ms (' + frame.src + ')');
           }
       }, INIT_TIMEOUT_MS);
-
-      const resizeObserver = new ResizeObserver(() => {
-          if (isInitialized) {
-              sendNotification('ui/notifications/host-context-changed', getHostContext());
-          }
-      });
-      resizeObserver.observe(frame);
     </script>
   </body>
 </html>

@@ -33,7 +33,7 @@ func TestRenderHostHTML(t *testing.T) {
 		`openLinks: {},`,
 		`serverTools: {},`,
 		`availableDisplayModes: ['inline'],`,
-		`containerDimensions: { width: frame.clientWidth, maxHeight: frame.clientHeight },`,
+		`containerDimensions: { width: frame.clientWidth, maxHeight: 1200 },`,
 		`sendResponse(id, { mode: 'inline' });`,
 		`'datadog/inline-chart-presentation': 'expanded',`,
 	} {
@@ -46,7 +46,7 @@ func TestRenderHostHTML(t *testing.T) {
 	}
 	for _, unwanted := range []string{
 		"window.webkit", "clipboard-read", "clipboard-write", "hideChrome", "{{",
-		"DEBUG", "debug(", "BIDIRECTIONAL", "height: frame.clientHeight",
+		"DEBUG", "debug(", "BIDIRECTIONAL", "height: frame.clientHeight", "ResizeObserver",
 		"handleDisplayModeChanged", "handleFixedHeightChanged", "handleWindowFocusChanged", "updateModelContext",
 	} {
 		if strings.Contains(first, unwanted) {

@@ -24,9 +24,8 @@ import (
 
 const (
 	nativeBridgeName       = "nativeBridge"
-	minContentHeight       = 200
 	maxContentHeight       = 1200
-	contentHeightEpsilon   = 12
+	contentHeightEpsilon   = 4
 	maxBridgeMessageBytes  = 32 << 20
 	maxConcurrentCallbacks = 16
 	// themeSettle is how long a tab stays quiet after a theme change before a
@@ -457,8 +456,8 @@ func (t *cdpTab) present(ctx context.Context, app assistant.AppPayload, theme Th
 }
 
 func clampContentHeight(contentHeight float64) int64 {
-	if math.IsNaN(contentHeight) || contentHeight <= minContentHeight {
-		return minContentHeight
+	if math.IsNaN(contentHeight) || contentHeight <= 1 {
+		return 1
 	}
 	if contentHeight >= maxContentHeight {
 		return maxContentHeight
