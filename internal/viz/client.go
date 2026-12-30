@@ -3,9 +3,11 @@ package viz
 import (
 	"cmp"
 	"context"
+	"errors"
 	"log/slog"
 	"slices"
 	"sync"
+	"time"
 )
 
 const (
@@ -27,6 +29,9 @@ const _ = uint(maxTabs - maxBrowserLoads - 2)
 // maxLoads bounds the loads in flight on each route.
 var maxLoads = [...]int{routeBrowser: maxBrowserLoads, routeSnapshot: maxSnapshotLoads}
 
+// connectRetryDelay is the pause before a single Connect retry; tests zero it.
+var connectRetryDelay = time.Second
+
 // Client shows views. Its methods are safe from any goroutine, return at
 // once, and never wait on rendering, the network or the browser. After Close
 // they do nothing. Create it with New; the zero value is not usable.
@@ -44,7 +49,6 @@ type commandKind uint8
 const (
 	cmdShow commandKind = iota
 	cmdDrop
-	cmdRetry
 	cmdTheme
 	cmdLiveSize
 	cmdPointer
@@ -105,9 +109,6 @@ func (c *Client) Show(id ViewID, r Request) {
 
 // Drop cancels id's work and closes its tab; no event for id follows.
 func (c *Client) Drop(id ViewID) { c.send(command{kind: cmdDrop, view: id}) }
-
-// Retry loads id again, only when it is Retryable.
-func (c *Client) Retry(id ViewID) { c.send(command{kind: cmdRetry, view: id}) }
 
 // SetTheme redraws id in t; a view that is not shown keeps t for later.
 func (c *Client) SetTheme(id ViewID, t Theme) { c.send(command{kind: cmdTheme, view: id, theme: t}) }
@@ -198,16 +199,17 @@ type view struct {
 	tab     bool  // holds one of the tabs; parked while work is idle
 	work    work
 	// route draws the load in flight, or drew the last frame.
-	route     route
-	cancel    context.CancelFunc // of the load or live session in flight
-	inflight  bool               // a task was sent and its worker has not reported it done
-	queue     []task             // tasks waiting for the one in flight
-	shown     bool               // live: the reader took a live frame
-	pending   *Input             // live: hover waiting for workResting to finish
-	maxWidth  int                // live: screencast pixel cap, 0 = full 2x
-	maxHeight int
-	fallback  *outcomeError // the browser's outcome, which a snapshot may replace
-	worker    *worker
+	route      route
+	cancel     context.CancelFunc // of the load or live session in flight
+	inflight   bool               // a task was sent and its worker has not reported it done
+	queue      []task             // tasks waiting for the one in flight
+	shown      bool               // live: the reader took a live frame
+	pending    *Input             // live: hover waiting for workResting to finish
+	liveFailed bool               // last live attempt or rest failed; cleared on clean park or browser still
+	maxWidth   int                // live: screencast pixel cap, 0 = full 2x
+	maxHeight  int
+	fallback   *outcomeError // the browser's outcome, which a snapshot may replace
+	worker     *worker
 }
 
 func (a *actor) run() {
@@ -247,11 +249,6 @@ func (a *actor) command(cmd command) {
 	case cmdDrop:
 		if v != nil {
 			a.drop(v)
-		}
-	case cmdRetry:
-		if v != nil && v.state.Phase == Retryable {
-			v.fallback = nil
-			a.load(v)
 		}
 	case cmdTheme:
 		if v != nil {
@@ -315,7 +312,7 @@ func (a *actor) setTheme(v *view, t Theme) {
 	}
 	v.request.Theme = t
 	// A load in flight redraws once it is done, and a live session once it
-	// started or rested; failures keep t for Retry.
+	// started or rested.
 	switch {
 	case v.work == workLive:
 		a.give(v, task{kind: taskTheme, ctx: a.ctx, request: v.request})
@@ -465,6 +462,18 @@ func (a *actor) route(v *view) (route, bool) {
 	return 0, false
 }
 
+// canLive reports whether v can open or resume a live browser session.
+func (a *actor) canLive(v *view) bool {
+	if a.mode != Browser || v.route != routeBrowser || a.backend == nil {
+		return false
+	}
+	if v.tab {
+		return true
+	}
+	r, ok := a.route(v)
+	return ok && r == routeBrowser
+}
+
 // untab gives up v's tab, if any, which its worker closes.
 func (a *actor) untab(v *view) {
 	if !v.tab {
@@ -490,8 +499,22 @@ func (a *actor) report(r report) {
 	if v == nil || v.worker != r.from {
 		return // dropped
 	}
-	if r.gone != "" {
+	if r.gone != "" && !a.expired[r.gone] {
+		var affected []*view
+		for _, other := range a.views {
+			if other != v && other.state.Phase == Still && other.request.App.RelayHandle == r.gone && a.canLive(other) {
+				affected = append(affected, other)
+			}
+		}
 		a.expired[r.gone] = true
+		for _, other := range affected {
+			if other.tab && slices.Contains(a.parked, other.id) {
+				a.evict(other)
+			}
+			if !a.canLive(other) {
+				a.emit(other, nil, "")
+			}
+		}
 	}
 	if r.app != nil {
 		v.request.App = *r.app
@@ -515,6 +538,9 @@ func (a *actor) report(r report) {
 		// A session that cannot go on waits for the pointer to leave
 		// before it starts again.
 		refused := v.work != workResting
+		if r.outcome != canceled || r.gone != "" {
+			v.liveFailed = true
+		}
 		v.work = workIdle
 		a.untab(v)
 		a.unlive(v, nil, refused)
@@ -543,6 +569,11 @@ func (a *actor) done(v *view, r report) {
 			v.work = workIdle
 			if !r.parked {
 				a.untab(v)
+			}
+			if r.outcome != shown {
+				v.liveFailed = true
+			} else if r.parked {
+				v.liveFailed = false
 			}
 			if r.frame != nil && r.theme != nil {
 				v.drawn = *r.theme
@@ -591,6 +622,7 @@ func (a *actor) loaded(v *view, r report) {
 func (a *actor) still(v *view, frame *Snapshot) {
 	if v.route == routeBrowser {
 		v.fallback = nil
+		v.liveFailed = false
 	}
 	v.state = State{Phase: Still}
 	if v.route == routeBrowser {
@@ -637,7 +669,7 @@ func (a *actor) pointer(v *view, in Input) {
 // may hold a live tab, resting, and a view whose tab is still closing waits:
 // either view starts on the pointer's next input.
 func (a *actor) goLive(v *view, in Input) {
-	if a.mode != Browser || v.state.Phase != Still || v.route != routeBrowser || v.inflight {
+	if !a.canLive(v) || v.state.Phase != Still || v.inflight {
 		return
 	}
 	live := 0
@@ -732,6 +764,7 @@ func (a *actor) unlive(v *view, frame *Snapshot, refused bool) {
 	}
 	if refused {
 		v.work = workRefused
+		v.liveFailed = true
 	}
 	if a.mode == Links {
 		return // the view failed with the mode
@@ -763,11 +796,11 @@ func (a *actor) delivered(ev Event) {
 
 // fail falls back from the browser to a snapshot of the view's chart, once,
 // and otherwise shows why the view cannot load. A saved app whose relay
-// expired restores a new session on Retry instead.
+// expired already attempted one inline restore instead of falling back.
 func (a *actor) fail(v *view, r report) {
 	o, reason := r.outcome, r.reason
 	if v.route == routeBrowser {
-		if v.request.Summary().Chart != nil && (r.gone == "" || !v.request.CanRestore()) {
+		if v.request.Summary().Chart != nil && (r.gone == "" || r.gone != v.request.App.RelayHandle || !v.request.CanRestore()) {
 			v.fallback = &outcomeError{outcome: o, reason: reason}
 			a.load(v)
 			return
@@ -790,9 +823,7 @@ func (a *actor) fail(v *view, r report) {
 // end shows a view that cannot load.
 func (a *actor) end(v *view, o outcome, reason string) {
 	switch o {
-	case retryable:
-		v.state = State{Phase: Retryable, Reason: reason}
-	case failed:
+	case retryable, failed:
 		v.state = State{Phase: Failed, Reason: reason}
 	case shown, canceled, noBrowser, noSnapshots, unshown:
 		v.state = State{Phase: Failed, Reason: cannotShow}
@@ -829,6 +860,9 @@ func (a *actor) startConnect() {
 	a.connecting = true
 	a.workers.Go(func() {
 		b, err := a.config.Connect(a.ctx)
+		if err != nil && !errors.Is(err, context.DeadlineExceeded) && a.ctx.Err() == nil && sleepContext(a.ctx, connectRetryDelay) {
+			b, err = a.config.Connect(a.ctx)
+		}
 		select {
 		case a.connected <- connection{backend: b, err: err}:
 		case <-a.ctx.Done():
@@ -868,6 +902,14 @@ func (a *actor) connect(conn connection) {
 func (a *actor) emit(v *view, frame *Snapshot, link string) {
 	state := v.state
 	state.Summary = v.request.Summary()
+	switch {
+	case !a.canLive(v):
+		state.Live = LiveUnavailable
+	case v.liveFailed:
+		state.Live = LiveFailed
+	default:
+		state.Live = LiveReady
+	}
 	ev := Event{View: v.id, Mode: a.mode, State: state, Frame: frame, Link: link}
 	for i := len(a.outbox) - 1; i >= 0; i-- {
 		queued := a.outbox[i]

@@ -278,6 +278,10 @@ func TestLegacyAndRelayViewersKeepTheirCallbackRoutes(t *testing.T) {
 // Each way a load ends gives the actor what it needs to show the view or
 // fall back: an outcome, the user's reason, and any payload it changed.
 func TestLoadOutcomes(t *testing.T) {
+	prevDelay := browserRetryDelay
+	browserRetryDelay = 0
+	t.Cleanup(func() { browserRetryDelay = prevDelay })
+
 	relayed := chartApp(`{"type":"timeseries","title":"CPU"}`, 10, 20)
 	saved := relayed
 	saved.Restorable = true
@@ -287,7 +291,7 @@ func TestLoadOutcomes(t *testing.T) {
 	unrelayed.RelayHandle = ""
 	incident := assistant.AppPayload{ResourceURI: DatavizURI, Result: json.RawMessage(`{"_meta":{"datadog/show_ui":{"view_spec":{"view":{"name":"incident_detail"}}}}}`)}
 	gone := func(ctx context.Context, f *fakeTab) ([]byte, error) {
-		if _, err := f.tools(ctx, "_dd_wfd", nil); !errors.Is(err, assistant.ErrGone) {
+		if _, err := f.tools(ctx, "_dd_wfd", nil); err != nil && !errors.Is(err, assistant.ErrGone) {
 			t.Fatalf("relay call = %v", err)
 		}
 		// A frame captures its own error state once the relay expired.
@@ -324,7 +328,7 @@ func TestLoadOutcomes(t *testing.T) {
 		{
 			name: "unreadable still", task: task{request: request(relayed)},
 			capture: func(context.Context, *fakeTab) ([]byte, error) { return []byte("not a png"), nil },
-			want:    report{outcome: retryable, reason: "Visualization could not be loaded."}, tabs: 1,
+			want:    report{outcome: retryable, reason: "Visualization could not be loaded."}, tabs: 2,
 		},
 		{name: "unsaved app without relay", task: task{request: request(unrelayed)}, want: report{outcome: unshown}},
 		{
@@ -344,8 +348,12 @@ func TestLoadOutcomes(t *testing.T) {
 			restore: assistant.AppPayload{ResourceURI: DatavizURI}, want: report{outcome: failed, reason: "Datadog did not return a renderable view."},
 		},
 		{
-			name: "relay gone, saved", task: task{request: request(saved)}, capture: gone,
-			want: report{outcome: retryable, reason: expiredReason, gone: "h"}, tabs: 1,
+			name: "relay gone, saved restores inline", task: task{request: request(saved)}, capture: gone,
+			restore: fresh, want: report{outcome: shown, app: &fresh, gone: "h"}, tabs: 2, kept: true,
+		},
+		{
+			name: "relay gone, saved stays gone", task: task{request: request(saved)}, capture: gone,
+			restore: saved, want: report{outcome: retryable, reason: expiredReason, app: &saved, gone: "h"}, tabs: 2,
 		},
 		{
 			name: "relay gone, unsaved", task: task{request: request(relayed)}, capture: gone,
@@ -388,6 +396,7 @@ func TestLoadOutcomes(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			restores := 0
+			snapshots := 0
 			api := &fakeAssistant{
 				restore: func(conversationID, messageID string) (assistant.AppPayload, error) {
 					if conversationID != "conv" || messageID != "msg" {
@@ -403,6 +412,7 @@ func TestLoadOutcomes(t *testing.T) {
 					return json.RawMessage(`{}`), nil
 				},
 				snapshot: func(assistant.SnapshotOptions) ([]byte, error) {
+					snapshots++
 					if tc.snapshot != nil {
 						return nil, tc.snapshot
 					}
@@ -421,13 +431,17 @@ func TestLoadOutcomes(t *testing.T) {
 			if want := tc.restore.ResourceURI != ""; (restores == 1) != want {
 				t.Errorf("restores = %d", restores)
 			}
+			if tc.task.route == routeSnapshot && tc.want.outcome != unshown && snapshots != 1 {
+				t.Errorf("snapshots = %d, want 1", snapshots)
+			}
 			opened := tabs.tabs()
 			if len(opened) != tc.tabs {
 				t.Fatalf("opened %d tabs, want %d", len(opened), tc.tabs)
 			}
-			for _, tab := range opened {
-				if closed := tab.closes.Load() == 1; closed == tc.kept {
-					t.Errorf("tab closed = %v after %s", closed, tc.name)
+			for i, tab := range opened {
+				wantClosed := !tc.kept || i < len(opened)-1
+				if closed := tab.closes.Load() == 1; closed != wantClosed {
+					t.Errorf("tab %d closed = %v (want %v) after %s", i, closed, wantClosed, tc.name)
 				}
 			}
 		})
@@ -438,6 +452,102 @@ func canceledContext() context.Context {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	return ctx
+}
+
+// loadBrowser retries once inline on fast transient errors and skips retries on
+// permanent errors, DeadlineExceeded, and Retry-After longer than the inline
+// delay; sleepContext stops immediately on cancellation.
+func TestLoadBrowserRetryPolicy(t *testing.T) {
+	if sleepContext(canceledContext(), time.Hour) {
+		t.Fatal("sleepContext returned true for a canceled context")
+	}
+
+	relayed := chartApp(`{"type":"timeseries","title":"CPU"}`, 10, 20)
+	savedEmpty := Request{App: assistant.AppPayload{ResourceURI: DatavizURI, Restorable: true}, ConversationID: "conv", MessageID: "msg"}
+
+	for _, tc := range []struct {
+		name         string
+		delay        time.Duration
+		req          Request
+		restoreErr   error
+		captureErr   func(attempt int) error
+		wantOutcome  outcome
+		wantAttempts int
+		wantRestores int
+	}{
+		{
+			name: "transient error recovers on second try",
+			req:  Request{App: relayed},
+			captureErr: func(attempt int) error {
+				if attempt == 1 {
+					return errors.New("temporary glitch")
+				}
+				return nil
+			},
+			wantOutcome:  shown,
+			wantAttempts: 2,
+		},
+		{
+			name:         "permanent error does not retry",
+			req:          Request{App: relayed},
+			captureErr:   func(int) error { return &outcomeError{outcome: failed, reason: "Broken chart."} },
+			wantOutcome:  failed,
+			wantAttempts: 1,
+		},
+		{
+			name:         "timeout does not retry",
+			req:          Request{App: relayed},
+			captureErr:   func(int) error { return context.DeadlineExceeded },
+			wantOutcome:  retryable,
+			wantAttempts: 1,
+		},
+		{
+			name:         "long Retry-After does not retry",
+			delay:        time.Second,
+			req:          savedEmpty,
+			restoreErr:   &assistant.APIError{StatusCode: 429, RetryAfter: 5 * time.Second},
+			wantOutcome:  retryable,
+			wantRestores: 1,
+		},
+		{
+			name:         "short Retry-After retries once",
+			delay:        0,
+			req:          savedEmpty,
+			restoreErr:   &assistant.APIError{StatusCode: 503},
+			wantOutcome:  retryable,
+			wantRestores: 2,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			prev := browserRetryDelay
+			browserRetryDelay = tc.delay
+			t.Cleanup(func() { browserRetryDelay = prev })
+
+			var attempts, restores int
+			api := &fakeAssistant{
+				restore: func(string, string) (assistant.AppPayload, error) {
+					restores++
+					return assistant.AppPayload{}, tc.restoreErr
+				},
+			}
+			tabs := &fakeTabs{capture: func(context.Context, *fakeTab) ([]byte, error) {
+				attempts++
+				if tc.captureErr != nil {
+					if err := tc.captureErr(attempts); err != nil {
+						return nil, err
+					}
+				}
+				return imageBytes(), nil
+			}}
+			got := startWorker(t)(task{kind: taskLoad, route: routeBrowser, request: tc.req, backend: Backend{API: api}, tabs: tabs})
+			if got.outcome != tc.wantOutcome {
+				t.Fatalf("outcome = %v, want %v (report = %+v)", got.outcome, tc.wantOutcome, got)
+			}
+			if attempts != tc.wantAttempts || restores != tc.wantRestores {
+				t.Fatalf("attempts = %d (want %d), restores = %d (want %d)", attempts, tc.wantAttempts, restores, tc.wantRestores)
+			}
+		})
+	}
 }
 
 // A refused restore keeps the server's reason, since retrying cannot help;

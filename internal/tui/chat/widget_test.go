@@ -90,8 +90,8 @@ func TestWidgetBadgeCentersOverImage(t *testing.T) {
 	}
 
 	// A long title gives way before the action does.
-	title := strings.Split(ansi.Strip(renderWidgetView(WidgetView{Title: strings.Repeat("CPU ", 30), Action: WidgetRetry}, renderContext{width: 40, sty: sty})), "\n")[0]
-	if !strings.HasSuffix(strings.TrimRight(title, " "), "… · Retry") || ansi.StringWidth(title) > 40 {
+	title := strings.Split(ansi.Strip(renderWidgetView(WidgetView{Title: strings.Repeat("CPU ", 30), Action: WidgetConversation}, renderContext{width: 40, sty: sty})), "\n")[0]
+	if !strings.HasSuffix(strings.TrimRight(title, " "), "… · Open conversation ↗") || ansi.StringWidth(title) > 40 {
 		t.Fatalf("title %q lost its action or overflowed", title)
 	}
 }

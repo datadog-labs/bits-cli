@@ -13,24 +13,20 @@ import (
 	"github.com/datadog-labs/bits-cli/internal/tui/textwrap"
 )
 
-// WidgetAction is what a click on a widget or its separate web link does.
+// WidgetAction is what a click on a widget does.
 type WidgetAction uint8
 
 const (
 	WidgetNone         WidgetAction = iota
-	WidgetRetry                     // retry a failed preview
 	WidgetWeb                       // open the web sandbox
 	WidgetConversation              // open the conversation in Datadog
 )
 
 // widgetSuffix shows the action attached to the title.
 var widgetSuffix = map[WidgetAction]string{
-	WidgetRetry:        " · Retry",
 	WidgetWeb:          " ↗",
-	WidgetConversation: " · " + conversationLinkLabel,
+	WidgetConversation: " · Open conversation ↗",
 }
-
-const conversationLinkLabel = "Open conversation ↗"
 
 // WidgetView is what the transcript draws for an app block. The tui decides
 // it from the app, capabilities and operation state; the list only renders it.
@@ -42,7 +38,6 @@ type WidgetView struct {
 	Loading string // spinner label: a badge over the box, or a line without one
 	Note    string // one muted line, such as a failure reason
 	Action  WidgetAction
-	Link    WidgetAction // a separately labeled link below the card
 	Hidden  bool
 }
 
@@ -53,13 +48,6 @@ func (v WidgetView) animated() bool { return v.Loading != "" }
 // painted widget without a title or an action has its own chrome.
 func (v WidgetView) hasHeader() bool {
 	return v.Image.Rows == 0 || v.Loading != "" || v.Title != "" || v.Action != WidgetNone
-}
-
-func (v WidgetView) actionAt(row, height int) WidgetAction {
-	if v.Link != WidgetNone && row == height-1 {
-		return v.Link
-	}
-	return v.Action
 }
 
 func renderWidgetView(v WidgetView, c renderContext) string {
@@ -76,13 +64,6 @@ func renderWidgetView(v WidgetView, c renderContext) string {
 	}
 	if v.Note != "" {
 		lines = append(lines, ansi.Truncate(widgetTitlePad+c.sty.Meta.Render(escape.SingleLine(v.Note)), width, "…"))
-	}
-	if v.Link != WidgetNone {
-		label := "Open chart in Datadog ↗"
-		if v.Link == WidgetConversation {
-			label = conversationLinkLabel
-		}
-		lines = append(lines, ansi.Truncate(widgetTitlePad+c.sty.ToolName.Foreground(c.sty.MarkdownLink).Render(label), width, "…"))
 	}
 	return strings.Join(lines, "\n")
 }

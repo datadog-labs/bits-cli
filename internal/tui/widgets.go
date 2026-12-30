@@ -28,7 +28,6 @@ type Visualizer interface {
 	Mode() viz.Mode
 	Show(viz.ViewID, viz.Request)
 	Drop(viz.ViewID)
-	Retry(viz.ViewID)
 	SetTheme(viz.ViewID, viz.Theme)
 	SetLiveSize(viz.ViewID, int, int)
 	Pointer(viz.ViewID, viz.Input)
@@ -74,7 +73,8 @@ func (m *Model) syncWidgets() tea.Cmd {
 	if !m.chartsTakePointer() {
 		m.widgets.leave()
 	} else if p := m.widgets.pointer; p != nil {
-		redrawing := !p.live && p.entry.state != nil && p.entry.state.Phase == viz.Loading && m.widgets.mode == viz.Browser
+		redrawing := !p.live && p.entry.state != nil && p.entry.state.Phase == viz.Loading &&
+			m.widgets.mode == viz.Browser && p.entry.state.Live != viz.LiveUnavailable
 		if !m.widgets.canGoLive(p.entry) && !redrawing {
 			m.widgets.leave()
 		} else if over, _ := m.frame.at(m.frame.transcript.Min.Add(p.at)); over != regionTranscript {
@@ -109,7 +109,7 @@ func (m *Model) applyWidgetEvent(msg widgetEventMsg) tea.Cmd {
 	m.widgets.listening = false
 	m.widgets.pace = msg.event.Frame != nil
 	cmd := m.terminal.images.Enqueue(draw)
-	if link != "" && m.widgets.epoch == m.conversationEpoch && !m.op.loggingOut() && !m.loggedOut && datadogLink(link, m.engine.WebOrigin()) {
+	if link != "" && m.widgets.epoch == m.conversationEpoch && !m.op.loggingOut() && !m.loggedOut && datadogURL(link, m.engine.WebOrigin()) {
 		cmd = tea.Batch(cmd, m.openBrowser(link, ""))
 	}
 	return cmd
@@ -357,8 +357,6 @@ func (w *widgets) view(images *graphics.Queue, e *widgetEntry, inline, visible b
 	// Without inline views, a failure is not the user's concern: links stand in.
 	if inline && e.state != nil {
 		switch phase {
-		case viz.Retryable:
-			view.Action, view.Link, view.Note = chat.WidgetRetry, fallback, e.state.Reason
 		case viz.Failed:
 			view.Note = e.state.Reason
 		case viz.Loading, viz.Still, viz.Live:
@@ -370,15 +368,15 @@ func (w *widgets) view(images *graphics.Queue, e *widgetEntry, inline, visible b
 			view.Loading = "Rendering"
 		}
 		reserved := 1 // the header
-		if e.frame != nil && e.frame.Local() && view.Note == "" && view.Loading == "" {
-			// The app's own chrome carries the title, also while it redraws,
-			// so the header never comes back; the fallback link stays below
-			// the card for direct browser access.
-			view.Title, view.Action, view.Link = "", chat.WidgetNone, fallback
+		if e.frame != nil && e.frame.Local() && w.mode == viz.Browser && summary.Chart != nil &&
+			phase != viz.Failed && view.Note == "" && view.Loading == "" &&
+			(e.state == nil || e.state.Live == viz.LiveReady) {
+			// A live-capable local chart's own chrome carries its title and
+			// Open-in-Datadog link, also while it redraws, so Bits omits its
+			// header. Non-chart apps, failed or unavailable live views, and
+			// degraded frames keep the header.
+			view.Title, view.Action = "", chat.WidgetNone
 			reserved = 0
-		}
-		if view.Link != chat.WidgetNone {
-			reserved++
 		}
 		if view.Note != "" {
 			reserved++
@@ -406,7 +404,7 @@ func (w *widgets) view(images *graphics.Queue, e *widgetEntry, inline, visible b
 		len(e.request.App.Result) > 0 && e.request.App.RelayHandle != "" && fallback == chat.WidgetNone {
 		view.Note = "Requires a terminal with inline graphics."
 	}
-	view.Hidden = e.request.LegacyWidget == nil && view.Action == chat.WidgetNone && view.Link == chat.WidgetNone && view.Image.Rows == 0 && view.Loading == "" && view.Note == ""
+	view.Hidden = e.request.LegacyWidget == nil && view.Action == chat.WidgetNone && view.Image.Rows == 0 && view.Loading == "" && view.Note == ""
 	return view, cmd
 }
 
@@ -467,7 +465,7 @@ func (w *widgets) webURL(e *widgetEntry, action chat.WidgetAction) string {
 		target, err = viz.SandboxURL(w.origin, *chart)
 	case chat.WidgetConversation:
 		target, err = browser.ConversationURL(w.origin, e.request.ConversationID)
-	case chat.WidgetNone, chat.WidgetRetry:
+	case chat.WidgetNone:
 		return ""
 	}
 	if err != nil {
@@ -476,7 +474,7 @@ func (w *widgets) webURL(e *widgetEntry, action chat.WidgetAction) string {
 	return target
 }
 
-// click retries the view or constructs the selected web destination.
+// click constructs the selected web destination.
 func (w *widgets) click(hit chat.LinkHit) string {
 	e := w.entries[hit.BlockID]
 	if e == nil {
@@ -485,8 +483,6 @@ func (w *widgets) click(hit chat.LinkHit) string {
 	switch hit.Action {
 	case chat.WidgetWeb, chat.WidgetConversation:
 		return w.webURL(e, hit.Action)
-	case chat.WidgetRetry:
-		w.client.Retry(e.view)
 	case chat.WidgetNone:
 	}
 	return ""
@@ -654,15 +650,16 @@ func (w *widgets) mouse(msg tea.MouseMsg, hit *chat.WidgetImageHit, at image.Poi
 }
 
 // canGoLive reports whether the client can stream e's chart in place of the
-// still it shows: the local browser drew it, and it is not loading.
+// still it shows: the local browser drew it, it can still go live, and it is
+// not loading.
 func (w *widgets) canGoLive(e *widgetEntry) bool {
-	if w.mode != viz.Browser || e.stored == nil || e.frame == nil || !e.frame.Local() || e.state == nil {
+	if w.mode != viz.Browser || e.stored == nil || e.frame == nil || !e.frame.Local() || e.state == nil || e.state.Live == viz.LiveUnavailable {
 		return false
 	}
 	switch e.state.Phase {
 	case viz.Still, viz.Live:
 		return true
-	case viz.Loading, viz.Failed, viz.Retryable:
+	case viz.Loading, viz.Failed:
 	}
 	return false
 }

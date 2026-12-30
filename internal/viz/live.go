@@ -2,6 +2,7 @@ package viz
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"image/png"
 	"log/slog"
@@ -87,36 +88,57 @@ func (w *worker) live(t task) {
 	s := &session{ctx: t.ctx, tab: w.tab, feed: feed}
 	// Before the user sees the live chart, only a move is kept.
 	if err := s.handle(t.input); err != nil {
-		w.end()
+		w.end(failed)
 		return
 	}
 	w.stream(s)
 }
 
 // startLive streams the view's parked tab, or presents its app in a new one,
-// which settles first.
+// which settles first. An expired saved relay restores once immediately before
+// reporting failure.
 func (w *worker) startLive(t task) (liveFeed, report) {
 	ctx, cancel := context.WithTimeout(t.ctx, liveStartTimeout)
 	defer cancel()
-	app, restored := t.request.App, (*assistant.AppPayload)(nil)
-	var settle time.Duration
-	var err error
-	if w.tab == nil {
-		app, restored, err = w.present(ctx, t)
-		settle = liveSettle
+	var (
+		restored *assistant.AppPayload
+		expired  string
+	)
+	for {
+		app := t.request.App
+		var settle time.Duration
+		var err error
+		if w.tab == nil {
+			var r *assistant.AppPayload
+			app, r, err = w.present(ctx, t)
+			if r != nil {
+				restored = r
+			}
+			settle = liveSettle
+		}
+		var feed liveFeed
+		if err == nil && !w.gone.Load() {
+			feed, err = w.tab.stream(ctx, settle, t.maxWidth, t.maxHeight)
+		}
+		if w.gone.Load() {
+			if restored == nil && !t.expired && t.request.CanRestore() && ctx.Err() == nil {
+				expired = w.relay
+				w.closeTab()
+				t.expired = true
+				continue
+			}
+			rep := w.expired(t.request, app, restored)
+			rep.gone = cmp.Or(rep.gone, expired)
+			return liveFeed{}, rep
+		}
+		if err != nil {
+			w.closeTab()
+			rep := reportError(err, restored)
+			rep.gone = expired
+			return liveFeed{}, rep
+		}
+		return feed, report{outcome: shown, app: restored, gone: expired}
 	}
-	var feed liveFeed
-	if err == nil {
-		feed, err = w.tab.stream(ctx, settle, t.maxWidth, t.maxHeight)
-	}
-	if w.gone.Load() {
-		return liveFeed{}, w.expired(t.request, app, restored)
-	}
-	if err != nil {
-		w.closeTab()
-		return liveFeed{}, reportError(err, restored)
-	}
-	return feed, report{outcome: shown, app: restored}
 }
 
 // stream forwards the actor's tasks to the tab and the tab's frames and links
@@ -133,7 +155,7 @@ func (w *worker) stream(s *session) {
 			case t, ok = <-w.in:
 			case lf := <-s.feed.frames:
 				if w.gone.Load() {
-					w.end()
+					w.end(failed)
 					return
 				}
 				w.frame(s, lf)
@@ -143,10 +165,10 @@ func (w *worker) stream(s *session) {
 				continue
 			case <-s.feed.done:
 				slog.Debug("live view tab exited")
-				w.end()
+				w.end(failed)
 				return
 			case <-s.ctx.Done():
-				w.end()
+				w.end(canceled)
 				return
 			}
 		}
@@ -161,7 +183,7 @@ func (w *worker) stream(s *session) {
 		w.reports <- report{from: w, kind: reportDone, task: t.kind}
 		if err != nil {
 			slog.Debug("live view input failed", "error", err)
-			w.end()
+			w.end(failed)
 			return
 		}
 	}
@@ -174,13 +196,13 @@ func (w *worker) link(s *session, link string) {
 }
 
 // end closes the tab of a session that cannot go on, and tells the actor.
-func (w *worker) end() {
+func (w *worker) end(o outcome) {
 	var gone string
 	if w.gone.Load() {
 		gone = w.relay
 	}
 	w.closeTab()
-	w.reports <- report{from: w, kind: reportEnded, gone: gone}
+	w.reports <- report{from: w, kind: reportEnded, outcome: o, gone: gone}
 }
 
 // frame forwards a screencast PNG. A new tab paints nothing until its chart
@@ -223,9 +245,12 @@ func (w *worker) rest(s *session) {
 		if r.frame != nil {
 			r.theme = s.theme
 		}
+		if !r.parked {
+			r.outcome = failed
+		}
 	}
 	if w.gone.Load() {
-		r.gone, r.frame, r.theme, r.parked = w.relay, nil, nil, false
+		r.outcome, r.gone, r.frame, r.theme, r.parked = failed, w.relay, nil, nil, false
 	}
 	if !r.parked {
 		w.closeTab()

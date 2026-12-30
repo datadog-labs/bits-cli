@@ -24,9 +24,14 @@ import (
 const testFrameURL = "https://api.datadoghq.com/api/unstable/dataviz-mcp-ui"
 
 // newTestClient runs a client whose Connect is connect, and whose views open
-// tabs.
+// tabs. Retry delays are zeroed so inline retries run without waiting.
 func newTestClient(t *testing.T, mode Mode, connect func(context.Context) (Backend, error), tabs *fakeTabs) *Client {
 	t.Helper()
+	prevConnect, prevBrowser := connectRetryDelay, browserRetryDelay
+	connectRetryDelay, browserRetryDelay = 0, 0
+	t.Cleanup(func() {
+		connectRetryDelay, browserRetryDelay = prevConnect, prevBrowser
+	})
 	c := start(Config{Mode: mode, Connect: connect}, func(browserConfig) browserTabs { return tabs })
 	t.Cleanup(func() {
 		if err := c.Close(); err != nil {
@@ -274,61 +279,67 @@ func TestLoadsQueueBeyondSlots(t *testing.T) {
 	await(t, c, maxBrowserLoads+1, Still)
 }
 
-// A failed Connect leaves every waiting view to Retry, which connects again.
+// A failed Connect retries once inline, succeeding on the second try or
+// failing every waiting view after two attempts.
 func TestConnectOnceAndRetryAfterFailure(t *testing.T) {
-	var connects atomic.Int32
-	release := make(chan struct{})
-	connect := func(context.Context) (Backend, error) {
-		if connects.Add(1) == 1 {
-			<-release
+	t.Run("recovers", func(t *testing.T) {
+		var connects atomic.Int32
+		release := make(chan struct{})
+		connect := func(context.Context) (Backend, error) {
+			if connects.Add(1) == 1 {
+				<-release
+				return Backend{}, errors.New("no login")
+			}
+			return Backend{API: &fakeAssistant{}, FrameURL: testFrameURL}, nil
+		}
+		c := newTestClient(t, Browser, connect, &fakeTabs{})
+		c.Show(1, Request{App: chartApp(`{"type":"timeseries"}`, 1, 2)})
+		c.Show(2, Request{App: chartApp(`{"type":"toplist"}`, 1, 2)})
+		await(t, c, 1, Loading)
+		await(t, c, 2, Loading)
+		close(release)
+		got := settle(t, c, 1, 2)
+		for _, id := range []ViewID{1, 2} {
+			if got[id].State.Phase != Still {
+				t.Fatalf("view %d = %+v", id, got[id])
+			}
+		}
+		if connects.Load() != 2 {
+			t.Fatalf("connects = %d, want 2", connects.Load())
+		}
+	})
+
+	t.Run("fails after two tries", func(t *testing.T) {
+		var connects atomic.Int32
+		connect := func(context.Context) (Backend, error) {
+			connects.Add(1)
 			return Backend{}, errors.New("no login")
 		}
-		return Backend{API: &fakeAssistant{}, FrameURL: testFrameURL}, nil
-	}
-	c := newTestClient(t, Browser, connect, &fakeTabs{})
-	c.Show(1, Request{App: chartApp(`{"type":"timeseries"}`, 1, 2)})
-	c.Show(2, Request{App: chartApp(`{"type":"toplist"}`, 1, 2)})
-	await(t, c, 1, Loading)
-	await(t, c, 2, Loading)
-	close(release)
-	for _, id := range []ViewID{1, 2} {
-		if ev := await(t, c, id, Retryable); ev.State.Reason != "Visualization access could not be initialized." {
-			t.Fatalf("view %d = %+v", id, ev)
+		c := newTestClient(t, Browser, connect, &fakeTabs{})
+		c.Show(1, Request{App: chartApp(`{"type":"timeseries"}`, 1, 2)})
+		if ev := await(t, c, 1, Failed); ev.State.Reason != "Visualization access could not be initialized." {
+			t.Fatalf("failed = %+v", ev)
 		}
-	}
-	c.Retry(1)
-	await(t, c, 1, Still)
-	if connects.Load() != 2 {
-		t.Fatalf("connects = %d, want 2", connects.Load())
-	}
-}
+		if connects.Load() != 2 {
+			t.Fatalf("connects = %d, want 2", connects.Load())
+		}
+	})
 
-// Retry reloads only a view that may pass: a failed or shown one stays.
-func TestRetryOnlyWhenRetryable(t *testing.T) {
-	var connects atomic.Int32
-	c := newTestClient(t, Browser, connectTo(Backend{API: &fakeAssistant{}, FrameURL: testFrameURL}, &connects), &fakeTabs{})
-	incident := assistant.AppPayload{ResourceURI: "ui://apps/other"}
-	c.Show(1, Request{App: incident})
-	await(t, c, 1, Failed)
-	c.Show(2, Request{App: chartApp(`{"type":"timeseries"}`, 1, 2)})
-	await(t, c, 2, Still)
-	c.Retry(1)
-	c.Retry(2)
-	c.Show(3, Request{App: chartApp(`{"type":"timeseries"}`, 1, 2)})
-	guard := time.After(5 * time.Second)
-	for {
-		select {
-		case ev := <-c.Events():
-			if ev.View != 3 {
-				t.Fatalf("Retry reloaded view %d: %+v", ev.View, ev)
-			}
-			if ev.State.Phase == Still {
-				return
-			}
-		case <-guard:
-			t.Fatal("view 3 never loaded")
+	t.Run("timeout skips retry", func(t *testing.T) {
+		var connects atomic.Int32
+		connect := func(context.Context) (Backend, error) {
+			connects.Add(1)
+			return Backend{}, context.DeadlineExceeded
 		}
-	}
+		c := newTestClient(t, Browser, connect, &fakeTabs{})
+		c.Show(1, Request{App: chartApp(`{"type":"timeseries"}`, 1, 2)})
+		if ev := await(t, c, 1, Failed); ev.State.Reason != "Visualization access could not be initialized." {
+			t.Fatalf("failed = %+v", ev)
+		}
+		if connects.Load() != 1 {
+			t.Fatalf("connects = %d, want 1", connects.Load())
+		}
+	})
 }
 
 // Views the browser cannot host render as Datadog snapshots, without a tab.
@@ -403,24 +414,30 @@ func TestBrowserUnavailableSwitchesToSnapshots(t *testing.T) {
 	}
 }
 
-// A chart the browser fails to draw falls back to a snapshot, once, and the
-// mode stays: when both fail, the failure Retry may fix wins.
+// A chart the browser fails to draw falls back to a single Datadog snapshot
+// (never auto-retried), and the mode stays. Fast transient browser errors
+// retry once inline before falling back; timeouts and permanent errors fall
+// back immediately.
 func TestTransientFailureFallsBackPerView(t *testing.T) {
 	broken := &outcomeError{outcome: failed, reason: "Broken chart."}
 	for name, tc := range map[string]struct {
 		browser, snapshot error
 		phase             Phase
 		reason            string
+		wantTabs          int
 	}{
-		"snapshot stands in":         {browser: context.DeadlineExceeded, phase: Still},
-		"snapshot of a broken chart": {browser: broken, phase: Still},
-		"both fail for good":         {browser: broken, snapshot: &assistant.APIError{StatusCode: 400, Detail: "Unknown widget."}, phase: Failed, reason: "Broken chart."},
-		"browser may pass":           {browser: context.DeadlineExceeded, snapshot: &assistant.APIError{StatusCode: 400, Detail: "Unknown widget."}, phase: Retryable, reason: "Visualization timed out."},
-		"snapshot may pass":          {browser: broken, snapshot: &assistant.APIError{StatusCode: 503}, phase: Retryable, reason: "Visualization could not be loaded."},
-		"snapshots refused":          {browser: context.DeadlineExceeded, snapshot: &assistant.APIError{StatusCode: 403}, phase: Retryable, reason: "Visualization timed out."},
+		"snapshot stands in":         {browser: context.DeadlineExceeded, phase: Still, wantTabs: 1},
+		"snapshot of a broken chart": {browser: broken, phase: Still, wantTabs: 1},
+		"transient browser retries":  {browser: errors.New("boom"), phase: Still, wantTabs: 2},
+		"both fail for good":         {browser: broken, snapshot: &assistant.APIError{StatusCode: 400, Detail: "Unknown widget."}, phase: Failed, reason: "Broken chart.", wantTabs: 1},
+		"browser may pass":           {browser: context.DeadlineExceeded, snapshot: &assistant.APIError{StatusCode: 400, Detail: "Unknown widget."}, phase: Failed, reason: "Visualization timed out.", wantTabs: 1},
+		"snapshot may pass":          {browser: broken, snapshot: &assistant.APIError{StatusCode: 503}, phase: Failed, reason: "Visualization could not be loaded.", wantTabs: 1},
+		"snapshots refused":          {browser: context.DeadlineExceeded, snapshot: &assistant.APIError{StatusCode: 403}, phase: Failed, reason: "Visualization timed out.", wantTabs: 1},
 	} {
 		t.Run(name, func(t *testing.T) {
+			var snapshots atomic.Int32
 			api := &fakeAssistant{snapshot: func(assistant.SnapshotOptions) ([]byte, error) {
+				snapshots.Add(1)
 				if tc.snapshot != nil {
 					return nil, tc.snapshot
 				}
@@ -434,13 +451,20 @@ func TestTransientFailureFallsBackPerView(t *testing.T) {
 			if ev.State.Reason != tc.reason || ev.Mode != Browser || (ev.Frame != nil) != (tc.phase == Still) {
 				t.Fatalf("event = %+v", ev)
 			}
-			tabs.tabs()[0].waitClosed(t)
+			if snapshots.Load() != 1 {
+				t.Fatalf("snapshots = %d, want 1 (POST /api/v2/snapshot must not auto-retry)", snapshots.Load())
+			}
+			opened := tabs.tabs()
+			if len(opened) != tc.wantTabs {
+				t.Fatalf("tabs opened = %d, want %d", len(opened), tc.wantTabs)
+			}
+			opened[0].waitClosed(t)
 			if tc.phase == Still {
 				// Theme changes stay on the snapshot fallback without retrying the failed browser route.
 				c.SetTheme(1, Theme{Dark: true})
 				await(t, c, 1, Still)
-				if got := len(tabs.tabs()); got != 1 {
-					t.Fatalf("tabs after snapshot fallback theme switch = %d, want 1", got)
+				if got := len(tabs.tabs()); got != tc.wantTabs {
+					t.Fatalf("tabs after snapshot fallback theme switch = %d, want %d", got, tc.wantTabs)
 				}
 			}
 		})
@@ -496,18 +520,14 @@ func TestRestoredAppIsReused(t *testing.T) {
 		t.Fatalf("still = %+v", ev)
 	}
 	c.SetTheme(1, Theme{Dark: true})
-	if ev := await(t, c, 1, Retryable); ev.State.Reason != "Try again." {
-		t.Fatalf("failed reload = %+v", ev)
-	}
-	c.Retry(1)
 	await(t, c, 1, Still)
 	if restores.Load() != 1 || captures.Load() != 4 {
 		t.Fatalf("restores = %d, captures = %d", restores.Load(), captures.Load())
 	}
 }
 
-// A relay that expires while loading leaves a saved app to restore a new
-// session on Retry; another app's chart stands in as a snapshot.
+// A relay that expires while loading restores a saved app once inline;
+// another app's chart stands in as a snapshot.
 func TestExpiredRelay(t *testing.T) {
 	gone := func(ctx context.Context, f *fakeTab) ([]byte, error) {
 		if _, err := f.tools(ctx, "_dd_wfd", nil); err != nil && !errors.Is(err, assistant.ErrGone) {
@@ -515,7 +535,17 @@ func TestExpiredRelay(t *testing.T) {
 		}
 		return imageBytes(), nil
 	}
-	for name, restorable := range map[string]bool{"saved": true, "unsaved": false} {
+	for name, tc := range map[string]struct {
+		restorable, alwaysGone, timeoutFresh bool
+		wantPhase                            Phase
+		wantRestores                         int32
+		wantSnapshots                        int32
+	}{
+		"saved":                  {restorable: true, wantPhase: Still, wantRestores: 1},
+		"saved stays gone":       {restorable: true, alwaysGone: true, wantPhase: Failed, wantRestores: 1},
+		"saved timeout snapshot": {restorable: true, timeoutFresh: true, wantPhase: Still, wantRestores: 1, wantSnapshots: 1},
+		"unsaved":                {restorable: false, wantPhase: Still, wantSnapshots: 1},
+	} {
 		t.Run(name, func(t *testing.T) {
 			var restores, snapshots atomic.Int32
 			api := &fakeAssistant{
@@ -526,8 +556,11 @@ func TestExpiredRelay(t *testing.T) {
 					return fresh, nil
 				},
 				call: func(handle, _ string) (json.RawMessage, error) {
-					if handle == "h" {
+					if handle == "h" || tc.alwaysGone {
 						return nil, assistant.ErrGone
+					}
+					if tc.timeoutFresh {
+						return nil, context.DeadlineExceeded
 					}
 					return json.RawMessage(`{}`), nil
 				},
@@ -539,21 +572,17 @@ func TestExpiredRelay(t *testing.T) {
 			var connects atomic.Int32
 			c := newTestClient(t, Browser, connectTo(Backend{API: api, FrameURL: testFrameURL}, &connects), &fakeTabs{capture: gone})
 			app := chartApp(`{"type":"timeseries"}`, 1, 2)
-			app.Restorable = restorable
+			app.Restorable = tc.restorable
 			c.Show(1, Request{App: app, ConversationID: "conv", MessageID: "msg"})
-			if !restorable {
-				if ev := await(t, c, 1, Still); ev.Frame == nil || snapshots.Load() != 1 || restores.Load() != 0 {
-					t.Fatalf("still = %+v, snapshots = %d, restores = %d", ev, snapshots.Load(), restores.Load())
-				}
-				return
+			ev := await(t, c, 1, tc.wantPhase)
+			if tc.wantPhase == Failed && ev.State.Reason != expiredReason {
+				t.Fatalf("failed = %+v, want %q", ev, expiredReason)
 			}
-			if ev := await(t, c, 1, Retryable); ev.State.Reason != expiredReason || snapshots.Load() != 0 {
-				t.Fatalf("expired = %+v, snapshots = %d", ev, snapshots.Load())
+			if tc.wantPhase == Still && ev.Frame == nil {
+				t.Fatalf("still without frame = %+v", ev)
 			}
-			c.Retry(1)
-			await(t, c, 1, Still)
-			if restores.Load() != 1 || snapshots.Load() != 0 {
-				t.Fatalf("restores = %d, snapshots = %d", restores.Load(), snapshots.Load())
+			if restores.Load() != tc.wantRestores || snapshots.Load() != tc.wantSnapshots {
+				t.Fatalf("restores = %d (want %d), snapshots = %d (want %d)", restores.Load(), tc.wantRestores, snapshots.Load(), tc.wantSnapshots)
 			}
 		})
 	}
@@ -651,7 +680,6 @@ func TestCloseOrder(t *testing.T) {
 	}
 	c.Show(3, Request{App: chartApp(`{"type":"timeseries"}`, 1, 2)})
 	c.SetTheme(1, Theme{Dark: true})
-	c.Retry(2)
 	c.Drop(1)
 	if err := c.Close(); err != nil || connects.Load() != 1 {
 		t.Fatalf("second Close = %v, connects = %d", err, connects.Load())
@@ -717,7 +745,7 @@ func TestVisualizationE2E(t *testing.T) {
 					t.Fatalf("render degraded to mode %d, want %d", ev.Mode, mode)
 				}
 				t.Logf("captured %dx%d PNG (%d bytes) in mode %d", ev.Frame.Width(), ev.Frame.Height(), len(ev.Frame.PNG()), ev.Mode)
-			case Failed, Retryable:
+			case Failed:
 				t.Fatalf("render: %+v", ev.State)
 			}
 			return

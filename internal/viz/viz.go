@@ -85,17 +85,26 @@ func (r Request) Summary() assistant.ViewSummary {
 type Phase uint8
 
 const (
-	Loading   Phase = iota // a still is on its way; the last Frame, if any, stays until replaced
-	Still                  // the last Frame is current
-	Live                   // the view streams under the pointer; Frames follow
-	Failed                 // Reason says why; Retry would not help
-	Retryable              // Reason says why; Retry may succeed
+	Loading Phase = iota // a still is on its way; the last Frame, if any, stays until replaced
+	Still                // the last Frame is current
+	Live                 // the view streams under the pointer; Frames follow
+	Failed               // Reason says why
+)
+
+// LiveState reports whether a local browser frame can enter live mode on hover.
+type LiveState uint8
+
+const (
+	LiveReady       LiveState = iota // local browser frame can go live
+	LiveFailed                       // last live attempt or rest failed; hover may still recover
+	LiveUnavailable                  // view can no longer go live (e.g. unsaved relay expired)
 )
 
 // State is one view as the client last left it.
 type State struct {
 	Phase   Phase
-	Reason  string                // for Failed and Retryable only
+	Live    LiveState
+	Reason  string                // for Failed only
 	Summary assistant.ViewSummary // of the payload the view shows now, restored or not
 }
 
@@ -197,8 +206,7 @@ type Backend struct {
 type Config struct {
 	Mode Mode
 	// Connect runs once off the caller's goroutine before the first load,
-	// and again after a failure on Retry. It is never called after Close
-	// returns.
+	// retrying once on failure. It is never called after Close returns.
 	Connect     func(context.Context) (Backend, error)
 	BrowserPath string // an executable path or command name; "" discovers
 	Version     string

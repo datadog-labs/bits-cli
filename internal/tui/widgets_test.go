@@ -42,7 +42,6 @@ type widgetTestClient struct {
 	shown     []viz.ViewID
 	last      viz.Request // of the last Show
 	dropped   []viz.ViewID
-	retried   []viz.ViewID
 	themes    []viz.Theme
 	liveSizes []image.Point // every SetLiveSize, for any view
 	inputs    []viz.Input   // every Pointer, for any view
@@ -58,8 +57,7 @@ func (c *widgetTestClient) Show(id viz.ViewID, r viz.Request) {
 	c.last = r
 }
 
-func (c *widgetTestClient) Drop(id viz.ViewID)  { c.dropped = append(c.dropped, id) }
-func (c *widgetTestClient) Retry(id viz.ViewID) { c.retried = append(c.retried, id) }
+func (c *widgetTestClient) Drop(id viz.ViewID) { c.dropped = append(c.dropped, id) }
 
 func (c *widgetTestClient) SetTheme(_ viz.ViewID, t viz.Theme) { c.themes = append(c.themes, t) }
 func (c *widgetTestClient) SetLiveSize(_ viz.ViewID, w, h int) {
@@ -308,8 +306,8 @@ func TestLegacyWidgetPresentation(t *testing.T) {
 	}
 }
 
-// A failure worth retrying offers Retry with its reason, and a client that
-// turns to links moves every view to them.
+// A failed preview shows its reason with a direct web link, and a client that
+// turns to links drops the failure note.
 func TestWidgetFailures(t *testing.T) {
 	client := &widgetTestClient{}
 	m, id, opened := widgetModel(t, client, graphics.Supported, timeseries)
@@ -325,23 +323,19 @@ func TestWidgetFailures(t *testing.T) {
 	if _, visible := m.list.Widgets(); len(visible) != 0 || !m.animClock.armed {
 		t.Fatal("test setup: widget should be off screen and still rendering")
 	}
-	deliver(m, viz.Event{View: view, State: viz.State{Phase: viz.Retryable, Reason: "Query failed.", Summary: timeseries.Summary()}})
+	deliver(m, viz.Event{View: view, State: viz.State{Phase: viz.Failed, Reason: "Query failed.", Summary: timeseries.Summary()}})
 	if m.animClock.armed {
 		t.Fatal("an offscreen widget kept the animation clock running")
 	}
 	m.state.Blocks = m.state.Blocks[:1]
 	m.syncTranscript()
 	m.Update(struct{}{})
-	if doc := ansi.Strip(m.list.Document()); !strings.Contains(doc, "Query failed.") || !strings.Contains(doc, "Open chart in Datadog") || !slices.Equal(widgetActions(m), []chat.WidgetAction{chat.WidgetRetry, chat.WidgetWeb}) {
-		t.Fatalf("retryable failure not offered:\n%s", doc)
+	if doc := ansi.Strip(m.list.Document()); !strings.Contains(doc, "Query failed.") || strings.Contains(doc, "Open chart in Datadog") || !slices.Equal(widgetActions(m), []chat.WidgetAction{chat.WidgetWeb}) {
+		t.Fatalf("failure not offered:\n%s", doc)
 	}
 	runWidgetTasks(m, clickWidget(t, m, chat.WidgetWeb))
 	if len(*opened) != 1 || !strings.HasPrefix((*opened)[0], "https://demo.datadoghq.com/dataviz/sandbox?") {
 		t.Fatalf("opened %q after a failed preview", *opened)
-	}
-	runWidgetTasks(m, clickWidget(t, m, chat.WidgetRetry))
-	if !slices.Equal(client.retried, []viz.ViewID{view}) {
-		t.Fatalf("retried %v", client.retried)
 	}
 
 	deliver(m, viz.Event{View: view, Mode: viz.Links, State: viz.State{Phase: viz.Failed, Reason: "This view can't be shown here.", Summary: timeseries.Summary()}})
@@ -372,7 +366,7 @@ func TestWidgetLifecycle(t *testing.T) {
 		t.Fatalf("a changed app did not replace the view: shown %v, dropped %v", client.shown, client.dropped)
 	}
 	// The old view's events change nothing.
-	deliver(m, viz.Event{View: original.view, State: viz.State{Phase: viz.Retryable, Reason: "Old view."}})
+	deliver(m, viz.Event{View: original.view, State: viz.State{Phase: viz.Failed, Reason: "Old view."}})
 	if strings.Contains(ansi.Strip(m.list.Document()), "Old view.") || replacement.state != nil || len(*opened) != 0 {
 		t.Fatal("the old view's event reached the new one")
 	}
@@ -707,34 +701,46 @@ func TestSavedAppPreviewKeepsConversationUntilRestored(t *testing.T) {
 	}
 }
 
-// A rich definition makes a sandbox URL longer than any OSC 8 hyperlink or web
-// link check allows; the action must still open it whole, including below a
-// locally rendered card whose header was omitted.
+// A rich definition makes a sandbox URL longer than any OSC 8 hyperlink cap
+// allows; the action must still open it whole as a plain link, on a rendered
+// snapshot card, and from a live local chart's own Open-in-Datadog button.
 func TestLargeWidgetLinkOpens(t *testing.T) {
 	random := make([]byte, 12<<10)
 	if _, err := rand.Read(random); err != nil {
 		t.Fatal(err)
 	}
 	note := chartApp(fmt.Sprintf(`{"type":"note","content":%q}`, hex.EncodeToString(random)))
+	sandboxURL, err := viz.SandboxURL("https://demo.datadoghq.com", *note.Summary().Chart)
+	if err != nil || len(sandboxURL) <= 8<<10 {
+		t.Fatalf("sandbox URL = len %d, err %v", len(sandboxURL), err)
+	}
 	for _, tc := range []struct {
 		name    string
-		local   bool
+		mode    string // "links", "snapshot", "live"
 		support graphics.Support
 	}{
-		{"links", false, graphics.Unsupported},
-		{"local card", true, graphics.Supported},
+		{"links", "links", graphics.Unsupported},
+		{"snapshot card", "snapshot", graphics.Supported},
+		{"live local card", "live", graphics.Supported},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var client *widgetTestClient
-			if tc.local {
+			if tc.mode != "links" {
 				client = &widgetTestClient{}
 			}
 			m, id, opened := widgetModel(t, client, tc.support, note)
 			defer m.Detach()
-			if tc.local {
-				deliver(m, still(t, m.widgets.entries[id].view, note.Summary()))
+			switch tc.mode {
+			case "links":
+				runWidgetTasks(m, clickWidget(t, m, chat.WidgetWeb))
+			case "snapshot":
+				deliver(m, snapshotStill(t, m.widgets.entries[id].view, note.Summary()))
+				runWidgetTasks(m, clickWidget(t, m, chat.WidgetWeb))
+			case "live":
+				view := m.widgets.entries[id].view
+				deliver(m, still(t, view, note.Summary()))
+				deliver(m, viz.Event{View: view, State: viz.State{Phase: viz.Live, Summary: note.Summary()}, Link: sandboxURL})
 			}
-			runWidgetTasks(m, clickWidget(t, m, chat.WidgetWeb))
 			if len(*opened) != 1 || !strings.HasPrefix((*opened)[0], "https://demo.datadoghq.com/dataviz/sandbox?") || len((*opened)[0]) <= 8<<10 {
 				t.Fatalf("opened %d URLs", len(*opened))
 			}
@@ -1193,27 +1199,35 @@ func TestLiveChartLinks(t *testing.T) {
 	}
 }
 
-// Once the local browser painted a view, the app's own chrome carries its
-// title, so Bits drops its header, also while it redraws, and keeps the
-// fallback link below the card. A failure, a box still waiting for pixels, and
-// a Datadog snapshot keep the header.
+// Once the local browser painted a live-capable chart, the app's own chrome
+// carries its title and Open-in-Datadog link, so Bits drops its header, also
+// while it redraws. Non-chart apps, failed or unavailable live views, degraded
+// frames, failures, loading boxes, and Datadog snapshots keep the header.
 func TestLocalFrameOmitsHeaderAcrossReload(t *testing.T) {
 	saved := timeseries
 	saved.Restorable = true
 	relayedIncident := incident
 	relayedIncident.RelayHandle, relayedIncident.Restorable = "h", true
 	for _, tc := range []struct {
-		name string
-		app  assistant.AppPayload
-		link []chat.WidgetAction // offered once painted
+		name           string
+		app            assistant.AppPayload
+		noOrigin       bool
+		wantHeaderLive bool
+		liveActions    []chat.WidgetAction
+		degraded       []chat.WidgetAction
 	}{
-		{"chart", timeseries, []chat.WidgetAction{chat.WidgetWeb}},
-		{"saved chart", saved, []chat.WidgetAction{chat.WidgetWeb}},
-		{"app", relayedIncident, []chat.WidgetAction{chat.WidgetConversation}},
+		{"chart", timeseries, false, false, nil, []chat.WidgetAction{chat.WidgetWeb}},
+		{"saved chart", saved, false, false, nil, []chat.WidgetAction{chat.WidgetWeb}},
+		{"chart without origin", timeseries, true, false, nil, nil},
+		{"app", relayedIncident, false, true, []chat.WidgetAction{chat.WidgetConversation}, []chat.WidgetAction{chat.WidgetConversation}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m, id, _ := widgetModel(t, &widgetTestClient{}, graphics.Supported, tc.app)
 			defer m.Detach()
+			if tc.noOrigin {
+				m.widgets.origin = ""
+				step(m, struct{}{})
+			}
 			e := m.widgets.entries[id]
 			title := tc.app.Summary().Title
 			if title == "" {
@@ -1226,21 +1240,31 @@ func TestLocalFrameOmitsHeaderAcrossReload(t *testing.T) {
 			summary := tc.app.Summary()
 			deliver(m, viz.Event{View: e.view, State: viz.State{Phase: viz.Still, Summary: summary}, Frame: snapshotOf(t, 820, 450)})
 			painted := m.list.Document()
-			if header() || !slices.Equal(widgetActions(m), tc.link) {
+			if header() != tc.wantHeaderLive || !slices.Equal(widgetActions(m), tc.liveActions) {
 				t.Fatalf("painted view offers %v, header %v:\n%s", widgetActions(m), header(), ansi.Strip(painted))
 			}
 			deliver(m, viz.Event{View: e.view, State: viz.State{Phase: viz.Loading, Summary: summary}})
-			if doc := m.list.Document(); lipgloss.Height(doc) != lipgloss.Height(painted) || header() {
+			if doc := m.list.Document(); lipgloss.Height(doc) != lipgloss.Height(painted) || header() != tc.wantHeaderLive {
 				t.Fatalf("the redrawing view's card changed:\n%s", ansi.Strip(doc))
 			}
-			// Degrading to Snapshots retains the local frame and its footer link.
+			// LiveFailed restores the header link while still allowing hover recovery.
+			deliver(m, viz.Event{View: e.view, State: viz.State{Phase: viz.Still, Live: viz.LiveFailed, Summary: summary}})
+			if !header() || !slices.Equal(widgetActions(m), tc.degraded) || !m.widgets.canGoLive(e) {
+				t.Fatalf("LiveFailed offers %v, header %v, canGoLive %v:\n%s", widgetActions(m), header(), m.widgets.canGoLive(e), ansi.Strip(m.list.Document()))
+			}
+			// LiveUnavailable restores the header link and blocks further live attempts.
+			deliver(m, viz.Event{View: e.view, State: viz.State{Phase: viz.Still, Live: viz.LiveUnavailable, Summary: summary}})
+			if !header() || !slices.Equal(widgetActions(m), tc.degraded) || m.widgets.canGoLive(e) {
+				t.Fatalf("LiveUnavailable offers %v, header %v, canGoLive %v:\n%s", widgetActions(m), header(), m.widgets.canGoLive(e), ansi.Strip(m.list.Document()))
+			}
+			// Degrading to Snapshots restores the header so static pixels keep a clickable link.
 			deliver(m, viz.Event{View: e.view, Mode: viz.Snapshots, State: viz.State{Phase: viz.Still, Summary: summary}})
-			if header() || !slices.Equal(widgetActions(m), tc.link) {
+			if !header() || !slices.Equal(widgetActions(m), tc.degraded) {
 				t.Fatalf("degraded mode offers %v, header %v:\n%s", widgetActions(m), header(), ansi.Strip(m.list.Document()))
 			}
-			deliver(m, viz.Event{View: e.view, Mode: viz.Browser, State: viz.State{Phase: viz.Retryable, Reason: "Visualization timed out.", Summary: summary}})
-			if !header() || !slices.Contains(widgetActions(m), chat.WidgetRetry) {
-				t.Fatalf("a failed view offers %v without its header", widgetActions(m))
+			deliver(m, viz.Event{View: e.view, Mode: viz.Browser, State: viz.State{Phase: viz.Failed, Reason: "Visualization timed out.", Summary: summary}})
+			if !header() || !slices.Equal(widgetActions(m), tc.degraded) {
+				t.Fatalf("a failed view offers %v, header %v:\n%s", widgetActions(m), header(), ansi.Strip(m.list.Document()))
 			}
 			deliver(m, viz.Event{View: e.view, State: viz.State{Phase: viz.Still, Summary: summary}, Frame: pictureOf(t, 820, 450, false)})
 			if !header() {
