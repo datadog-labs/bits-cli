@@ -66,10 +66,8 @@ func runChat(parent context.Context, opts ChatOptions, stdout, stderr io.Writer)
 
 	// Login hands off to chat within one Bubble Tea program. Keeping the same
 	// renderer alive prevents an alt-screen teardown flash after OAuth succeeds.
-	program := tea.NewProgram(root, tea.WithContext(ctx))
-	stopWatchingJobControl := watchJobControlStops(ctx, program)
-	model, err := program.Run()
-	stopWatchingJobControl()
+	program := tea.NewProgram(root, tea.WithContext(ctx), tea.WithFilter(suspendJob(ctx)))
+	model, err := runJob(ctx, program)
 	// Every exit after the TUI reports here, so no registration failure is
 	// recorded as reported without being printed.
 	if links != nil {

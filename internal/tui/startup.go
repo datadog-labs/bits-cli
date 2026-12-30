@@ -87,6 +87,10 @@ func (s *Startup) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		s.chat = msg.chat
 		return s.chat, s.chat.adopt(s.terminal)
 	default:
+		if isCtrlZ(msg) {
+			cmd = tea.Suspend
+			break
+		}
 		cmd = s.updateLogin(msg)
 	}
 	return s, tea.Batch(cmd, s.syncTerminalStatus())

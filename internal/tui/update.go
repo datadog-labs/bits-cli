@@ -238,6 +238,8 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		switch {
 		case isCtrlC(msg):
 			cmd = m.handleCtrlC()
+		case isCtrlZ(msg):
+			cmd = tea.Suspend
 		case m.frame.tooSmall && isUserInput(msg):
 			// Only a resize hint is visible, so input must not drive a hidden
 			// surface. System and engine messages still flow. Dismissing a
@@ -267,6 +269,11 @@ func isDismissKey(msg tea.Msg) bool {
 func isCtrlC(msg tea.Msg) bool {
 	key, ok := msg.(tea.KeyPressMsg)
 	return ok && key.String() == "ctrl+c"
+}
+
+func isCtrlZ(msg tea.Msg) bool {
+	key, ok := msg.(tea.KeyPressMsg)
+	return ok && key.String() == "ctrl+z"
 }
 
 func isUserInput(msg tea.Msg) bool {
