@@ -4,8 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"net/http"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -1204,18 +1207,12 @@ func TestRefreshConversation(t *testing.T) {
 		}
 	})
 
-	t.Run("SettleRestoredTools marks active approval_request awaiting approval without PendingApprovals and next turn settles it", func(t *testing.T) {
+	t.Run("SettleRestoredTools marks active approval_request awaiting approval without PendingApprovals", func(t *testing.T) {
 		approvalCall := clientCallMsg("a1", "approval_request", `{"tool_name":"delete_monitor"}`)
 		stoppedApproval := clientCallMsg("a2", "approval_request", `{"tool_name":"delete_dashboard"}`)
 		stopMsg := assistant.AssistantMessage("stop", assistant.Content{Type: assistant.ContentUserStop, Stop: &assistant.StopPayload{Content: "stopped"}})
 		localCall := clientCallMsg("c2", "read_file", `{"path":"a.go"}`)
-		backend := &historyBackend{
-			scriptBackend: scriptBackend{rounds: [][]assistant.Message{
-				nil,
-				{assistant.AssistantMessage("m-next", assistant.TextContent("ok"))},
-			}},
-			resp: makeResponse("Title", stoppedApproval, stopMsg, approvalCall, localCall),
-		}
+		backend := &historyBackend{resp: makeResponse("Title", stoppedApproval, stopMsg, approvalCall, localCall)}
 		e := New(backend, Config{})
 		defer e.Close()
 		loaded, err := e.LoadConversation(context.Background(), testConversationID)
@@ -1240,21 +1237,65 @@ func TestRefreshConversation(t *testing.T) {
 		if st.Blocks[2].Tool.Status != ToolCancelled {
 			t.Fatalf("abandoned local tool status = %v, want ToolCancelled", st.Blocks[2].Tool.Status)
 		}
+	})
 
-		// A send failure before any server response keeps the browser approval
-		// gate and its continuation intact.
-		backend.err = errors.New("connection refused")
-		backend.failOn = 1
-		collect(turnEvents(e, context.Background(), TurnInput{Message: "offline prompt"}))
-		if got := e.State().Blocks[1].Tool.Status; got != ToolAwaitingApproval {
-			t.Fatalf("approval_request after failed send = %v, want ToolAwaitingApproval", got)
+	t.Run("a new turn supersedes a browser approval gate once the backend accepts it", func(t *testing.T) {
+		broken := fmt.Errorf("%w: read stream: unexpected EOF", assistant.ErrStreamBroken)
+		forbidden := &assistant.APIError{StatusCode: http.StatusForbidden}
+		tests := []struct {
+			name      string
+			err       error
+			reconnect bool
+			want      ToolStatus
+			// accepted means the gate leaves the continuation and the prompt
+			// is not unsent.
+			accepted bool
+		}{
+			{name: "refused send", err: errors.New("connection refused"), want: ToolAwaitingApproval},
+			{name: "stream broke and reconnecting ended before replay", err: broken, reconnect: true, want: ToolCancelled, accepted: true},
+			{name: "stream broke without reconnecting", err: broken, want: ToolCancelled, accepted: true},
+			{name: "answered turn", want: ToolCancelled, accepted: true},
 		}
+		for _, test := range tests {
+			t.Run(test.name, func(t *testing.T) {
+				backend := &taskBackend{
+					historyBackend: historyBackend{
+						scriptBackend: scriptBackend{err: test.err},
+						resp:          makeResponse("Title", clientCallMsg("a1", "approval_request", `{"tool_name":"delete_monitor"}`)),
+					},
+					attachments: [][]assistant.Message{nil},
+					errs:        []error{forbidden},
+				}
+				e := New(backend, Config{Reconnect: test.reconnect})
+				defer e.Close()
+				loaded, err := e.LoadConversation(context.Background(), testConversationID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := e.InstallConversation(context.Background(), loaded); err != nil {
+					t.Fatal(err)
+				}
+				e.SettleRestoredTools(nil)
 
-		// A succeeding turn settles the kept browser-only approval gate.
-		backend.err = nil
-		collect(turnEvents(e, context.Background(), TurnInput{Message: "move on"}))
-		if got := e.State().Blocks[1].Tool.Status; got != ToolCancelled {
-			t.Fatalf("approval_request after new turn = %v, want ToolCancelled", got)
+				collect(turnEvents(e, context.Background(), TurnInput{Message: "next"}))
+				st := e.State()
+				if got := st.Blocks[0].Tool.Status; got != test.want {
+					t.Fatalf("approval_request = %v, want %v", got, test.want)
+				}
+				wantPending, wantUnsent := 1, []BlockID{st.Blocks[1].ID}
+				if test.accepted {
+					wantPending, wantUnsent = 0, nil
+				}
+				if pending := get(e, func() int { return len(e.continuation) }); pending != wantPending {
+					t.Fatalf("continuation has %d calls, want %d", pending, wantPending)
+				}
+				if !slices.Equal(st.Unsent, wantUnsent) {
+					t.Fatalf("Unsent = %v, want %v", st.Unsent, wantUnsent)
+				}
+				if followed := len(backend.attached()) > 0; followed != test.reconnect {
+					t.Fatalf("followed the broken stream = %v, want %v", followed, test.reconnect)
+				}
+			})
 		}
 	})
 

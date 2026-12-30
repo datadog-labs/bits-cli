@@ -105,6 +105,9 @@ type State struct {
 	Tasks []Task
 	// Queued are the prompts waiting to be sent, in submission order.
 	Queued []QueuedPrompt
+	// Unsent are the user prompts in Blocks whose turn the backend did not
+	// accept, in transcript order.
+	Unsent []BlockID
 	// InferenceMode is the mode later turns request. Empty means the server's
 	// default.
 	InferenceMode string
@@ -331,8 +334,8 @@ type Engine struct {
 	// follower follows a turn whose response stream broke; nil fails it.
 	follower TaskBackend
 	outages  []Connection
-	// unsentPrompts are local user blocks whose turn failed before reaching
-	// the backend, anchored after the block that preceded them so background
+	// unsentPrompts are local user blocks whose turn failed before the backend
+	// accepted it, anchored after the block that preceded them so background
 	// history refreshes keep them in their original position.
 	unsentPrompts []unsentPrompt
 
@@ -823,7 +826,6 @@ func (e *Engine) segment(ctx context.Context, t *turn, in TurnInput, resumed []T
 	var opts assistant.SendOptions
 	var delivery contextDelivery
 	var unsent unsentPrompt
-	var hasUnsent bool
 	e.do(func() {
 		// The turn answers restored calls: they are its own, even if it is
 		// cancelled before it changes them.
@@ -840,7 +842,6 @@ func (e *Engine) segment(ctx context.Context, t *turn, in TurnInput, resumed []T
 			}
 			after := lastBlockID(e.transcript)
 			unsent = unsentPrompt{after: after, block: e.transcript.AppendUser(in.Message, sent)}
-			hasUnsent = true
 			e.emit(run, Event{Kind: EventState, State: e.state()})
 		}
 		opts, delivery = e.sendOptions(in.Tools), e.delivery
@@ -869,42 +870,33 @@ func (e *Engine) segment(ctx context.Context, t *turn, in TurnInput, resumed []T
 	}
 	e.do(func() {
 		if err == nil {
-			blocksBefore := len(e.transcript.blocks)
 			e.delivery.pending(request)
 			t.request = &request
 			t.ex = e.newExchange(request, resumed)
 			err = t.drive()
-			if err != nil && len(e.transcript.blocks) == blocksBefore {
-				// Restore pending continuation (including browser-only approval
-				// gates) if the request failed before any server block arrived.
-				if len(resumed) == 0 && len(abandoned) > 0 {
-					e.continuation = abandoned
+		}
+		switch {
+		case len(resumed) > 0:
+		case t.accepted:
+			// The backend took the new turn, which supersedes the calls left
+			// unanswered, browser-only approval gates included.
+			for _, call := range abandoned {
+				if call.Tool == nil || call.Tool.ToolCallID == "" {
+					continue
 				}
-				if hasUnsent {
-					unsent.maybePersisted = true
-					e.unsentPrompts = append(e.unsentPrompts, unsent)
-				}
-			} else if len(resumed) == 0 {
-				// The new exchange was acknowledged; supersede any unanswered
-				// calls left in continuation (including browser-only gates).
-				for _, call := range abandoned {
-					if call.Tool == nil || call.Tool.ToolCallID == "" {
-						continue
-					}
-					if idx, ok := e.transcript.index[BlockID{Scope: ScopeTool, Key: call.Tool.ToolCallID}]; ok {
-						if tb := e.transcript.blocks[idx].Tool; tb != nil && !tb.Status.IsTerminal() {
-							e.transcript.MarkToolExecuted(call.Tool.ToolCallID, interruptedResult())
-						}
+				if idx, ok := e.transcript.index[BlockID{Scope: ScopeTool, Key: call.Tool.ToolCallID}]; ok {
+					if tb := e.transcript.blocks[idx].Tool; tb != nil && !tb.Status.IsTerminal() {
+						e.transcript.MarkToolExecuted(call.Tool.ToolCallID, interruptedResult())
 					}
 				}
 			}
-		} else {
-			if len(resumed) == 0 && len(abandoned) > 0 {
-				e.continuation = abandoned
-			}
-			if hasUnsent {
-				e.unsentPrompts = append(e.unsentPrompts, unsent)
-			}
+		default:
+			// The backend never took the turn, so the calls left unanswered
+			// still wait on their answers, and its prompt stays apart from
+			// history. A request that was sent may still have been saved.
+			e.continuation = abandoned
+			unsent.maybePersisted = t.ex != nil
+			e.unsentPrompts = append(e.unsentPrompts, unsent)
 		}
 		end := t.conclude(err)
 		if end.Kind == EventDone && !t.stopRequested {
@@ -1009,10 +1001,14 @@ func (e *Engine) publish() {
 // state returns the current state, safe to share with every subscription and
 // retain: the engine keeps mutating its own transcript on later folds.
 func (e *Engine) state() State {
+	var unsent []BlockID
+	for _, prompt := range e.unsentPrompts {
+		unsent = append(unsent, prompt.block.ID)
+	}
 	return State{
 		Version: e.version, ConversationID: e.opts.ConversationID, Title: e.title, SharedUntil: e.sharedUntil, ReadOnly: e.readOnly, OwnerUnknown: e.ownerUnknown, Blocks: slices.Clone(e.transcript.Blocks()),
 		Usage: e.usage, Tasks: e.taskViews(), Fork: e.fork, Queued: slices.Clone(e.queue), InferenceMode: e.opts.InferenceMode,
-		Outages: slices.Clone(e.outages),
+		Outages: slices.Clone(e.outages), Unsent: unsent,
 	}
 }
 
@@ -1206,6 +1202,7 @@ type turn struct {
 	mode         string // the inference mode, as set when the turn started
 	ex           exchange
 	request      *userRequest // acknowledged on first response or request success
+	accepted     bool         // the backend took the request, even if no response arrived
 	onDeny       DenyPolicy
 	run          RunID
 	round        int
@@ -1373,6 +1370,9 @@ func (t *turn) apply(event exchangeEvent) error {
 		t.e.outages = append(t.e.outages, Connection{Lost: time.Now(), After: lastBlockID(t.e.transcript)})
 		t.publish()
 	}
+	if event.accepted {
+		t.acknowledge()
+	}
 	if event.replay != nil {
 		t.acknowledge()
 		if !t.stopRequested {
@@ -1423,9 +1423,11 @@ func (t *turn) adopt(conversation string) bool {
 	return true
 }
 
-// acknowledge records the user request as delivered after a backend response
-// or a successful request with no response.
+// acknowledge records the user request as accepted and delivered after a
+// backend response, a successful request with no response, or a response
+// stream that broke once the backend took the request.
 func (t *turn) acknowledge() {
+	t.accepted = true
 	if t.request != nil {
 		t.e.delivery.delivered(*t.request)
 		t.request = nil

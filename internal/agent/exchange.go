@@ -48,6 +48,9 @@ type exchangeEvent struct {
 	// offered marks the execute batch as seen only after the connection
 	// dropped: its calls never run without an explicit approval.
 	offered bool
+	// accepted reports that the backend took the request even though its
+	// response stream broke, perhaps before any message.
+	accepted bool
 	// lost reports that the response stream broke, so an outage begins
 	// unless one is under way.
 	lost bool
@@ -149,14 +152,17 @@ func (x *roundsExchange) send(ctx context.Context, message any, opts *assistant.
 		return nil
 	})
 	// Send reports the ID the backend confirmed, even after a later stream
-	// failure or cancellation. Report it so every surface has a resumable handle.
+	// failure or cancellation. Report it so every surface has a resumable
+	// handle. A broken stream's request is reported as accepted even when no
+	// message arrived, whether or not the turn can be followed.
 	if id != "" {
 		opts.ConversationID = id
-		if !emit(exchangeEvent{conversation: id}) && err == nil {
-			err = ctx.Err()
-		}
 	}
-	if errors.Is(err, assistant.ErrStreamBroken) && x.follower != nil {
+	broken := errors.Is(err, assistant.ErrStreamBroken)
+	if (id != "" || broken) && !emit(exchangeEvent{conversation: id, accepted: broken}) && err == nil {
+		err = ctx.Err()
+	}
+	if broken && x.follower != nil {
 		if failure != nil {
 			// The turn ended with it; a replay would show it as an answer.
 			return nil, false, failure

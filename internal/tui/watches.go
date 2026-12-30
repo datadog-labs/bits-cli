@@ -67,6 +67,13 @@ type watches struct {
 	refreshFailures       int
 	nextRefreshRetryAt    time.Time
 	lastApprovalRefreshAt time.Time
+	// approvalGate is the browser approval gate the transcript last awaited
+	// before a refresh. The server's result for the approved call takes over
+	// the gate's block under the same call id, so the gate is remembered to
+	// keep refreshing until its answer lands.
+	// NOTE: a conversation opened after that result replaced the gate has no
+	// gate to remember; its answer shows on the next run change or reopen.
+	approvalGate agent.BlockID
 
 	listTask    task
 	runsTask    task
@@ -186,6 +193,7 @@ func (w *watches) reset() {
 	w.refreshFailures = 0
 	w.nextRefreshRetryAt = time.Time{}
 	w.lastApprovalRefreshAt = time.Time{}
+	w.approvalGate = agent.BlockID{}
 	w.openPromptAfterLoad = false
 }
 
@@ -295,7 +303,7 @@ func (m *Model) scheduleWatchPolls() tea.Cmd {
 	}
 	var cmds []tea.Cmd
 	epoch := m.conversationEpoch
-	active := len(m.watches.followUps) > 0 || m.watches.hasActiveRun() || needsBrowserApprovalRefresh(m.state.Blocks)
+	active := len(m.watches.followUps) > 0 || m.watches.hasActiveRun() || m.watches.needsApprovalRefresh(m.state)
 	if m.watches.shouldPollRuns() && !m.watches.runsTask.running() {
 		interval := watchIdlePollInterval
 		if active || (m.watches.pendingRefresh && m.watches.refreshFailures < watchMaxRetries) {
@@ -356,7 +364,7 @@ func (m *Model) applyWatchRunsTick(msg watchRunsTickMsg) tea.Cmd {
 	var cmds []tea.Cmd
 	if m.watches.pendingRefresh && !m.op.busy() && m.watches.refreshDue(now) {
 		cmds = append(cmds, m.flushWatchRefresh())
-	} else if needsBrowserApprovalRefresh(m.state.Blocks) && !m.op.busy() && m.watches.refreshDue(now) &&
+	} else if m.watches.needsApprovalRefresh(m.state) && !m.op.busy() && m.watches.refreshDue(now) &&
 		(m.watches.lastApprovalRefreshAt.IsZero() || now.Sub(m.watches.lastApprovalRefreshAt) >= watchListPollInterval) {
 		// Approving a watch check in the browser can persist the approval and
 		// reply without changing the run's requires_action state, so refresh
@@ -376,23 +384,38 @@ func (w *watches) refreshDue(now time.Time) bool {
 	return w.nextRefreshRetryAt.IsZero() || !now.Before(w.nextRefreshRetryAt)
 }
 
-// needsBrowserApprovalRefresh reports whether the transcript tail ends at a
-// server approval_request that is still awaiting approval or was approved in
-// the browser without its follow-up assistant answer saved yet.
-func needsBrowserApprovalRefresh(blocks []agent.Block) bool {
-	for i := len(blocks) - 1; i >= 0; i-- {
-		b := blocks[i]
-		if b.Role == assistant.RoleUser && b.Kind == assistant.KindText {
-			return false
+// needsApprovalRefresh reports whether state's transcript tail still awaits
+// the answer to a browser approval gate, so history must be reloaded until it
+// lands.
+func (w *watches) needsApprovalRefresh(state agent.State) bool {
+	_, ok := awaitedApprovalGate(state, w.approvalGate)
+	return ok
+}
+
+// awaitedApprovalGate returns the server approval_request gate whose answer
+// state's transcript tail still awaits: a gate awaiting approval in the
+// browser or approved there, or the remembered gate once the server's result
+// for the approved call has taken over its block under the same call id. The
+// scan stops at a completed answer or at a prompt the backend accepted.
+func awaitedApprovalGate(state agent.State, remembered agent.BlockID) (agent.BlockID, bool) {
+	for _, b := range slices.Backward(state.Blocks) {
+		if b.Role == assistant.RoleUser && b.Kind == assistant.KindText && !slices.Contains(state.Unsent, b.ID) {
+			return agent.BlockID{}, false
 		}
 		if _, ok := b.Answer(); ok && b.Complete {
-			return false
+			return agent.BlockID{}, false
 		}
-		if b.Tool != nil && b.Tool.Name == spec.ApprovalRequest {
-			return !b.Tool.Status.IsTerminal() || b.Tool.Status == agent.ToolSuccess
+		if b.Tool == nil {
+			continue
+		}
+		if b.Tool.Name == spec.ApprovalRequest {
+			return b.ID, !b.Tool.Status.IsTerminal() || b.Tool.Status == agent.ToolSuccess
+		}
+		if b.ID == remembered {
+			return b.ID, true
 		}
 	}
-	return false
+	return agent.BlockID{}, false
 }
 
 func (m *Model) applyWatchListResult(msg watchListResultMsg) tea.Cmd {
@@ -649,6 +672,9 @@ func (m *Model) applyWatchRefreshResult(msg watchRefreshResultMsg) tea.Cmd {
 		// flight; reload so we never overwrite newer conversation state.
 		m.watches.refreshTask.done()
 		return m.requestWatchRefresh()
+	}
+	if gate, ok := awaitedApprovalGate(m.engine.State(), m.watches.approvalGate); ok {
+		m.watches.approvalGate = gate
 	}
 	remap, err := m.engine.RefreshConversation(msg.ctx, msg.conversation)
 	m.watches.refreshTask.done()
@@ -934,7 +960,7 @@ func (m *Model) openWatches(argument string) tea.Cmd {
 		m.watches.disabled = false
 		m.watches.conversationStopped = false
 		cmds := []tea.Cmd{m.fetchWatchRuns()}
-		if m.watches.pendingRefresh || needsBrowserApprovalRefresh(m.state.Blocks) {
+		if m.watches.pendingRefresh || m.watches.needsApprovalRefresh(m.state) {
 			m.watches.refreshFailures = 0
 			m.watches.nextRefreshRetryAt = time.Time{}
 			cmds = append(cmds, m.requestWatchRefresh())
@@ -956,7 +982,7 @@ func (m *Model) openWatches(argument string) tea.Cmd {
 	m.watches.conversationStopped = false
 	m.watches.openPromptAfterLoad = true
 	cmds := []tea.Cmd{m.fetchWatchList(), m.fetchWatchRuns()}
-	if m.watches.pendingRefresh || needsBrowserApprovalRefresh(m.state.Blocks) {
+	if m.watches.pendingRefresh || m.watches.needsApprovalRefresh(m.state) {
 		m.watches.refreshFailures = 0
 		m.watches.nextRefreshRetryAt = time.Time{}
 		cmds = append(cmds, m.requestWatchRefresh())

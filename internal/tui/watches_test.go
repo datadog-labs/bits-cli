@@ -677,15 +677,13 @@ func TestWatchesHardeningEdgeCases(t *testing.T) {
 		}
 	})
 
-	t.Run("needsBrowserApprovalRefresh continues after approval ToolSuccess until answer lands", func(t *testing.T) {
-		approved := agent.Block{
-			ID:   agent.BlockID{Scope: agent.ScopeTool, Key: "a1"},
-			Kind: assistant.KindToolCall,
-			Tool: &agent.ToolBlock{Name: "approval_request", Status: agent.ToolSuccess},
+	t.Run("awaitedApprovalGate scans the tail back to an answer or an accepted prompt", func(t *testing.T) {
+		gateID := agent.BlockID{Scope: agent.ScopeTool, Key: "a1"}
+		gate := func(status agent.ToolStatus) agent.Block {
+			return agent.Block{ID: gateID, Kind: assistant.KindToolCall, Tool: &agent.ToolBlock{Name: "approval_request", Status: status, IsClientSide: true}}
 		}
-		if !needsBrowserApprovalRefresh([]agent.Block{approved}) {
-			t.Fatal("expected refresh to continue while approved gate has no assistant reply yet")
-		}
+		// The server's result for the approved call takes over the gate's block.
+		ranCall := agent.Block{ID: gateID, Kind: assistant.KindToolCall, Tool: &agent.ToolBlock{Name: "create_notebook", Status: agent.ToolSuccess}}
 		reply := agent.Block{
 			ID:       agent.BlockID{Scope: agent.ScopeMessage, Key: "m-ans", Kind: assistant.KindText},
 			Role:     assistant.RoleAssistant,
@@ -693,13 +691,84 @@ func TestWatchesHardeningEdgeCases(t *testing.T) {
 			Complete: true,
 			Markdown: &assistant.MarkdownPayload{Content: "Done."},
 		}
-		if needsBrowserApprovalRefresh([]agent.Block{approved, reply}) {
-			t.Fatal("expected refresh to stop once assistant reply landed")
+		prompt := agent.Block{
+			ID:       agent.BlockID{Scope: agent.ScopeLocal, Key: "2"},
+			Role:     assistant.RoleUser,
+			Kind:     assistant.KindText,
+			Complete: true,
+			Markdown: &assistant.MarkdownPayload{Content: "next"},
 		}
-		denied := approved
-		denied.Tool = &agent.ToolBlock{Name: "approval_request", Status: agent.ToolError}
-		if needsBrowserApprovalRefresh([]agent.Block{denied}) {
-			t.Fatal("expected refresh to stop when approval gate failed/denied")
+		tests := []struct {
+			name       string
+			blocks     []agent.Block
+			unsent     []agent.BlockID
+			remembered agent.BlockID
+			want       bool
+		}{
+			{name: "gate awaiting approval", blocks: []agent.Block{gate(agent.ToolAwaitingApproval)}, want: true},
+			{name: "gate approved without its answer", blocks: []agent.Block{gate(agent.ToolSuccess)}, want: true},
+			{name: "gate approved and answered", blocks: []agent.Block{gate(agent.ToolSuccess), reply}},
+			{name: "gate denied", blocks: []agent.Block{gate(agent.ToolError)}},
+			{name: "remembered gate taken over by the approved call's result", blocks: []agent.Block{ranCall}, remembered: gateID, want: true},
+			{name: "remembered gate's call answered", blocks: []agent.Block{ranCall, reply}, remembered: gateID},
+			{name: "server call never seen as a gate", blocks: []agent.Block{ranCall}},
+			{name: "prompt the backend did not accept", blocks: []agent.Block{gate(agent.ToolAwaitingApproval), prompt}, unsent: []agent.BlockID{prompt.ID}, want: true},
+			{name: "prompt the backend accepted", blocks: []agent.Block{gate(agent.ToolAwaitingApproval), prompt}},
+		}
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				_, got := awaitedApprovalGate(agent.State{Blocks: tc.blocks, Unsent: tc.unsent}, tc.remembered)
+				if got != tc.want {
+					t.Fatalf("awaitedApprovalGate() = %v, want %v", got, tc.want)
+				}
+			})
+		}
+	})
+
+	t.Run("refresh keeps waiting after the approved call's result replaces its gate", func(t *testing.T) {
+		gateCall := assistant.ToolCallContent("a1", "approval_request", `{"tool_name":"create_notebook"}`)
+		gateCall.Type = assistant.ContentClientToolCall
+		approved := assistant.Content{
+			Type: assistant.ContentClientToolResponse,
+			Tool: &assistant.ToolPayload{ToolCallID: "a1", Status: "success", Metadata: &assistant.ToolMetadata{Name: "approval_request"}},
+		}
+		backend := &fakeWatchBackend{messages: []assistant.Message{
+			{MessageID: "u1", Role: "user", Content: assistant.TextContent("check")},
+			assistant.AssistantMessage("s1", assistant.ToolCallContent("a1", "create_notebook", `{}`)),
+			assistant.AssistantMessage("g1", gateCall),
+			assistant.AssistantMessage("g2", approved),
+		}}
+		engine := agent.New(backend, agent.Config{ConversationID: watchTestConvID})
+		defer engine.Close()
+		loaded, err := engine.LoadConversation(context.Background(), watchTestConvID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := engine.InstallConversation(context.Background(), loaded); err != nil {
+			t.Fatal(err)
+		}
+		m := New(Config{Engine: engine, FollowUps: backend})
+		defer m.Detach()
+		refresh := func() {
+			t.Helper()
+			for _, msg := range flattenMsgs(t, m.requestWatchRefresh()) {
+				if rm, ok := msg.(watchRefreshResultMsg); ok {
+					m.applyWatchRefreshResult(rm)
+				}
+			}
+		}
+
+		// The server ran the approved call, but its answer is not saved yet.
+		backend.messages = append(backend.messages, assistant.AssistantMessage("s2", assistant.ToolResultContent("a1", "create_notebook", assistant.ToolStatusSuccess, "{}")))
+		refresh()
+		if !m.watches.needsApprovalRefresh(engine.State()) {
+			t.Fatal("stopped refreshing once the approved call's result replaced its gate")
+		}
+
+		backend.messages = append(backend.messages, assistant.AssistantMessage("m1", assistant.TextContent("Notebook created.")))
+		refresh()
+		if m.watches.needsApprovalRefresh(engine.State()) {
+			t.Fatal("kept refreshing after the answer landed")
 		}
 	})
 
