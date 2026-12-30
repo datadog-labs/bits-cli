@@ -23,8 +23,10 @@ import (
 )
 
 const (
-	nativeBridgeName       = "nativeBridge"
-	maxContentHeight       = 1200
+	nativeBridgeName = "nativeBridge"
+	maxContentHeight = 1200
+	// NOTE: 4px filters sub-pixel/border jitter without clipping short cards;
+	// maxContentHeight bounds any buggy 100vh+Npx feedback loop.
 	contentHeightEpsilon   = 4
 	maxBridgeMessageBytes  = 32 << 20
 	maxConcurrentCallbacks = 16
