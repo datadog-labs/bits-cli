@@ -801,13 +801,19 @@ func TestRefreshConversation(t *testing.T) {
 		}
 	})
 
-	t.Run("refresh advances reused block revisions", func(t *testing.T) {
+	t.Run("refresh advances modified block revisions and preserves unchanged ones", func(t *testing.T) {
+		unchanged := assistant.AssistantMessage("m0", assistant.TextContent("earlier answer"))
 		backend := &historyBackend{
-			resp: makeResponse("Title", assistant.AssistantMessage("m1", assistant.TextContent("full reply"))),
+			resp: makeResponse(
+				"Title",
+				unchanged,
+				assistant.AssistantMessage("m1", assistant.TextContent("full reply")),
+			),
 		}
-		e := engineWithConversation(backend, testConversationID, assistant.AssistantMessage("m1", assistant.TextContent("partial")))
+		e := engineWithConversation(backend, testConversationID, unchanged, assistant.AssistantMessage("m1", assistant.TextContent("partial")))
 		defer e.Close()
-		beforeRev := e.State().Blocks[0].Rev
+		before := e.State().Blocks
+		unchangedRev, changedRev := before[0].Rev, before[1].Rev
 
 		loaded, err := e.LoadConversation(context.Background(), testConversationID)
 		if err != nil {
@@ -816,9 +822,92 @@ func TestRefreshConversation(t *testing.T) {
 		if _, err := e.RefreshConversation(context.Background(), loaded); err != nil {
 			t.Fatal(err)
 		}
-		after := e.State().Blocks[0]
-		if after.Markdown.Content != "full reply" || after.Rev <= beforeRev {
-			t.Fatalf("block after refresh = (content=%q, rev=%d), want full reply with rev > %d", after.Markdown.Content, after.Rev, beforeRev)
+		after := e.State().Blocks
+		if after[0].Rev != unchangedRev {
+			t.Fatalf("unchanged block rev = %d, want preserved %d", after[0].Rev, unchangedRev)
+		}
+		if after[1].Markdown.Content != "full reply" || after[1].Rev <= changedRev {
+			t.Fatalf("modified block after refresh = (content=%q, rev=%d), want full reply with rev > %d", after[1].Markdown.Content, after[1].Rev, changedRev)
+		}
+
+		// Omitting m1 in an intermediate refresh and reintroducing it later must
+		// not reuse m1's earlier revision.
+		prevM1Rev := after[1].Rev
+		backend.resp = makeResponse("Title", unchanged)
+		omitted, err := e.LoadConversation(context.Background(), testConversationID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := e.RefreshConversation(context.Background(), omitted); err != nil {
+			t.Fatal(err)
+		}
+		backend.resp = makeResponse("Title", unchanged, assistant.AssistantMessage("m1", assistant.TextContent("reappeared reply")))
+		reintroduced, err := e.LoadConversation(context.Background(), testConversationID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := e.RefreshConversation(context.Background(), reintroduced); err != nil {
+			t.Fatal(err)
+		}
+		reappeared := e.State().Blocks[1]
+		if reappeared.Rev <= prevM1Rev {
+			t.Fatalf("reintroduced block rev = %d, want > previous %d", reappeared.Rev, prevM1Rev)
+		}
+
+		// An unsent prompt appended after a refresh must keep its revision
+		// across a subsequent refresh instead of regressing to 0.
+		backend.err = errors.New("offline")
+		collect(turnEvents(e, context.Background(), TurnInput{Message: "unsent after refresh"}))
+		blocksBefore := e.State().Blocks
+		unsentRev := blocksBefore[len(blocksBefore)-1].Rev
+		if unsentRev == 0 {
+			t.Fatal("unsent prompt appended after refresh started at rev 0")
+		}
+		afterUnsent, err := e.LoadConversation(context.Background(), testConversationID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := e.RefreshConversation(context.Background(), afterUnsent); err != nil {
+			t.Fatal(err)
+		}
+		blocksAfter := e.State().Blocks
+		if got := blocksAfter[len(blocksAfter)-1].Rev; got < unsentRev {
+			t.Fatalf("unsent prompt rev regressed from %d to %d across refresh", unsentRev, got)
+		}
+
+		// Dropping a streamed block via replaceTurn (empty reconnect replay)
+		// must retain its revision floor so a later refresh restoring that
+		// block ID never reuses its earlier revision.
+		e.do(func() {
+			e.transcript.AppendUser("q", nil)
+			e.transcript.AppendMessage(assistant.AssistantMessage("dropped", assistant.TextContent("p1")))
+			e.transcript.AppendMessage(assistant.AssistantMessage("dropped", assistant.TextContent("p2")))
+			e.transcript.AppendMessage(assistant.AssistantMessage("dropped", assistant.TextContent("p3")))
+		})
+		droppedRev := e.State().Blocks[len(e.State().Blocks)-1].Rev
+		e.do(func() {
+			e.transcript.replaceTurn(func() {})
+		})
+		backend.resp = makeResponse(
+			"Title",
+			unchanged,
+			assistant.AssistantMessage("dropped", assistant.TextContent("final answer")),
+		)
+		restored, err := e.LoadConversation(context.Background(), testConversationID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := e.RefreshConversation(context.Background(), restored); err != nil {
+			t.Fatal(err)
+		}
+		var restoredRev int
+		for _, b := range e.State().Blocks {
+			if b.ID.Key == "dropped" {
+				restoredRev = b.Rev
+			}
+		}
+		if restoredRev <= droppedRev {
+			t.Fatalf("restored block rev = %d, want > dropped rev %d", restoredRev, droppedRev)
 		}
 	})
 

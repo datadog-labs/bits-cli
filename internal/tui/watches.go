@@ -57,6 +57,9 @@ type watches struct {
 
 	followUps             []assistant.FollowUp
 	runs                  []assistant.ConversationFollowUpRun
+	runMeta               []watchRunNoticeMeta
+	runMetaYear           int
+	runMetaDay            int
 	activeRun             bool
 	hasBaseline           bool
 	baselineAt            time.Time
@@ -183,6 +186,9 @@ func (w *watches) reset() {
 	w.conversationStopped = false
 	w.followUps = nil
 	w.runs = nil
+	w.runMeta = nil
+	w.runMetaYear = 0
+	w.runMetaDay = 0
 	w.activeRun = false
 	w.hasBaseline = false
 	w.baselineAt = time.Time{}
@@ -503,6 +509,10 @@ func (m *Model) applyWatchRunsResult(msg watchRunsResultMsg) tea.Cmd {
 	}
 
 	m.watches.activeRun = hasActiveWatchRun(msg.runs)
+	if len(m.watches.runs) == 0 && len(msg.runs) == 0 {
+		m.watches.hasBaseline = true
+		return m.scheduleWatchPolls()
+	}
 	runs := mergeWatchRuns(m.watches.runs, msg.runs)
 	m.watches.recordRunAnchors(runs, m.state.Blocks)
 
@@ -528,6 +538,7 @@ func (m *Model) applyWatchRunsResult(msg watchRunsResultMsg) tea.Cmd {
 			}
 		}
 		m.watches.runs = runs
+		m.watches.runMeta = nil
 		m.syncTranscript()
 		if reconcile {
 			m.watches.refreshFailures = 0
@@ -553,6 +564,7 @@ func (m *Model) applyWatchRunsResult(msg watchRunsResultMsg) tea.Cmd {
 	}
 	m.watches.seenRuns = nextSeen
 	m.watches.runs = runs
+	m.watches.runMeta = nil
 	m.syncTranscript()
 
 	var cmds []tea.Cmd
@@ -811,16 +823,19 @@ func (w *watches) recordRunAnchors(runs []assistant.ConversationFollowUpRun, blo
 	}
 }
 
-// runNotices builds transcript divider notices for scheduled check runs,
-// anchored right before the assistant blocks produced by each run.
-func (w *watches) runNotices(blocks []agent.Block) []chat.NoticeItem {
-	if len(w.runs) == 0 {
-		return nil
+type watchRunNoticeMeta struct {
+	id   uint64
+	text string
+}
+
+func (w *watches) ensureRunMeta(now time.Time) []watchRunNoticeMeta {
+	localNow := now.Local()
+	year, day := localNow.Year(), localNow.YearDay()
+	if len(w.runMeta) == len(w.runs) && w.runMetaYear == year && w.runMetaDay == day {
+		return w.runMeta
 	}
-	now := w.clock()
-	items := make([]chat.NoticeItem, 0, len(w.runs))
-	for _, run := range w.runs {
-		after := anchorBlockForRun(blocks, run.CreatedAt, w.runAnchors[run.ID])
+	meta := make([]watchRunNoticeMeta, len(w.runs))
+	for i, run := range w.runs {
 		header := watchRunLabel(run.State)
 		if !run.CreatedAt.IsZero() {
 			header += " · " + formatWatchTime(run.CreatedAt, now)
@@ -829,11 +844,102 @@ func (w *watches) runNotices(blocks []agent.Block) []chat.NoticeItem {
 		if instruction := escape.SingleLine(strings.TrimSpace(run.Instruction)); instruction != "" {
 			text += "\n" + ansi.Truncate(instruction, 200, "…")
 		}
-		items = append(items, chat.NoticeItem{
-			ID:     watchRunNoticeID(run.ID),
-			After:  after,
-			Notice: chat.Notice{Level: chat.NoticeWatch, Text: text},
-		})
+		meta[i] = watchRunNoticeMeta{
+			id:   watchRunNoticeID(run.ID),
+			text: text,
+		}
+	}
+	w.runMeta = meta
+	w.runMetaYear = year
+	w.runMetaDay = day
+	return meta
+}
+
+// runNotices builds transcript divider notices for scheduled check runs,
+// anchored right before the assistant blocks produced by each run.
+// Runs are kept sorted by CreatedAt, so anchoring advances a single cursor
+// across blocks in O(blocks + runs).
+//
+// NOTE: ConversationFollowUpRun only exposes created_at (enqueue time), not a
+// turn-start timestamp or message ID. A check queued while another turn is
+// still streaming may therefore sit ahead of that turn's trailing blocks until
+// the backend exposes a message boundary.
+func (w *watches) runNotices(blocks []agent.Block) []chat.NoticeItem {
+	if len(w.runs) == 0 {
+		return nil
+	}
+	meta := w.ensureRunMeta(w.clock())
+	items := make([]chat.NoticeItem, len(w.runs))
+	var (
+		bi          int
+		after       agent.BlockID
+		afterIdx    = -1
+		hasTimed    bool
+		prevRunMS   int64
+		fallbackPos map[agent.BlockID]int
+	)
+	for i, run := range w.runs {
+		runMS := run.CreatedAt.UnixMilli()
+		if i > 0 && runMS < prevRunMS {
+			bi, after, afterIdx, hasTimed = 0, agent.BlockID{}, -1, false
+		}
+		prevRunMS = runMS
+		stoppedEarly := false
+		for bi < len(blocks) {
+			b := blocks[bi]
+			if b.CreatedAt > 0 {
+				if b.CreatedAt > runMS {
+					stoppedEarly = true
+					break
+				}
+				hasTimed = true
+				after, afterIdx = b.ID, bi
+			} else if !hasTimed {
+				after, afterIdx = b.ID, bi
+			}
+			bi++
+		}
+		anchor := after
+		if !stoppedEarly {
+			if fallback := w.runAnchors[run.ID]; fallback != (agent.BlockID{}) {
+				idx := -1
+				if fallbackPos != nil {
+					if pos, ok := fallbackPos[fallback]; ok {
+						idx = pos
+					}
+				} else if i == len(w.runs)-1 {
+					// Single trailing fallback: scan without allocating a map.
+					for pos, b := range blocks {
+						if b.ID == fallback {
+							idx = pos
+							break
+						}
+					}
+				} else {
+					// Multiple trailing runs: index only the requested fallback IDs.
+					fallbackPos = make(map[agent.BlockID]int, len(w.runs)-i)
+					for _, rem := range w.runs[i:] {
+						if fb := w.runAnchors[rem.ID]; fb != (agent.BlockID{}) {
+							fallbackPos[fb] = -1
+						}
+					}
+					for pos, b := range blocks {
+						if _, want := fallbackPos[b.ID]; want {
+							fallbackPos[b.ID] = pos
+						}
+					}
+					idx = fallbackPos[fallback]
+				}
+				if idx >= 0 && (!hasTimed || idx >= afterIdx) {
+					anchor = fallback
+				}
+			}
+		}
+		items[i] = chat.NoticeItem{
+			ID:     meta[i].id,
+			After:  anchor,
+			Notice: chat.Notice{Level: chat.NoticeWatch, Text: meta[i].text},
+		}
 	}
 	return items
 }
@@ -868,44 +974,6 @@ func mergeWatchRuns(prev, next []assistant.ConversationFollowUpRun) []assistant.
 		return cmp.Compare(a.ID, b.ID)
 	})
 	return merged
-}
-
-// anchorBlockForRun places a scheduled check divider using run.CreatedAt.
-//
-// NOTE: ConversationFollowUpRun only exposes created_at (enqueue time), not a
-// turn-start timestamp or message ID. A check queued while another turn is
-// still streaming may therefore sit ahead of that turn's trailing blocks until
-// the backend exposes a message boundary.
-func anchorBlockForRun(blocks []agent.Block, runAt time.Time, fallback agent.BlockID) agent.BlockID {
-	var after agent.BlockID
-	afterIdx := -1
-	stoppedEarly := false
-	hasTimed := false
-	runMS := runAt.UnixMilli()
-	for i, b := range blocks {
-		if b.CreatedAt > 0 {
-			hasTimed = true
-			if b.CreatedAt > runMS {
-				stoppedEarly = true
-				break
-			}
-			after, afterIdx = b.ID, i
-		} else if !hasTimed {
-			after, afterIdx = b.ID, i
-		}
-	}
-	// In an untimed live transcript, always honor the first-seen anchor so later
-	// untimed prompts never pull older dividers below them. When timed history is
-	// followed by an untimed live suffix, honor fallback at or after afterIdx so
-	// newly discovered checks stay after earlier live prompts.
-	if !stoppedEarly && fallback != (agent.BlockID{}) {
-		for i, b := range blocks {
-			if b.ID == fallback && (!hasTimed || i >= afterIdx) {
-				return fallback
-			}
-		}
-	}
-	return after
 }
 
 func watchRunLabel(state assistant.FollowUpRunState) string {

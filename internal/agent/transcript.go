@@ -2,7 +2,6 @@ package agent
 
 import (
 	"encoding/json"
-	"reflect"
 	"strconv"
 	"strings"
 
@@ -30,6 +29,10 @@ type Transcript struct {
 	// run is the run changing the transcript, stamped on what it changes; 0
 	// outside any run.
 	run RunID
+	// revFloor is the monotonic revision high-water mark carried across
+	// supersede calls so a block omitted in one replay and reintroduced in a
+	// later replay never reuses a revision a render cache already saw.
+	revFloor int
 	// inputPreviews are keyed by wire tool-call id because input deltas for
 	// multiple calls can be interleaved. Builders are transcript-owned and are
 	// never published through a Block snapshot.
@@ -138,7 +141,7 @@ func (t *Transcript) AppendUser(text string, context []assistant.ContextEntity) 
 		Complete: true,
 		Context:  context,
 	}
-	t.push(b)
+	b = t.push(b)
 	t.closePrior(b)
 	return b
 }
@@ -232,8 +235,7 @@ func (t *Transcript) appendMarkdown(msg assistant.Message) (Block, bool) {
 			b.Context = sent
 		}
 	}
-	t.push(b)
-	return b, true
+	return t.push(b), true
 }
 
 // appendReasoning appends a streamed thinking fragment. Like answer text the
@@ -278,8 +280,7 @@ func (t *Transcript) appendReasoning(msg assistant.Message) (Block, bool) {
 			Redacted:         p.Redacted,
 		},
 	}
-	t.push(b)
-	return b, true
+	return t.push(b), true
 }
 
 // upsertTool creates a tool block on the call and merges the result into it.
@@ -396,7 +397,7 @@ func (t *Transcript) upsertTool(msg assistant.Message) (Block, bool) {
 		Tool:      &tc,
 		Complete:  true,
 	}
-	t.push(b)
+	b = t.push(b)
 	if hasFinalToolInput(msg) {
 		delete(t.inputPreviews, tp.ToolCallID)
 	}
@@ -477,8 +478,7 @@ func (t *Transcript) appendPassthrough(msg assistant.Message, kind assistant.Con
 		Complete:  true,
 	}
 	set(&b)
-	t.push(b)
-	return b, true
+	return t.push(b), true
 }
 
 // closePrior implements block-scoped completion. It optimistically assumes a
@@ -550,34 +550,44 @@ func (t *Transcript) adopt(id string) {
 	}
 }
 
-// supersede makes t, which replaces prev, newer than it: its blocks start at
-// revisions above prev's, so a consumer that caches a block by id and
-// revision does not take a replayed block for one it already has.
+// supersede makes t, which replaces prev, newer than it: new or changed blocks
+// start at revisions above prev's high-water mark, while unchanged blocks keep
+// their prior revision so render caches keyed by block id and revision stay warm.
 func (t *Transcript) supersede(prev *Transcript) {
-	base := 0
+	base := prev.revFloor
 	for _, b := range prev.blocks {
 		base = max(base, b.Rev+1)
 	}
+	t.revFloor = base
 	for i := range t.blocks {
+		if idx, ok := prev.index[t.blocks[i].ID]; ok && t.blocks[i].contentEqual(prev.blocks[idx]) {
+			t.blocks[i].Rev = prev.blocks[idx].Rev
+			continue
+		}
 		t.blocks[i].Rev += base
+		t.revFloor = max(t.revFloor, t.blocks[i].Rev+1)
 	}
 }
 
 // revise records a change to the block at i.
 func (t *Transcript) revise(i int) {
-	t.blocks[i].Rev++
+	t.blocks[i].Rev = max(t.blocks[i].Rev+1, t.revFloor)
 	t.blocks[i].Run = t.run
 }
 
-func (t *Transcript) push(b Block) {
+func (t *Transcript) push(b Block) Block {
 	// Mutators upsert by id before reaching push, so a duplicate is a programmer
 	// error, not bad input; fail loudly.
 	if _, ok := t.index[b.ID]; ok {
 		panic("agent: push of duplicate block id " + b.ID.String())
 	}
 	b.Run = t.run
+	if b.Rev < t.revFloor {
+		b.Rev = t.revFloor
+	}
 	t.index[b.ID] = len(t.blocks)
 	t.blocks = append(t.blocks, b)
+	return b
 }
 
 // preserveLocalOutcomes carries forward local-only transcript semantics when
@@ -756,18 +766,6 @@ func countMatchingUsers(blocks []Block, target Block) int {
 		}
 	}
 	return n
-}
-
-func equalContextEntities(a, b []assistant.ContextEntity) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if !reflect.DeepEqual(a[i], b[i]) {
-			return false
-		}
-	}
-	return true
 }
 
 // insertAfter inserts b right after the block with id after (at index 0 when

@@ -543,7 +543,12 @@ func TestWatchesHardeningEdgeCases(t *testing.T) {
 	t.Run("new check divider stays after earlier untimed live prompt", func(t *testing.T) {
 		b0 := agent.Block{ID: agent.BlockID{Scope: agent.ScopeMessage, Key: "m0"}, CreatedAt: base.UnixMilli()}
 		b1 := agent.Block{ID: agent.BlockID{Scope: agent.ScopeLocal, Key: "2"}, CreatedAt: 0}
-		got := anchorBlockForRun([]agent.Block{b0, b1}, base.Add(time.Minute), b1.ID)
+		w := watches{
+			now:        func() time.Time { return base.Add(2 * time.Minute) },
+			runs:       []assistant.ConversationFollowUpRun{{ID: "r1", State: assistant.FollowUpRunCompleted, CreatedAt: base.Add(time.Minute)}},
+			runAnchors: map[string]agent.BlockID{"r1": b1.ID},
+		}
+		got := w.runNotices([]agent.Block{b0, b1})[0].After
 		if got != b1.ID {
 			t.Fatalf("anchor = %+v, want %+v (after earlier untimed live prompt)", got, b1.ID)
 		}
@@ -552,7 +557,12 @@ func TestWatchesHardeningEdgeCases(t *testing.T) {
 	t.Run("untimed live chat keeps older check divider ahead of later live prompt", func(t *testing.T) {
 		b0 := agent.Block{ID: agent.BlockID{Scope: agent.ScopeLocal, Key: "1"}, CreatedAt: 0}
 		b1 := agent.Block{ID: agent.BlockID{Scope: agent.ScopeLocal, Key: "2"}, CreatedAt: 0}
-		got := anchorBlockForRun([]agent.Block{b0, b1}, base.Add(time.Minute), b0.ID)
+		w := watches{
+			now:        func() time.Time { return base.Add(2 * time.Minute) },
+			runs:       []assistant.ConversationFollowUpRun{{ID: "r1", State: assistant.FollowUpRunCompleted, CreatedAt: base.Add(time.Minute)}},
+			runAnchors: map[string]agent.BlockID{"r1": b0.ID},
+		}
+		got := w.runNotices([]agent.Block{b0, b1})[0].After
 		if got != b0.ID {
 			t.Fatalf("anchor = %+v, want %+v (ahead of later untimed prompt)", got, b0.ID)
 		}
@@ -1067,9 +1077,52 @@ func TestWatchesHardeningEdgeCases(t *testing.T) {
 	t.Run("divider stays ahead of later untimed live prompt", func(t *testing.T) {
 		b0 := agent.Block{ID: agent.BlockID{Scope: agent.ScopeMessage, Key: "m0"}, CreatedAt: base.UnixMilli()}
 		b1 := agent.Block{ID: agent.BlockID{Scope: agent.ScopeLocal, Key: "2"}, CreatedAt: 0}
-		got := anchorBlockForRun([]agent.Block{b0, b1}, base.Add(time.Minute), agent.BlockID{})
+		w := watches{
+			now:  func() time.Time { return base.Add(2 * time.Minute) },
+			runs: []assistant.ConversationFollowUpRun{{ID: "r1", State: assistant.FollowUpRunCompleted, CreatedAt: base.Add(time.Minute)}},
+		}
+		got := w.runNotices([]agent.Block{b0, b1})[0].After
 		if got != b0.ID {
 			t.Fatalf("anchor = %+v, want %+v (ahead of untimed live prompt)", got, b0.ID)
+		}
+	})
+
+	t.Run("unchanged runs poll refreshes divider timestamp across local midnight", func(t *testing.T) {
+		now := base.Add(5 * time.Minute)
+		run := assistant.ConversationFollowUpRun{ID: "r1", State: assistant.FollowUpRunCompleted, CreatedAt: base}
+		backend := &fakeWatchBackend{runs: []assistant.ConversationFollowUpRun{run}}
+		engine := agent.New(backend, agent.Config{ConversationID: watchTestConvID})
+		defer engine.Close()
+		m := New(Config{Engine: engine, FollowUps: backend})
+		defer m.Detach()
+		m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+		m.watches.now = func() time.Time { return now }
+
+		_, gen1 := m.watches.runsTask.start(context.Background(), watchRequestTimeout)
+		m.applyWatchRunsResult(watchRunsResultMsg{
+			epoch:          m.conversationEpoch,
+			generation:     gen1,
+			conversationID: watchTestConvID,
+			runs:           []assistant.ConversationFollowUpRun{run},
+		})
+		wantSame := base.Local().Format("15:04")
+		wantNext := base.Local().Format("Jan 2 15:04")
+		sameDay := ansi.Strip(m.View().Content)
+		if !strings.Contains(sameDay, wantSame) || strings.Contains(sameDay, wantNext) {
+			t.Fatalf("same-day view = %q, want %q without date", sameDay, wantSame)
+		}
+
+		now = base.Add(24 * time.Hour)
+		_, gen2 := m.watches.runsTask.start(context.Background(), watchRequestTimeout)
+		m.applyWatchRunsResult(watchRunsResultMsg{
+			epoch:          m.conversationEpoch,
+			generation:     gen2,
+			conversationID: watchTestConvID,
+			runs:           []assistant.ConversationFollowUpRun{run},
+		})
+		nextDay := ansi.Strip(m.View().Content)
+		if !strings.Contains(nextDay, wantNext) {
+			t.Fatalf("next-day view = %q, want %q after unchanged poll", nextDay, wantNext)
 		}
 	})
 

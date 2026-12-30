@@ -1,6 +1,8 @@
 package agent
 
 import (
+	"reflect"
+
 	"github.com/datadog-labs/bits-cli/internal/assistant"
 	"github.com/datadog-labs/bits-cli/internal/tools/spec"
 )
@@ -56,6 +58,7 @@ func ToolStatusOf(s string) ToolStatus {
 }
 
 // ToolBlock is the aggregated state of a tool call and its result.
+// Keep ToolBlock.equal updated when adding fields.
 type ToolBlock struct {
 	Name string
 	// Namespace is the wire namespace. Together with Name and IsClientSide it
@@ -120,7 +123,7 @@ func ToolBlockOf(tp *assistant.ToolPayload) ToolBlock {
 
 // Block is one aggregated conversation block: the surface-agnostic result of
 // coalescing streamed deltas by id (text/reasoning concatenation, call+result
-// merge).
+// merge). Keep Block.contentEqual updated when adding fields.
 type Block struct {
 	ID        BlockID
 	Role      assistant.Role
@@ -175,6 +178,84 @@ func (b Block) ToolCallID() string {
 		return b.ID.Key
 	}
 	return ""
+}
+
+// contentEqual reports whether b and other represent the same block content and
+// state, ignoring Rev and Run metadata.
+func (b Block) contentEqual(other Block) bool {
+	if b.ID != other.ID || b.Role != other.Role || b.Kind != other.Kind ||
+		b.MessageID != other.MessageID || b.AgentID != other.AgentID ||
+		b.CreatedAt != other.CreatedAt || b.Complete != other.Complete || b.Error != other.Error {
+		return false
+	}
+	if (b.Markdown == nil) != (other.Markdown == nil) || (b.Markdown != nil && *b.Markdown != *other.Markdown) {
+		return false
+	}
+	if (b.Thinking == nil) != (other.Thinking == nil) || (b.Thinking != nil && *b.Thinking != *other.Thinking) {
+		return false
+	}
+	if !b.Tool.equal(other.Tool) {
+		return false
+	}
+	if (b.Dashboard != nil || other.Dashboard != nil) && !reflect.DeepEqual(b.Dashboard, other.Dashboard) {
+		return false
+	}
+	if (b.Widget != nil || other.Widget != nil) && !reflect.DeepEqual(b.Widget, other.Widget) {
+		return false
+	}
+	if (b.App != nil || other.App != nil) && !reflect.DeepEqual(b.App, other.App) {
+		return false
+	}
+	if (b.Progress != nil || other.Progress != nil) && !reflect.DeepEqual(b.Progress, other.Progress) {
+		return false
+	}
+	if (b.Memory != nil || other.Memory != nil) && !reflect.DeepEqual(b.Memory, other.Memory) {
+		return false
+	}
+	return equalContextEntities(b.Context, other.Context)
+}
+
+func (t *ToolBlock) equal(other *ToolBlock) bool {
+	if t == other {
+		return true
+	}
+	if t == nil || other == nil {
+		return false
+	}
+	if t.Name != other.Name || t.Input != other.Input || t.HasFinalInput != other.HasFinalInput ||
+		t.InputPartial != other.InputPartial || t.InputPreviewTruncated != other.InputPreviewTruncated ||
+		t.Output != other.Output || t.Status != other.Status || t.Title != other.Title ||
+		t.Detail != other.Detail || t.IsClientSide != other.IsClientSide {
+		return false
+	}
+	if (t.Namespace == nil) != (other.Namespace == nil) || (t.Namespace != nil && *t.Namespace != *other.Namespace) {
+		return false
+	}
+	if (t.Approval == nil) != (other.Approval == nil) || (t.Approval != nil && *t.Approval != *other.Approval) {
+		return false
+	}
+	if (t.RenderState != nil || other.RenderState != nil) && !reflect.DeepEqual(t.RenderState, other.RenderState) {
+		return false
+	}
+	return true
+}
+
+func equalContextEntities(a, b []assistant.ContextEntity) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].Type != b[i].Type || a[i].ID != b[i].ID || a[i].Label != b[i].Label || a[i].URL != b[i].URL {
+			return false
+		}
+		if (a[i].Definition == nil) != (b[i].Definition == nil) {
+			return false
+		}
+		if (len(a[i].Definition) > 0 || len(b[i].Definition) > 0) && !reflect.DeepEqual(a[i].Definition, b[i].Definition) {
+			return false
+		}
+	}
+	return true
 }
 
 // BlockIDOf derives the transcript key for a streamed message: the shared
