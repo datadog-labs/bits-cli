@@ -1585,6 +1585,7 @@ func TestWidgetViewAnimatesAfterTurnAndIsClickable(t *testing.T) {
 		t.Fatal("loading widget did not animate after the turn")
 	}
 	view.Loading = ""
+	view.Image.ID = 0xB10001
 	list.SetWidgetViews(map[agent.BlockID]WidgetView{id: view})
 	if list.HasAnimated() {
 		t.Fatal("idle widget kept animating")
@@ -1613,8 +1614,6 @@ func TestWidgetViewAnimatesAfterTurnAndIsClickable(t *testing.T) {
 		t.Fatal("hovering the widget did not highlight it")
 	}
 	// The highlight repaints backgrounds only: image cells keep their marks.
-	view.Image.ID = 0xB10001
-	list.SetWidgetViews(map[agent.BlockID]WidgetView{id: view})
 	list.SetPointer(0, 20)
 	plain := list.Render()
 	list.SetPointer(50, 4)

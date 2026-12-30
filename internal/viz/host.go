@@ -178,6 +178,7 @@ func renderHostHTML(config browserConfig, theme Theme, suffixes []string) (strin
 		{"HOST_VERSION", cmp.Or(config.Version, "dev")},
 		{"THEME", themeName(theme.Dark)},
 		{"BACKGROUND_COLOR", theme.cssBackground()},
+		{"MAX_CONTENT_HEIGHT", maxContentHeight},
 	}
 	for _, item := range jsValues {
 		encoded, err := json.Marshal(item.val)

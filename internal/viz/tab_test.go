@@ -269,7 +269,7 @@ func TestChromeEndToEnd(t *testing.T) {
 	}
 	hc := init.HostContext
 	if hc.Theme != "dark" || hc.DisplayMode != "inline" || !slices.Equal(hc.AvailableDisplayModes, []string{"inline"}) ||
-		hc.ContainerDimensions["maxHeight"] != defaultViewportHeight || hasKey(hc.ContainerDimensions, "height") ||
+		hc.ContainerDimensions["maxHeight"] != maxContentHeight || hasKey(hc.ContainerDimensions, "height") ||
 		hc.Presentation["padding"] != "sm" || hc.Presentation["hideChrome"] != nil || hc.InlineCharts != "expanded" ||
 		hc.Styles.Variables["--color-background-primary"] != "transparent" {
 		t.Errorf("initial host context = %+v", hc)
@@ -729,13 +729,18 @@ func TestApplyContentHeightOrderingAndCoalescing(t *testing.T) {
 		defer tab.close()
 
 		// Within epsilon of defaultViewportHeight (450): ignored.
-		tab.applyContentHeight(455)
+		tab.applyContentHeight(453)
 		tab.callbacks.wg.Wait()
 		if len(applied) != 0 {
 			t.Fatalf("expected epsilon height to be ignored, got %v", applied)
 		}
 
-		tab.applyContentHeight(100) // clamps to minContentHeight (200)
+		// Short heights and small step increases above epsilon are honored.
+		for _, h := range []float64{56, 60, 64, 74} {
+			tab.applyContentHeight(h)
+			tab.callbacks.wg.Wait()
+		}
+		tab.applyContentHeight(0.4) // clamps to 1
 		tab.callbacks.wg.Wait()
 		tab.applyContentHeight(2000) // clamps to maxContentHeight (1200)
 		tab.callbacks.wg.Wait()
@@ -743,7 +748,7 @@ func TestApplyContentHeightOrderingAndCoalescing(t *testing.T) {
 		mu.Lock()
 		got := slices.Clone(applied)
 		mu.Unlock()
-		want := []int64{minContentHeight, maxContentHeight}
+		want := []int64{56, 60, 64, 74, 1, maxContentHeight}
 		if !slices.Equal(got, want) {
 			t.Fatalf("applied heights = %v, want %v", got, want)
 		}

@@ -459,7 +459,7 @@ func TestFramePacingWaitsForDrain(t *testing.T) {
 			ev := still(t, e.view, timeseries.Summary())
 			if live {
 				goLive(t, m, client)
-				ev = liveEvent(t, e.view, 820, 300)
+				ev = liveEvent(t, e.view, 820, 450)
 			}
 			ch := make(chan viz.Event, 1)
 			client.events = ch
@@ -565,7 +565,7 @@ func TestRestoredAppTakesItsTitle(t *testing.T) {
 		name, before string
 		app          assistant.AppPayload
 	}{
-		{"saved", "Datadog view", assistant.AppPayload{ResourceURI: viz.DatavizURI, Restorable: true}},
+		{"saved", "Rendering", assistant.AppPayload{ResourceURI: viz.DatavizURI, Restorable: true}},
 		{"live", "Old", chartApp(`{"type":"timeseries","title":"Old"}`)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -684,8 +684,8 @@ func TestSavedAppPreviewKeepsConversationUntilRestored(t *testing.T) {
 			client := &widgetTestClient{mode: viz.Snapshots}
 			m, _, _ := widgetModel(t, client, graphics.Supported, assistant.AppPayload{ResourceURI: viz.DatavizURI, Restorable: true})
 			defer m.Detach()
-			if len(client.shown) != 1 || !slices.Equal(widgetActions(m), []chat.WidgetAction{chat.WidgetConversation}) {
-				t.Fatalf("loading saved app offers %v", widgetActions(m))
+			if len(client.shown) != 1 || len(widgetActions(m)) != 0 || !strings.Contains(ansi.Strip(m.list.Document()), "Rendering") {
+				t.Fatalf("loading saved app offers %v:\n%s", widgetActions(m), ansi.Strip(m.list.Document()))
 			}
 			if client.last.ConversationID != "conv" || client.last.MessageID != "msg" {
 				t.Fatalf("restore keys = %q, %q", client.last.ConversationID, client.last.MessageID)
@@ -914,11 +914,11 @@ func near(a, b float64) bool { return math.Abs(a-b) < 1e-4 }
 func TestDwellAndClickGoLive(t *testing.T) {
 	t.Run("dwell", func(t *testing.T) {
 		m, client, e, _ := liveModel(t)
-		// The 820x450 still fits a 95x26 box of 2:1 cells, in which it paints
-		// 94.76 cells wide from 0.12: cell 47, 13's center is at (47.38/94.76,
-		// 27/52).
-		if e.image.Columns != 95 || e.image.Rows != 26 {
-			t.Fatalf("image box = %dx%d, want 95x26", e.image.Columns, e.image.Rows)
+		// The 820x450 still fits a 96x27 box of 2:1 cells, filling its width
+		// and painting 52.68 cell-widths tall: cell 47, 13's center is at
+		// (47.5/96, 0.5).
+		if e.image.Columns != 96 || e.image.Rows != 27 {
+			t.Fatalf("image box = %dx%d, want 96x27", e.image.Columns, e.image.Rows)
 		}
 		center := chartCell(t, m, 47, 13)
 		step(m, tea.MouseMotionMsg{X: center.X, Y: center.Y})
@@ -931,7 +931,7 @@ func TestDwellAndClickGoLive(t *testing.T) {
 		}
 		step(m, widgetDwellMsg{m.widgets.pointer})
 		in := client.takeInputs()
-		if len(in) != 1 || in[0].Kind != viz.Move || !near(in[0].X, 0.5) || !near(in[0].Y, 0.51923) {
+		if len(in) != 1 || in[0].Kind != viz.Move || !near(in[0].X, 0.49479) || !near(in[0].Y, 0.5) {
 			t.Fatalf("inputs = %+v, want a hover at the center", in)
 		}
 		step(m, widgetDwellMsg{m.widgets.pointer})
@@ -989,8 +989,8 @@ func TestDwellAndClickGoLive(t *testing.T) {
 func TestLiveChartTakesOnlyThePointer(t *testing.T) {
 	m, client, e, _ := liveModel(t)
 	goLive(t, m, client)
-	// The 820x900 frame paints 47.38 cells wide from 23.81 in the 95x26 box.
-	deliver(m, liveEvent(t, e.view, 820, 900))
+	// A 410x450 PNG in the 820x450 layout paints 49.2 cells wide from 23.4 in the 96x27 box.
+	deliver(m, viz.Event{View: e.view, State: viz.State{Phase: viz.Live, Summary: timeseries.Summary()}, Frame: snapshotOf(t, 410, 450).WithLayoutSize(820, 450)})
 	client.takeInputs()
 	margin, at := chartCell(t, m, 2, 13), chartCell(t, m, 60, 13)
 	step(m, tea.MouseMotionMsg{X: margin.X, Y: margin.Y})
@@ -1007,7 +1007,7 @@ func TestLiveChartTakesOnlyThePointer(t *testing.T) {
 	if !slices.Equal(kinds, []viz.InputKind{viz.Move, viz.Move, viz.Press, viz.Release}) || in[0].X != 0 || in[2].Button != viz.ButtonLeft {
 		t.Fatalf("inputs = %+v, want an edge move, then a click", in)
 	}
-	if !near(in[2].X, 0.77439) || !near(in[2].Y, 0.51923) || in[3].X != in[2].X {
+	if !near(in[2].X, 0.75407) || !near(in[2].Y, 0.5) || in[3].X != in[2].X {
 		t.Fatalf("click at %v, %v", in[2].X, in[2].Y)
 	}
 	if m.selection.selecting() || m.editor.Value() != "a" {
@@ -1020,33 +1020,64 @@ func TestLiveChartTakesOnlyThePointer(t *testing.T) {
 	}
 }
 
-// Live frames replace the still in its own image, in a box that keeps its
-// size under the pointer. A frame of another size remaps the hover where the
-// pointer rests; once the pointer leaves, the box takes the last frame's size
-// without sending its pixels again.
+// Live frames replace the still in its own image while layout dimensions stay
+// constant; a PNG size change alone remaps the hover in place, and a viewport
+// resize leaves live mode so the box refits immediately.
 func TestLiveFramesDrawInPlace(t *testing.T) {
 	m, client, e, _ := liveModel(t)
 	goLive(t, m, client)
 	box := e.image
-	// The 820x300 frame paints the box's width, 34.76 cells tall from 8.62.
-	raw := deliver(m, liveEvent(t, e.view, 820, 300))
-	if !strings.Contains(raw, fmt.Sprintf("a=T,f=100,t=d,U=1,q=1,i=%d,p=1,c=95,r=26", box.ID)) || e.image != box {
+	// A capped PNG with the same layout size draws in place and remaps the hover.
+	capped := snapshotOf(t, 820, 300).WithLayoutSize(820, 450)
+	raw := deliver(m, viz.Event{View: e.view, State: viz.State{Phase: viz.Live, Summary: timeseries.Summary()}, Frame: capped})
+	if !strings.Contains(raw, fmt.Sprintf("a=T,f=100,t=d,U=1,q=1,i=%d,p=1,c=96,r=27", box.ID)) || e.image != box {
 		t.Fatalf("frame not drawn in the chart's box %+v: %.120q", e.image, raw)
 	}
 	in := client.takeInputs()
-	if len(in) != 1 || in[0].Kind != viz.Move || !near(in[0].X, 0.5) || !near(in[0].Y, 0.52877) {
-		t.Fatalf("inputs after resize = %+v, want the hover remapped to 0.5, 0.52877", in)
+	if len(in) != 1 || in[0].Kind != viz.Move || !near(in[0].X, 0.49479) || !near(in[0].Y, 0.5) {
+		t.Fatalf("inputs after resize = %+v, want the hover remapped to 0.49479, 0.5", in)
 	}
-	if raw := deliver(m, liveEvent(t, e.view, 820, 300)); !strings.Contains(raw, fmt.Sprintf("i=%d,", box.ID)) || len(client.inputs) != 0 {
+	if raw := deliver(m, viz.Event{View: e.view, State: viz.State{Phase: viz.Live, Summary: timeseries.Summary()}, Frame: capped}); !strings.Contains(raw, fmt.Sprintf("i=%d,", box.ID)) || len(client.inputs) != 0 {
 		t.Fatalf("a frame of the same size wrote %.80q and sent %+v", raw, client.inputs)
 	}
+	// A small layout resize that keeps the same box rows stays live and remaps the hover.
+	sameBox := snapshotOf(t, 820, 300).WithLayoutSize(820, 448)
+	deliver(m, viz.Event{View: e.view, State: viz.State{Phase: viz.Live, Summary: timeseries.Summary()}, Frame: sameBox})
+	if len(client.rested) != 0 || m.widgets.pointer == nil || len(client.takeInputs()) != 1 {
+		t.Fatalf("same-box layout resize rested=%v pointer=%+v", client.rested, m.widgets.pointer)
+	}
 
-	raw = step(m, tea.MouseMotionMsg{X: 0, Y: m.frame.transcript.Max.Y - 1})
+	// A viewport resize refits the box immediately while staying live if the pointer
+	// remains over the card (or leaves if it fell below a collapsed card).
+	top := chartCell(t, m, e.image.Columns/2, 1)
+	step(m, tea.MouseMotionMsg{X: top.X, Y: top.Y})
+	client.takeInputs()
+	raw = deliver(m, liveEvent(t, e.view, 820, 300))
+	if len(client.rested) != 0 || m.widgets.pointer == nil || !m.widgets.pointer.live {
+		t.Fatalf("live resize rested prematurely: rested=%v pointer=%+v", client.rested, m.widgets.pointer)
+	}
+	if e.image.Rows >= box.Rows || !strings.Contains(raw, fmt.Sprintf("a=T,f=100,t=d,U=1,q=1,i=%d,p=1,c=%d,r=%d", box.ID, e.image.Columns, e.image.Rows)) {
+		t.Fatalf("resized live box = %+v: %.120q", e.image, raw)
+	}
+	// A viewport resize during a held press keeps the box steady until release,
+	// refits on release if rows still differ, and stays live if rows returned.
+	heldBox := e.image
+	step(m, tea.MouseClickMsg{Button: tea.MouseLeft, X: top.X, Y: top.Y})
+	client.takeInputs()
+	deliver(m, liveEvent(t, e.view, 820, 450))
+	if e.image != heldBox || len(client.rested) != 0 {
+		t.Fatalf("mid-press resize changed box=%+v rested=%v", e.image, client.rested)
+	}
+	// Returning to the original height before release avoids any refit.
+	deliver(m, liveEvent(t, e.view, 820, 300))
+	step(m, tea.MouseReleaseMsg{Button: tea.MouseLeft, X: top.X, Y: top.Y})
+	if e.image != heldBox || len(client.rested) != 0 || m.widgets.pointer == nil {
+		t.Fatalf("returned height on release: box=%+v rested=%v pointer=%+v", e.image, client.rested, m.widgets.pointer)
+	}
+	// Leaving the card rests it and stores the rest still.
+	step(m, tea.MouseMotionMsg{X: 0, Y: m.frame.transcript.Max.Y - 1})
 	if !slices.Equal(client.rested, []viz.ViewID{e.view}) {
 		t.Fatalf("rested = %v", client.rested)
-	}
-	if e.image.Rows >= box.Rows || strings.Contains(raw, "a=T") || !strings.Contains(raw, fmt.Sprintf("a=p,U=1,q=1,i=%d,", box.ID)) {
-		t.Fatalf("left chart's box %+v: %.80q", e.image, raw)
 	}
 	rest := still(t, e.view, timeseries.Summary())
 	if raw := deliver(m, rest); e.stored != rest.Frame || !strings.Contains(raw, fmt.Sprintf("a=T,f=100,t=d,U=1,q=1,i=%d,", box.ID)) {
@@ -1134,13 +1165,6 @@ func TestLeaveRestsOnce(t *testing.T) {
 		"cell pixel scale":  func(t *testing.T, m *Model) { step(m, uv.CellSizeEvent{Width: 16, Height: 32}) },
 		"exit card":         func(t *testing.T, m *Model) { m.openExitCard(); step(m, struct{}{}) },
 		"completion menu":   func(t *testing.T, m *Model) { m.editor.Update(tea.PasteMsg{Content: "/status"}); step(m, struct{}{}) },
-		"height shrinks": func(t *testing.T, m *Model) {
-			// One row short of the box, the pointer still on it and its
-			// cell unmoved: the chart refits.
-			top := chartCell(t, m, 47, 2)
-			step(m, tea.MouseMotionMsg{X: top.X, Y: top.Y})
-			step(m, tea.WindowSizeMsg{Width: 100, Height: m.terminal.height - (m.list.Height() - 25)})
-		},
 		"follow control": func(t *testing.T, m *Model) {
 			at := m.frame.follow.Min.Add(image.Pt(2, 1))
 			step(m, tea.MouseMotionMsg{X: at.X, Y: at.Y})
@@ -1156,7 +1180,7 @@ func TestLeaveRestsOnce(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			m, client, e, _ := liveModel(t)
 			goLive(t, m, client)
-			deliver(m, liveEvent(t, e.view, 820, 900))
+			deliver(m, liveEvent(t, e.view, 820, 450))
 			if name == "follow control" && m.frame.follow.Empty() {
 				t.Fatal("no follow control")
 			}
@@ -1199,10 +1223,10 @@ func TestLiveChartLinks(t *testing.T) {
 	}
 }
 
-// Once the local browser painted a live-capable chart, the app's own chrome
-// carries its title and Open-in-Datadog link, so Bits drops its header, also
-// while it redraws. Non-chart apps, failed or unavailable live views, degraded
-// frames, failures, loading boxes, and Datadog snapshots keep the header.
+// Once the local browser painted a live-capable app, the app's own chrome
+// carries its title and actions, so Bits drops its header, also while it
+// redraws. Failed or unavailable live views, degraded frames, failures,
+// loading boxes, and Datadog snapshots keep the header.
 func TestLocalFrameOmitsHeaderAcrossReload(t *testing.T) {
 	saved := timeseries
 	saved.Restorable = true
@@ -1219,7 +1243,7 @@ func TestLocalFrameOmitsHeaderAcrossReload(t *testing.T) {
 		{"chart", timeseries, false, false, nil, []chat.WidgetAction{chat.WidgetWeb}},
 		{"saved chart", saved, false, false, nil, []chat.WidgetAction{chat.WidgetWeb}},
 		{"chart without origin", timeseries, true, false, nil, nil},
-		{"app", relayedIncident, false, true, []chat.WidgetAction{chat.WidgetConversation}, []chat.WidgetAction{chat.WidgetConversation}},
+		{"app", relayedIncident, false, false, nil, []chat.WidgetAction{chat.WidgetConversation}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m, id, _ := widgetModel(t, &widgetTestClient{}, graphics.Supported, tc.app)
@@ -1275,31 +1299,42 @@ func TestLocalFrameOmitsHeaderAcrossReload(t *testing.T) {
 }
 
 // The box fills the transcript between markdown's margins up to a wide card,
-// and stays short enough for its header to fit the viewport.
+// keeping a constant width across aspect ratios.
 func TestWidgetBoxFitsTranscript(t *testing.T) {
 	for _, tc := range []struct {
-		width, height int
-		columns, rows int // 0: fits the viewport
+		width, height  int
+		frameW, frameH int // 0: default 820x450 snapshot
+		columns, rows  int
 	}{
-		{100, 40, 95, 26},
-		{200, 60, 117, 32},
-		{40, 15, 0, 0},
+		{100, 40, 0, 0, 96, 27},
+		{200, 60, 0, 0, 132, 37},
+		{200, 60, 2080, 2200, 132, 70},
+		{80, 40, 2080, 112, 76, 3},
+		{80, 40, 2080, 80, 76, 2},
+		{80, 40, 2080, 48, 76, 1},
+		{40, 15, 0, 0, 36, 10},
 	} {
-		t.Run(fmt.Sprintf("%dx%d", tc.width, tc.height), func(t *testing.T) {
+		t.Run(fmt.Sprintf("%dx%d_%dx%d", tc.width, tc.height, tc.frameW, tc.frameH), func(t *testing.T) {
 			m, id, _ := widgetModel(t, &widgetTestClient{}, graphics.Supported, timeseries)
 			defer m.Detach()
-			deliver(m, snapshotStill(t, m.widgets.entries[id].view, timeseries.Summary()))
+			ev := snapshotStill(t, m.widgets.entries[id].view, timeseries.Summary())
+			if tc.frameW > 0 {
+				ev.Frame = pictureOf(t, tc.frameW, tc.frameH, false)
+			}
+			deliver(m, ev)
 			step(m, tea.WindowSizeMsg{Width: tc.width, Height: tc.height})
 			m.list.ScrollToBottom()
 			box := m.widgets.entries[id].image
-			if tc.columns != 0 && (box.Columns != tc.columns || box.Rows != tc.rows) {
+			if box.Columns != tc.columns || box.Rows != tc.rows {
 				t.Fatalf("box = %dx%d, want %dx%d", box.Columns, box.Rows, tc.columns, tc.rows)
 			}
-			if box.Columns > tc.width-4 || box.Rows+1 > m.list.Height() {
-				t.Fatalf("box %dx%d and its header overflow the %dx%d transcript", box.Columns, box.Rows, m.list.Width(), m.list.Height())
+			if box.Columns > tc.width-4 {
+				t.Fatalf("box %dx%d overflows the %d-column transcript", box.Columns, box.Rows, m.list.Width())
 			}
-			if rendered := ansi.Strip(m.list.Render()); !strings.Contains(rendered, "CPU") {
-				t.Fatalf("the transcript clipped the widget's title:\n%s", rendered)
+			if box.Rows+1 <= m.list.Height() {
+				if rendered := ansi.Strip(m.list.Render()); !strings.Contains(rendered, "CPU") {
+					t.Fatalf("the transcript clipped the widget's title:\n%s", rendered)
+				}
 			}
 		})
 	}
@@ -1338,7 +1373,7 @@ func TestLiveSizeCap(t *testing.T) {
 		center := chartCell(t, m, box.Columns/2, box.Rows/2)
 		step(m, tea.MouseMotionMsg{X: center.X, Y: center.Y})
 		step(m, widgetDwellMsg{m.widgets.pointer})
-		want := []image.Point{{box.Columns * 12, box.Rows * 24}}
+		want := []image.Point{{box.Columns * 12, 0}}
 		if !slices.Equal(client.liveSizes, want) {
 			t.Fatalf("liveSizes = %+v, want %+v", client.liveSizes, want)
 		}
@@ -1350,7 +1385,7 @@ func TestLiveSizeCap(t *testing.T) {
 		full := snapshotOf(t, 2080, 2194)
 		deliver(m, viz.Event{View: e.view, State: viz.State{Phase: viz.Still, Summary: timeseries.Summary()}, Frame: full})
 		box := e.image
-		edge := chartCell(t, m, 0, box.Rows/2)
+		edge := chartCell(t, m, 0, 0)
 		step(m, tea.MouseMotionMsg{X: edge.X, Y: edge.Y})
 		step(m, widgetDwellMsg{m.widgets.pointer})
 		client.takeInputs()
@@ -1365,9 +1400,9 @@ func TestLiveSizeCap(t *testing.T) {
 			t.Fatal("edge cell did not hit chart")
 		}
 		wantX, wantY := imageFraction(hit, 46, 48, 2)
-		viewX, _ := imageFraction(hit, 2080, 2194, 2)
-		if near(wantX, viewX) {
-			t.Fatalf("test setup did not distinguish painted (%v) from viewport (%v)", wantX, viewX)
+		_, viewY := imageFraction(hit, 2080, 2194, 2)
+		if near(wantY, viewY) {
+			t.Fatalf("test setup did not distinguish painted (%v) from viewport (%v)", wantY, viewY)
 		}
 		if in := client.takeInputs(); len(in) != 1 || in[0].Kind != viz.Move || !near(in[0].X, wantX) || !near(in[0].Y, wantY) {
 			t.Fatalf("remapped hover = %+v, want Move at (%v, %v)", in, wantX, wantY)
