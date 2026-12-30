@@ -114,6 +114,7 @@ func TestLoadAndInstallConversation(t *testing.T) {
 	var saved []assistant.Message
 	if err := json.Unmarshal([]byte(`[
       {"role":"assistant","message_id":"chart","content":{"type":"widget_def","widget_def":{"type":"timeseries","title":"Saved chart"}}},
+      {"role":"assistant","message_id":"code-app","content":{"type":"mcp_app_saved","tool_name":"execute_code","resource_uri":"ui://apps/dataviz"}},
       {"role":"assistant","message_id":"app","content":{"type":"mcp_app_saved","tool_name":"show_ui","resource_uri":"ui://apps/dataviz"}}
     ]`), &saved); err != nil {
 		t.Fatal(err)
