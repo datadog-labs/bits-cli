@@ -45,9 +45,9 @@ type WidgetView struct {
 func (v WidgetView) animated() bool { return v.Loading != "" }
 
 // hasHeader reports whether Bits draws its own title row above the widget. A
-// painted widget without a title or an action has its own chrome.
+// painted local app or an untitled loading spinner has no header row.
 func (v WidgetView) hasHeader() bool {
-	return v.Image.Rows == 0 || v.Loading != "" || v.Title != "" || v.Action != WidgetNone
+	return v.Title != "" || v.Action != WidgetNone
 }
 
 func renderWidgetView(v WidgetView, c renderContext) string {
@@ -56,9 +56,8 @@ func renderWidgetView(v WidgetView, c renderContext) string {
 	if v.hasHeader() {
 		lines = append(lines, widgetHeader(v, width, c))
 	}
-	box, badged := widgetBox(v, width, c)
-	lines = append(lines, box...)
-	if v.Loading != "" && !badged {
+	lines = append(lines, widgetBox(v, width)...)
+	if v.Loading != "" {
 		glyph, style := statusGlyph(agent.ToolRunning, c.sty, c.frame)
 		lines = append(lines, ansi.Truncate(widgetTitlePad+style.UnsetBackground().Render(glyph)+" "+c.sty.Meta.Render(v.Loading), width, "…"))
 	}
@@ -108,66 +107,18 @@ func widgetLeft(width, columns int) int {
 	return max(0, (width-columns)/2)
 }
 
-// widgetBox draws the image box, aligned with markdown: the card's surface
-// until the pixels arrive, with the loading badge centered over it, then the
-// picture alone on the transcript, which matches the surface the browser drew
-// it on. It reports whether the badge fit.
-func widgetBox(v WidgetView, width int, c renderContext) ([]string, bool) {
+// widgetBox draws the painted image aligned with markdown's left indent.
+func widgetBox(v WidgetView, width int) []string {
 	img := v.Image
 	img.Columns = min(img.Columns, width)
-	if img.Rows <= 0 {
-		return nil, false
+	if img.Rows <= 0 || img.ID == 0 {
+		return nil
 	}
-	left := widgetLeft(width, img.Columns)
-	blank := func(n int) string { return strings.Repeat(" ", max(0, n)) }
+	pad := strings.Repeat(" ", widgetLeft(width, img.Columns))
 	plain := lipgloss.NewStyle()
-	// cells draws columns [from, to): blank margins around the box, and in it
-	// the surface while loading, then the image.
-	cells := func(y, from, to int) string {
-		l, r := max(from, left), min(to, left+img.Columns)
-		if l >= r {
-			return blank(to - from)
-		}
-		mid := c.sty.WidgetBox.Render(blank(r - l))
-		if img.ID != 0 {
-			mid = img.Row(y, l-left, r-left, plain)
-		}
-		return blank(l-from) + mid + blank(to-r)
-	}
-	badge := widgetBadge(v.Loading, img.Columns, c)
-	badgeWidth := 0
-	if len(badge) > 0 {
-		badgeWidth = lipgloss.Width(badge[0])
-	}
-	if len(badge) > img.Rows {
-		badge = badge[1:2]
-	}
-	top, at := (img.Rows-len(badge))/2, left+(img.Columns-badgeWidth)/2
 	rows := make([]string, img.Rows)
 	for y := range rows {
-		if b := y - top; b >= 0 && b < len(badge) {
-			rows[y] = cells(y, 0, at) + badge[b] + cells(y, at+badgeWidth, width)
-			continue
-		}
-		rows[y] = cells(y, 0, width)
+		rows[y] = pad + img.Row(y, 0, img.Columns, plain)
 	}
-	return rows, len(badge) > 0
-}
-
-// widgetBadge is the running pill padded by a blank row above and below. A
-// box too narrow for the label keeps the spinner alone.
-func widgetBadge(label string, columns int, c renderContext) []string {
-	if label == "" {
-		return nil
-	}
-	glyph, style := statusGlyph(agent.ToolRunning, c.sty, c.frame)
-	middle := style.Render("  " + glyph + "  " + label + "  ")
-	if lipgloss.Width(middle) > columns {
-		middle = style.Render(" " + glyph + " ")
-	}
-	if lipgloss.Width(middle) > columns {
-		return nil
-	}
-	blank := style.Render(strings.Repeat(" ", lipgloss.Width(middle)))
-	return []string{blank, middle, blank}
+	return rows
 }

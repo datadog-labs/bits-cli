@@ -42,10 +42,6 @@ const (
 	widgetMaxColumns = 132
 	widgetMaxRows    = 296 // Kitty placeholder diacritics support rows 0..296
 	widgetMarginCols = 4
-	// Until the first frame arrives, the placeholder matches the mode's default
-	// render aspect ratio so local cards do not jump when their still lands.
-	widgetBrowserAspect  = 450.0 / 1040.0
-	widgetSnapshotAspect = 450.0 / 820.0
 )
 
 // widgetsInline reports whether views draw in the transcript. A pending
@@ -372,25 +368,23 @@ func (w *widgets) view(images *graphics.Queue, e *widgetEntry, inline, visible b
 	if inline && (shows || e.frame != nil) {
 		if e.shown && phase == viz.Loading && e.frame == nil {
 			view.Loading = "Rendering"
+			if view.Title == "" {
+				view.Action = chat.WidgetNone
+			}
 		}
-		if e.frame != nil && e.frame.Local() && w.mode == viz.Browser && summary.Chart != nil &&
+		if e.frame != nil && e.frame.Local() && w.mode == viz.Browser &&
 			phase != viz.Failed && view.Note == "" && view.Loading == "" &&
 			(e.state == nil || e.state.Live == viz.LiveReady) {
-			// A live-capable local chart's own chrome carries its title and
-			// Open-in-Datadog link, also while it redraws, so Bits omits its
-			// header. Non-chart apps, failed or unavailable live views, and
-			// degraded frames keep the header.
+			// A live-capable local app renders its own chrome and actions,
+			// also while it redraws, so Bits omits its header. Failed or
+			// unavailable live views and degraded frames keep the header.
 			view.Title, view.Action = "", chat.WidgetNone
 		}
 		if p := w.pointer; p != nil && p.live && p.entry == e && p.held != tea.MouseNone {
 			view.Image = e.image // keep the box steady while a button is held
-		} else if e.frame != nil || phase == viz.Loading {
+		} else if e.frame != nil {
 			var draw tea.Cmd
-			defaultAspect := widgetSnapshotAspect
-			if w.mode == viz.Browser {
-				defaultAspect = widgetBrowserAspect
-			}
-			view.Image, draw = e.place(width, defaultAspect, visible, g)
+			view.Image, draw = e.place(width, visible, g)
 			cmd = images.Enqueue(draw)
 		}
 	}
@@ -398,7 +392,7 @@ func (w *widgets) view(images *graphics.Queue, e *widgetEntry, inline, visible b
 		len(e.request.App.Result) > 0 && e.request.App.RelayHandle != "" && fallback == chat.WidgetNone {
 		view.Note = "Requires a terminal with inline graphics."
 	}
-	view.Hidden = e.request.LegacyWidget == nil && view.Action == chat.WidgetNone && view.Image.Rows == 0 && view.Loading == "" && view.Note == ""
+	view.Hidden = !shows && e.frame == nil && e.request.LegacyWidget == nil && view.Action == chat.WidgetNone && view.Image.Rows == 0 && view.Loading == "" && view.Note == ""
 	return view, cmd
 }
 
@@ -535,15 +529,11 @@ func (w *widgets) drop(id agent.BlockID) (graphics.Image, bool) {
 // and derives rows from the frame's aspect with cells cellAspect times taller
 // than wide. When visible, it stores a new frame under the view's image ID,
 // replacing pixels in place, or only re-places a stored one whose size changed.
-// Without pixels the box is reserved at its default aspect.
-func (e *widgetEntry) place(width int, defaultAspect float64, visible bool, g *graphics.Detection) (graphics.Image, tea.Cmd) {
+func (e *widgetEntry) place(width int, visible bool, g *graphics.Detection) (graphics.Image, tea.Cmd) {
 	cellAspect := g.CellAspect()
 	frame := e.frame
-	aspect := defaultAspect
-	if frame != nil {
-		w, h := frame.LayoutSize()
-		aspect = float64(h) / float64(w)
-	}
+	w, h := frame.LayoutSize()
+	aspect := float64(h) / float64(w)
 	columns := width
 	if width > widgetMarginCols {
 		columns = width - widgetMarginCols
@@ -551,16 +541,14 @@ func (e *widgetEntry) place(width int, defaultAspect float64, visible bool, g *g
 	columns = max(1, min(widgetMaxColumns, columns))
 	rows := boxRows(columns, aspect, cellAspect)
 	box := graphics.Image{ID: e.image.ID, Columns: columns, Rows: rows}
-	if frame == nil {
-		box.ID = 0
-		return box, nil
-	}
 	if frame == e.stored && box == e.image {
 		return box, nil
 	}
 	if !visible {
-		box.ID = 0
-		return box, nil
+		if e.stored != nil {
+			return e.image, nil
+		}
+		return graphics.Image{}, nil
 	}
 	resized := frame == e.stored
 	e.image, e.stored = box, frame

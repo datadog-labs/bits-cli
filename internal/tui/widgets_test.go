@@ -565,7 +565,7 @@ func TestRestoredAppTakesItsTitle(t *testing.T) {
 		name, before string
 		app          assistant.AppPayload
 	}{
-		{"saved", "Datadog view", assistant.AppPayload{ResourceURI: viz.DatavizURI, Restorable: true}},
+		{"saved", "Rendering", assistant.AppPayload{ResourceURI: viz.DatavizURI, Restorable: true}},
 		{"live", "Old", chartApp(`{"type":"timeseries","title":"Old"}`)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -684,8 +684,8 @@ func TestSavedAppPreviewKeepsConversationUntilRestored(t *testing.T) {
 			client := &widgetTestClient{mode: viz.Snapshots}
 			m, _, _ := widgetModel(t, client, graphics.Supported, assistant.AppPayload{ResourceURI: viz.DatavizURI, Restorable: true})
 			defer m.Detach()
-			if len(client.shown) != 1 || !slices.Equal(widgetActions(m), []chat.WidgetAction{chat.WidgetConversation}) {
-				t.Fatalf("loading saved app offers %v", widgetActions(m))
+			if len(client.shown) != 1 || len(widgetActions(m)) != 0 || !strings.Contains(ansi.Strip(m.list.Document()), "Rendering") {
+				t.Fatalf("loading saved app offers %v:\n%s", widgetActions(m), ansi.Strip(m.list.Document()))
 			}
 			if client.last.ConversationID != "conv" || client.last.MessageID != "msg" {
 				t.Fatalf("restore keys = %q, %q", client.last.ConversationID, client.last.MessageID)
@@ -1223,10 +1223,10 @@ func TestLiveChartLinks(t *testing.T) {
 	}
 }
 
-// Once the local browser painted a live-capable chart, the app's own chrome
-// carries its title and Open-in-Datadog link, so Bits drops its header, also
-// while it redraws. Non-chart apps, failed or unavailable live views, degraded
-// frames, failures, loading boxes, and Datadog snapshots keep the header.
+// Once the local browser painted a live-capable app, the app's own chrome
+// carries its title and actions, so Bits drops its header, also while it
+// redraws. Failed or unavailable live views, degraded frames, failures,
+// loading boxes, and Datadog snapshots keep the header.
 func TestLocalFrameOmitsHeaderAcrossReload(t *testing.T) {
 	saved := timeseries
 	saved.Restorable = true
@@ -1243,7 +1243,7 @@ func TestLocalFrameOmitsHeaderAcrossReload(t *testing.T) {
 		{"chart", timeseries, false, false, nil, []chat.WidgetAction{chat.WidgetWeb}},
 		{"saved chart", saved, false, false, nil, []chat.WidgetAction{chat.WidgetWeb}},
 		{"chart without origin", timeseries, true, false, nil, nil},
-		{"app", relayedIncident, false, true, []chat.WidgetAction{chat.WidgetConversation}, []chat.WidgetAction{chat.WidgetConversation}},
+		{"app", relayedIncident, false, false, nil, []chat.WidgetAction{chat.WidgetConversation}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m, id, _ := widgetModel(t, &widgetTestClient{}, graphics.Supported, tc.app)
