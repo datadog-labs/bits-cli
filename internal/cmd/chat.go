@@ -253,6 +253,7 @@ func connectChat(ctx context.Context, opts ChatOptions, ws *workspace.Workspace,
 	c.Catalog, _ = b.(cards.Catalog)
 	c.Attention, _ = b.(tui.AttentionSource)
 	c.Skills, _ = b.(tui.SkillsLister)
+	c.FollowUps, _ = b.(tui.FollowUpsClient)
 	return c, nil
 }
 

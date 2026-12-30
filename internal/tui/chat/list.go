@@ -1413,6 +1413,8 @@ func renderNotice(n Notice, width int, sty Styles) string {
 	switch n.Level {
 	case NoticeFork:
 		marker = "⑂"
+	case NoticeWatch:
+		marker = "◷"
 	case NoticeInfo:
 		marker = "✓"
 	case NoticeWarn:

@@ -56,7 +56,7 @@ func (m *Model) applyLogoutResult(msg logoutResultMsg) (tea.Model, tea.Cmd) {
 	if !m.op.matches(opLogout, msg.generation) {
 		return m, nil
 	}
-	m.endOperation()
+	endCmd := m.endOperation()
 	if msg.err != nil {
 		// A canceled discovery may not have produced a menu. Reconcile it again
 		// only when logout fails and the authenticated session remains usable.
@@ -66,7 +66,7 @@ func (m *Model) applyLogoutResult(msg logoutResultMsg) (tea.Model, tea.Cmd) {
 		}
 		m.postNotice(m.errorNotice("could not log out", msg.err))
 		m.list.ScrollToBottom()
-		return m, nil
+		return m, tea.Batch(endCmd, m.flushWatchRefresh(), m.syncWatches())
 	}
 
 	// Discard authenticated collaborators and invalidate queued search results.
@@ -78,6 +78,7 @@ func (m *Model) applyLogoutResult(msg logoutResultMsg) (tea.Model, tea.Cmd) {
 	m.catalog = nil
 	m.attentionSource = nil
 	m.skills = nil
+	m.watches.client = nil
 	m.resetSkillsLibrary()
 	m.state.ConversationID = ""
 	m.clearAsks()

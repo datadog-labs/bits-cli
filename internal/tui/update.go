@@ -428,6 +428,24 @@ func (m *Model) dispatch(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.applyStatusIdentity(msg)
 		return m, nil
 
+	case watchListResultMsg:
+		return m, m.applyWatchListResult(msg)
+
+	case watchRunsResultMsg:
+		return m, m.applyWatchRunsResult(msg)
+
+	case watchRefreshResultMsg:
+		return m, m.applyWatchRefreshResult(msg)
+
+	case watchListTickMsg:
+		return m, m.applyWatchListTick(msg)
+
+	case watchRunsTickMsg:
+		return m, m.applyWatchRunsTick(msg)
+
+	case watchActionResultMsg:
+		return m, m.applyWatchActionResult(msg)
+
 	case currentUserMsg:
 		m.currentUser = msg.user
 		return m, nil

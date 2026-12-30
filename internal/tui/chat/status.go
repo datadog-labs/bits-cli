@@ -22,6 +22,7 @@ const (
 	NoticeWarn
 	NoticeError
 	NoticeFork
+	NoticeWatch
 )
 
 // Notice is a local UI message. Err is retained for diagnostics, not displayed.

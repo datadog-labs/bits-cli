@@ -267,9 +267,6 @@ func (t *Transcript) replaceTurn(refold func()) map[BlockID]BlockID {
 			delete(t.inputPreviews, id)
 		}
 	}
-	t.hasOpen, t.accumulator, t.accumulatorID = false, nil, BlockID{}
-	refold()
-
 	base := 0
 	kept := make(map[BlockID]Block)
 	for _, b := range removed {
@@ -278,6 +275,10 @@ func (t *Transcript) replaceTurn(refold func()) map[BlockID]BlockID {
 			kept[b.ID] = b
 		}
 	}
+	t.revFloor = max(t.revFloor, base)
+	t.hasOpen, t.accumulator, t.accumulatorID = false, nil, BlockID{}
+	refold()
+
 	for i := start; i < len(t.blocks); i++ {
 		rebuilt := &t.blocks[i]
 		// Preserve a local terminal result only when the replayed call is the
@@ -287,7 +288,6 @@ func (t *Transcript) replaceTurn(refold func()) map[BlockID]BlockID {
 			*rebuilt = b
 			continue
 		}
-		rebuilt.Rev += base
 		rebuilt.Run = t.run
 	}
 	moved := make(map[BlockID]BlockID)

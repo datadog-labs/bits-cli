@@ -65,6 +65,7 @@ type Config struct {
 	Catalog   cards.Catalog
 	Attention AttentionSource
 	Skills    SkillsLister
+	FollowUps FollowUpsClient
 	// Visualization shows widgets, and the model closes it; nil leaves them
 	// as links to the web app.
 	Visualization Visualizer
@@ -141,6 +142,7 @@ type Model struct {
 	toolUI *tools.UI
 	// Commands the assistant left running in the background.
 	backgroundCommands backgroundCommands
+	watches            watches
 	approvals          map[string]*approvalAsk // mirrors the transcript, by call ID
 	toolUIs            []*toolAsk              // requests from the tools.UI channel
 	shown              ask
@@ -299,6 +301,7 @@ func (m *Model) configure(c Config) {
 	m.catalog = c.Catalog
 	m.attentionSource = c.Attention
 	m.skills = c.Skills
+	m.watches.client = c.FollowUps
 	m.widgets.client = c.Visualization
 	if c.Visualization != nil {
 		m.widgets.mode = c.Visualization.Mode()
@@ -337,6 +340,7 @@ func newShell() *Model {
 		approvals:         make(map[string]*approvalAsk),
 		resume:            resume{now: time.Now},
 		attention:         attention{now: time.Now},
+		watches:           watches{now: time.Now},
 		chatMouseMode:     chatMouseMode(),
 	}
 	m.editor.SetMenuSide(editor.MenuSide{Width: entityPreviewWidth, Shows: entityPreviewShows, Draw: m.drawEntityPreview})

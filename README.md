@@ -78,6 +78,8 @@ straight into active issues.
 - `/share [30d|off]` shares the conversation with your org; `off` unshares it.
 - `/export` copies the whole conversation to your clipboard as Markdown
 - `/skills-library` opens the Skills Library.
+- `/watches` (or `/followups`) lists active scheduled watches for the current
+  conversation so you can inspect, cancel, or resume future checks.
 
 You can also resume by ID or by its Datadog link:
 

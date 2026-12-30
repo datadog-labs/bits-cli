@@ -42,6 +42,7 @@ const (
 	commandUpdate
 	commandSkillsLibrary
 	commandStopCommands
+	commandWatches
 )
 
 type commandDefinition struct {
@@ -135,6 +136,13 @@ var commandDefinitions = []commandDefinition{
 		name:                  "stop",
 		activeOperationPolicy: commandAllowedDuringOperation,
 		description:           "stop the commands running in the background",
+	},
+	{
+		id:                    commandWatches,
+		name:                  "watches",
+		aliases:               []string{"followups"},
+		activeOperationPolicy: commandAllowedDuringOperation,
+		description:           "list, cancel, or resume scheduled watches",
 	},
 	{
 		id:                    commandUpdate,
@@ -276,6 +284,8 @@ func (m *Model) dispatchCommand(name, argument string) (tea.Model, tea.Cmd) {
 		return m.requestUpgrade()
 	case commandStopCommands:
 		return m, m.postNotice(notice(chat.NoticeInfo, nil, "%s", stopCommandsNotice(m.backgroundCommands.stopAll())))
+	case commandWatches:
+		return m, tea.Batch(m.stopCompletionSearches(), m.openWatches(argument))
 	default:
 		panic("unhandled registered command")
 	}

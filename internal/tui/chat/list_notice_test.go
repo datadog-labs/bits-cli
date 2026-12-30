@@ -115,7 +115,7 @@ func TestTaskUpdateLinksAreLinks(t *testing.T) {
 func TestNoticeRowsUseEditorBackground(t *testing.T) {
 	for _, isDark := range []bool{true, false} {
 		sty := DefaultStyles(isDark)
-		for _, level := range []NoticeLevel{NoticeInfo, NoticeWarn, NoticeError, NoticeFork} {
+		for _, level := range []NoticeLevel{NoticeInfo, NoticeWarn, NoticeError, NoticeFork, NoticeWatch} {
 			rows := strings.Split(renderNotice(Notice{Level: level, Text: "A notice that wraps onto another line"}, 20, sty), "\n")
 			if len(rows) < 2 {
 				t.Fatal("setup: notice did not wrap")

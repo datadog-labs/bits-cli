@@ -30,6 +30,10 @@ type Transcript struct {
 	// run is the run changing the transcript, stamped on what it changes; 0
 	// outside any run.
 	run RunID
+	// revFloor is the monotonic revision high-water mark carried across
+	// supersede calls so a block omitted in one replay and reintroduced in a
+	// later replay never reuses a revision a render cache already saw.
+	revFloor int
 	// inputPreviews are keyed by wire tool-call id because input deltas for
 	// multiple calls can be interleaved. Builders are transcript-owned and are
 	// never published through a Block snapshot.
@@ -138,7 +142,7 @@ func (t *Transcript) AppendUser(text string, context []assistant.ContextEntity) 
 		Complete: true,
 		Context:  context,
 	}
-	t.push(b)
+	b = t.push(b)
 	t.closePrior(b)
 	return b
 }
@@ -238,8 +242,7 @@ func (t *Transcript) appendMarkdown(msg assistant.Message) (Block, bool) {
 			b.Context = sent
 		}
 	}
-	t.push(b)
-	return b, true
+	return t.push(b), true
 }
 
 // appendReasoning appends a streamed thinking fragment. Like answer text the
@@ -284,8 +287,7 @@ func (t *Transcript) appendReasoning(msg assistant.Message) (Block, bool) {
 			Redacted:         p.Redacted,
 		},
 	}
-	t.push(b)
-	return b, true
+	return t.push(b), true
 }
 
 // upsertTool creates a tool block on the call and merges the result into it.
@@ -419,7 +421,7 @@ func (t *Transcript) upsertTool(msg assistant.Message) (Block, bool) {
 		Tool:      &tc,
 		Complete:  true,
 	}
-	t.push(b)
+	b = t.push(b)
 	if hasFinalToolInput(msg) {
 		delete(t.inputPreviews, tp.ToolCallID)
 	}
@@ -500,8 +502,7 @@ func (t *Transcript) appendPassthrough(msg assistant.Message, kind assistant.Con
 		Complete:  true,
 	}
 	set(&b)
-	t.push(b)
-	return b, true
+	return t.push(b), true
 }
 
 // closePrior implements block-scoped completion. It optimistically assumes a
@@ -573,32 +574,241 @@ func (t *Transcript) adopt(id string) {
 	}
 }
 
-// supersede makes t, which replaces prev, newer than it: its blocks start at
-// revisions above prev's, so a consumer that caches a block by id and
-// revision does not take a replayed block for one it already has.
+// supersede makes t, which replaces prev, newer than it: new or changed blocks
+// start at revisions above prev's high-water mark, while unchanged blocks keep
+// their prior revision so render caches keyed by block id and revision stay warm.
 func (t *Transcript) supersede(prev *Transcript) {
-	base := 0
+	base := prev.revFloor
 	for _, b := range prev.blocks {
 		base = max(base, b.Rev+1)
 	}
+	t.revFloor = base
 	for i := range t.blocks {
+		if idx, ok := prev.index[t.blocks[i].ID]; ok && t.blocks[i].contentEqual(prev.blocks[idx]) {
+			t.blocks[i].Rev = prev.blocks[idx].Rev
+			continue
+		}
 		t.blocks[i].Rev += base
+		t.revFloor = max(t.revFloor, t.blocks[i].Rev+1)
 	}
 }
 
 // revise records a change to the block at i.
 func (t *Transcript) revise(i int) {
-	t.blocks[i].Rev++
+	t.blocks[i].Rev = max(t.blocks[i].Rev+1, t.revFloor)
 	t.blocks[i].Run = t.run
 }
 
-func (t *Transcript) push(b Block) {
+func (t *Transcript) push(b Block) Block {
 	// Mutators upsert by id before reaching push, so a duplicate is a programmer
 	// error, not bad input; fail loudly.
 	if _, ok := t.index[b.ID]; ok {
 		panic("agent: push of duplicate block id " + b.ID.String())
 	}
 	b.Run = t.run
+	if b.Rev < t.revFloor {
+		b.Rev = t.revFloor
+	}
 	t.index[b.ID] = len(t.blocks)
 	t.blocks = append(t.blocks, b)
+	return b
+}
+
+// preserveLocalOutcomes carries forward local-only transcript semantics when
+// replacing a transcript from server history:
+//   - Completed local tool executions whose wire response never reached the
+//     server (when server history still shows the call as non-terminal).
+//   - ToolDenied / ToolCancelled (wire responses only carry a generic error,
+//     never overwriting an explicit persisted ToolSuccess).
+//   - Live IsError turn error blocks (history does not carry the Error flag and
+//     may omit unpersisted turn error messages).
+//
+// Returns the set of tool call IDs whose local terminal results were carried
+// forward over an unanswered server call so the caller can drop them from
+// pending continuation.
+func (t *Transcript) preserveLocalOutcomes(prev *Transcript, localRemap map[BlockID]BlockID) map[string]bool {
+	var resolved map[string]bool
+	for i, prevBlock := range prev.blocks {
+		if prevBlock.Error {
+			if idx, ok := t.index[prevBlock.ID]; ok {
+				t.blocks[idx].Error = true
+			} else if idx, ok := t.findPersistedErrorCopy(prevBlock); ok {
+				t.blocks[idx].Error = true
+				if localRemap != nil {
+					localRemap[prevBlock.ID] = t.blocks[idx].ID
+				}
+			} else {
+				var after BlockID
+				if i > 0 {
+					after = prev.blocks[i-1].ID
+					if to, remapped := localRemap[after]; remapped {
+						after = to
+					}
+				}
+				t.insertAfter(after, prevBlock)
+			}
+		}
+		if prevBlock.Tool == nil {
+			continue
+		}
+		idx, ok := t.index[prevBlock.ID]
+		if !ok || t.blocks[idx].Tool == nil {
+			continue
+		}
+		// Never carry restore-only synthetic cancellations over server history
+		// (whether still unanswered or later answered/denied in the browser).
+		if isSyntheticInterrupt(prevBlock.Tool) {
+			continue
+		}
+		if prevBlock.Tool.Status.IsTerminal() && !t.blocks[idx].Tool.Status.IsTerminal() {
+			tool := *prevBlock.Tool
+			t.blocks[idx].Tool = &tool
+			if resolved == nil {
+				resolved = make(map[string]bool)
+			}
+			resolved[prevBlock.ID.Key] = true
+			continue
+		}
+		status := prevBlock.Tool.Status
+		keepStatus := prevBlock.Tool.IsClientSide && (status == ToolDenied || status == ToolCancelled) && t.blocks[idx].Tool.Status != ToolSuccess
+		keepRender := prevBlock.Tool.RenderState != nil && t.blocks[idx].Tool.RenderState == nil
+		if keepStatus || keepRender {
+			tool := *t.blocks[idx].Tool
+			if keepStatus {
+				tool.Status = status
+			}
+			if keepRender {
+				tool.RenderState = prevBlock.Tool.RenderState
+			}
+			t.blocks[idx].Tool = &tool
+		}
+	}
+	return resolved
+}
+
+// findPersistedErrorCopy locates the history block corresponding to a live
+// IsError block whose BlockIDOf carried the "#error" suffix while persisted
+// history omitted IsError.
+func (t *Transcript) findPersistedErrorCopy(prevBlock Block) (int, bool) {
+	baseKey, hadSuffix := strings.CutSuffix(prevBlock.ID.Key, "#error")
+	if !hadSuffix || prevBlock.Markdown == nil {
+		return 0, false
+	}
+	idx, ok := t.index[BlockID{Scope: prevBlock.ID.Scope, Key: baseKey, Kind: prevBlock.ID.Kind}]
+	if !ok || t.blocks[idx].Markdown == nil || t.blocks[idx].Markdown.Content != prevBlock.Markdown.Content {
+		return 0, false
+	}
+	return idx, true
+}
+
+// matchPersistedUserAfter returns the ID of the first unclaimed persisted user
+// block after id after that matches candidate in both text and attached context
+// entities, skipping intervening prompts from other clients. When after is
+// non-zero and absent from t, it declines to match so an unanchored prompt is
+// never falsely deduplicated against an earlier turn.
+//
+// NOTE: The backend has no client-generated prompt idempotency ID, so if a
+// failed send is later matched by an unclaimed identical prompt (same text and
+// context entities), history cannot distinguish it from a persisted copy of the
+// failed attempt.
+func (t *Transcript) matchPersistedUserAfter(after BlockID, candidate Block, claimed map[BlockID]bool) (BlockID, bool) {
+	if candidate.Markdown == nil {
+		return BlockID{}, false
+	}
+	start := 0
+	if after != (BlockID{}) {
+		idx, ok := t.index[after]
+		if !ok {
+			return BlockID{}, false
+		}
+		start = idx + 1
+	}
+	for _, b := range t.blocks[start:] {
+		if b.Role != assistant.RoleUser || b.ID.Scope == ScopeLocal || claimed[b.ID] {
+			continue
+		}
+		if b.Markdown != nil && b.Markdown.Content == candidate.Markdown.Content && equalContextEntities(b.Context, candidate.Context) {
+			claimed[b.ID] = true
+			return b.ID, true
+		}
+	}
+	return BlockID{}, false
+}
+
+// matchLocalUserBlocks pairs each ScopeLocal user block in prev (skipping any
+// ID in exclude) with the next unmatched persisted user block in next that has
+// identical text and context entities. When next contains more matching copies
+// of a prompt than prev (e.g., another client sent an identical prompt), those
+// ambiguous copies are left unmapped rather than attaching notices to the wrong
+// turn.
+func matchLocalUserBlocks(prev, next []Block, exclude map[BlockID]bool) map[BlockID]BlockID {
+	hasLocal := false
+	for _, pb := range prev {
+		if pb.Role == assistant.RoleUser && pb.ID.Scope == ScopeLocal && pb.Markdown != nil && !exclude[pb.ID] {
+			hasLocal = true
+			break
+		}
+	}
+	if !hasLocal {
+		return map[BlockID]BlockID{}
+	}
+	var prevUsers, nextUsers []Block
+	for _, pb := range prev {
+		if pb.Role == assistant.RoleUser && pb.Markdown != nil && !exclude[pb.ID] {
+			prevUsers = append(prevUsers, pb)
+		}
+	}
+	for _, nb := range next {
+		if nb.Role == assistant.RoleUser && nb.Markdown != nil {
+			nextUsers = append(nextUsers, nb)
+		}
+	}
+	remap := map[BlockID]BlockID{}
+	nextIdx := 0
+	for _, pb := range prevUsers {
+		prevCount := countMatchingUsers(prevUsers, pb)
+		nextCount := countMatchingUsers(nextUsers, pb)
+		for j := nextIdx; j < len(nextUsers); j++ {
+			nb := nextUsers[j]
+			if nb.Markdown.Content == pb.Markdown.Content && equalContextEntities(nb.Context, pb.Context) {
+				if pb.ID.Scope == ScopeLocal && nb.ID != pb.ID && prevCount == nextCount {
+					remap[pb.ID] = nb.ID
+				}
+				nextIdx = j + 1
+				break
+			}
+		}
+	}
+	return remap
+}
+
+func countMatchingUsers(blocks []Block, target Block) int {
+	n := 0
+	for _, b := range blocks {
+		if b.Markdown.Content == target.Markdown.Content && equalContextEntities(b.Context, target.Context) {
+			n++
+		}
+	}
+	return n
+}
+
+// insertAfter inserts b right after the block with id after (at index 0 when
+// after is zero, or at the tail when after is absent), rebuilding the index.
+func (t *Transcript) insertAfter(after BlockID, b Block) {
+	if _, ok := t.index[b.ID]; ok {
+		panic("agent: insert of duplicate block id " + b.ID.String())
+	}
+	pos := len(t.blocks)
+	if after == (BlockID{}) {
+		pos = 0
+	} else if idx, ok := t.index[after]; ok {
+		pos = idx + 1
+	}
+	b.Run = t.run
+	t.blocks = append(t.blocks, Block{})
+	copy(t.blocks[pos+1:], t.blocks[pos:])
+	t.blocks[pos] = b
+	for i := pos; i < len(t.blocks); i++ {
+		t.index[t.blocks[i].ID] = i
+	}
 }

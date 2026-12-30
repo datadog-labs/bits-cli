@@ -92,13 +92,17 @@ func taskOf(b Block) (*task, bool) {
 
 // place puts the blocks of t that have no place yet after the conversation
 // block last, each arriving after every block the tasks placed before. Places
-// are never removed, so their count numbers the next arrival. A replay keeps
-// the places of the blocks it replaces, since it replays them in the same
+// place records where each newly arrived block belongs in the conversation's
+// transcript, after last. Numbering from the highest existing arrival keeps
+// ordering monotonic even when background refreshes reconcile tasks. A replay
+// keeps the places of the blocks it replaces, since it replays them in the same
 // order.
 func (t *task) place(last BlockID, tasks []*task) {
 	arrived := 0
 	for _, other := range tasks {
-		arrived += len(other.Places)
+		if n := len(other.Places); n > 0 {
+			arrived = max(arrived, other.Places[n-1].Arrival)
+		}
 	}
 	for i := range len(t.transcript.Blocks()) - len(t.Places) {
 		t.Places = append(t.Places, Place{After: last, Arrival: arrived + i + 1})
