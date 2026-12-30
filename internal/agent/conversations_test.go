@@ -1244,6 +1244,7 @@ func TestRefreshConversation(t *testing.T) {
 		forbidden := &assistant.APIError{StatusCode: http.StatusForbidden}
 		tests := []struct {
 			name      string
+			skill     *SkillInvocation
 			err       error
 			reconnect bool
 			want      ToolStatus
@@ -1251,6 +1252,7 @@ func TestRefreshConversation(t *testing.T) {
 			// is not unsent.
 			accepted bool
 		}{
+			{name: "local preparation failure", skill: &SkillInvocation{Name: "missing"}, want: ToolAwaitingApproval},
 			{name: "refused send", err: errors.New("connection refused"), want: ToolAwaitingApproval},
 			{name: "stream broke and reconnecting ended before replay", err: broken, reconnect: true, want: ToolCancelled, accepted: true},
 			{name: "stream broke without reconnecting", err: broken, want: ToolCancelled, accepted: true},
@@ -1277,7 +1279,13 @@ func TestRefreshConversation(t *testing.T) {
 				}
 				e.SettleRestoredTools(nil)
 
-				collect(turnEvents(e, context.Background(), TurnInput{Message: "next"}))
+				evs := collect(turnEvents(e, context.Background(), TurnInput{Message: "next", Skill: test.skill}))
+				var published State
+				for _, ev := range evs {
+					if ev.Kind == EventState {
+						published = ev.State
+					}
+				}
 				st := e.State()
 				if got := st.Blocks[0].Tool.Status; got != test.want {
 					t.Fatalf("approval_request = %v, want %v", got, test.want)
@@ -1289,8 +1297,8 @@ func TestRefreshConversation(t *testing.T) {
 				if pending := get(e, func() int { return len(e.continuation) }); pending != wantPending {
 					t.Fatalf("continuation has %d calls, want %d", pending, wantPending)
 				}
-				if !slices.Equal(st.Unsent, wantUnsent) {
-					t.Fatalf("Unsent = %v, want %v", st.Unsent, wantUnsent)
+				if !slices.Equal(st.Unsent, wantUnsent) || !slices.Equal(published.Unsent, wantUnsent) {
+					t.Fatalf("Unsent = state %v / published %v, want %v", st.Unsent, published.Unsent, wantUnsent)
 				}
 				if followed := len(backend.attached()) > 0; followed != test.reconnect {
 					t.Fatalf("followed the broken stream = %v, want %v", followed, test.reconnect)

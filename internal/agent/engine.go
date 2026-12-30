@@ -897,6 +897,9 @@ func (e *Engine) segment(ctx context.Context, t *turn, in TurnInput, resumed []T
 			e.continuation = abandoned
 			unsent.maybePersisted = t.ex != nil
 			e.unsentPrompts = append(e.unsentPrompts, unsent)
+			if t.ex == nil && ctx.Err() == nil {
+				t.publish()
+			}
 		}
 		end := t.conclude(err)
 		if end.Kind == EventDone && !t.stopRequested {
