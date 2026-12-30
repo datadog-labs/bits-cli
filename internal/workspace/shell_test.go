@@ -8,8 +8,9 @@ import (
 	"testing"
 )
 
+// Not parallel: writing and executing fresh scripts while concurrent tests
+// fork/exec causes Linux ETXTBSY when a forked child inherits the write fd.
 func TestProbeShellVersion(t *testing.T) {
-	t.Parallel()
 	if runtime.GOOS == "windows" {
 		t.Skip("the fake shells are shell scripts")
 	}
@@ -27,7 +28,6 @@ func TestProbeShellVersion(t *testing.T) {
 		{name: "major only", shell: "pwsh", script: "echo 7", wantErr: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
 			shell := filepath.Join(t.TempDir(), test.shell)
 			if err := os.WriteFile(shell, []byte("#!/bin/sh\n"+test.script+"\n"), 0o700); err != nil {
 				t.Fatal(err)

@@ -110,6 +110,11 @@ func (d *Detection) ObserveCellSize(width, height int) {
 	}
 }
 
+// CellSize returns a cell's physical pixels, or 0, 0 until the terminal said.
+func (d *Detection) CellSize() (width, height int) {
+	return d.cellWidth, d.cellHeight
+}
+
 // CellAspect is a cell's height over its width: 2 until the terminal said.
 func (d *Detection) CellAspect() float64 {
 	if d.cellWidth == 0 {
@@ -152,7 +157,13 @@ func (d *Detection) Observe(event uv.KittyGraphicsEvent, canary int) {
 	case ok && id == ProbeID && d.Support == Unknown:
 		d.probeOK = true
 	case id == FileProbeID:
-		d.fileTransport = ok
+		// Enable t=t only when the terminal also deleted the probe file:
+		// a terminal that accepts a path outside its safe-delete temp dir
+		// would otherwise leave every TransmitFile PNG behind.
+		if ok && d.fileProbe != "" {
+			_, err := os.Stat(d.fileProbe)
+			d.fileTransport = errors.Is(err, os.ErrNotExist)
+		}
 		d.Close()
 	}
 }

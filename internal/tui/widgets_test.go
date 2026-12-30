@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -12,6 +13,9 @@ import (
 	"image/png"
 	"math"
 	"net/url"
+	"os"
+	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -34,16 +38,16 @@ import (
 // widgetTestClient records the calls the transcript makes. Its events are
 // closed: tests deliver each event with deliver.
 type widgetTestClient struct {
-	mode    viz.Mode
-	shown   []viz.ViewID
-	last    viz.Request // of the last Show
-	dropped []viz.ViewID
-	retried []viz.ViewID
-	themes  []viz.Theme
-	inputs  []viz.Input // every Pointer, for any view
-	rested  []viz.ViewID
-	events  chan viz.Event // optional; nil returns a closed channel
-	closed  bool
+	mode      viz.Mode
+	shown     []viz.ViewID
+	last      viz.Request // of the last Show
+	dropped   []viz.ViewID
+	themes    []viz.Theme
+	liveSizes []image.Point // every SetLiveSize, for any view
+	inputs    []viz.Input   // every Pointer, for any view
+	rested    []viz.ViewID
+	events    chan viz.Event // optional; nil returns a closed channel
+	closed    bool
 }
 
 func (c *widgetTestClient) Mode() viz.Mode { return c.mode }
@@ -53,10 +57,12 @@ func (c *widgetTestClient) Show(id viz.ViewID, r viz.Request) {
 	c.last = r
 }
 
-func (c *widgetTestClient) Drop(id viz.ViewID)  { c.dropped = append(c.dropped, id) }
-func (c *widgetTestClient) Retry(id viz.ViewID) { c.retried = append(c.retried, id) }
+func (c *widgetTestClient) Drop(id viz.ViewID) { c.dropped = append(c.dropped, id) }
 
 func (c *widgetTestClient) SetTheme(_ viz.ViewID, t viz.Theme) { c.themes = append(c.themes, t) }
+func (c *widgetTestClient) SetLiveSize(_ viz.ViewID, w, h int) {
+	c.liveSizes = append(c.liveSizes, image.Pt(w, h))
+}
 
 func (c *widgetTestClient) Pointer(_ viz.ViewID, in viz.Input) { c.inputs = append(c.inputs, in) }
 func (c *widgetTestClient) Rest(id viz.ViewID)                 { c.rested = append(c.rested, id) }
@@ -300,8 +306,8 @@ func TestLegacyWidgetPresentation(t *testing.T) {
 	}
 }
 
-// A failure worth retrying offers Retry with its reason, and a client that
-// turns to links moves every view to them.
+// A failed preview shows its reason with a direct web link, and a client that
+// turns to links drops the failure note.
 func TestWidgetFailures(t *testing.T) {
 	client := &widgetTestClient{}
 	m, id, opened := widgetModel(t, client, graphics.Supported, timeseries)
@@ -317,23 +323,19 @@ func TestWidgetFailures(t *testing.T) {
 	if _, visible := m.list.Widgets(); len(visible) != 0 || !m.animClock.armed {
 		t.Fatal("test setup: widget should be off screen and still rendering")
 	}
-	deliver(m, viz.Event{View: view, State: viz.State{Phase: viz.Retryable, Reason: "Query failed.", Summary: timeseries.Summary()}})
+	deliver(m, viz.Event{View: view, State: viz.State{Phase: viz.Failed, Reason: "Query failed.", Summary: timeseries.Summary()}})
 	if m.animClock.armed {
 		t.Fatal("an offscreen widget kept the animation clock running")
 	}
 	m.state.Blocks = m.state.Blocks[:1]
 	m.syncTranscript()
 	m.Update(struct{}{})
-	if doc := ansi.Strip(m.list.Document()); !strings.Contains(doc, "Query failed.") || !strings.Contains(doc, "Open chart in Datadog") || !slices.Equal(widgetActions(m), []chat.WidgetAction{chat.WidgetRetry, chat.WidgetWeb}) {
-		t.Fatalf("retryable failure not offered:\n%s", doc)
+	if doc := ansi.Strip(m.list.Document()); !strings.Contains(doc, "Query failed.") || strings.Contains(doc, "Open chart in Datadog") || !slices.Equal(widgetActions(m), []chat.WidgetAction{chat.WidgetWeb}) {
+		t.Fatalf("failure not offered:\n%s", doc)
 	}
 	runWidgetTasks(m, clickWidget(t, m, chat.WidgetWeb))
 	if len(*opened) != 1 || !strings.HasPrefix((*opened)[0], "https://demo.datadoghq.com/dataviz/sandbox?") {
 		t.Fatalf("opened %q after a failed preview", *opened)
-	}
-	runWidgetTasks(m, clickWidget(t, m, chat.WidgetRetry))
-	if !slices.Equal(client.retried, []viz.ViewID{view}) {
-		t.Fatalf("retried %v", client.retried)
 	}
 
 	deliver(m, viz.Event{View: view, Mode: viz.Links, State: viz.State{Phase: viz.Failed, Reason: "This view can't be shown here.", Summary: timeseries.Summary()}})
@@ -364,7 +366,7 @@ func TestWidgetLifecycle(t *testing.T) {
 		t.Fatalf("a changed app did not replace the view: shown %v, dropped %v", client.shown, client.dropped)
 	}
 	// The old view's events change nothing.
-	deliver(m, viz.Event{View: original.view, State: viz.State{Phase: viz.Retryable, Reason: "Old view."}})
+	deliver(m, viz.Event{View: original.view, State: viz.State{Phase: viz.Failed, Reason: "Old view."}})
 	if strings.Contains(ansi.Strip(m.list.Document()), "Old view.") || replacement.state != nil || len(*opened) != 0 {
 		t.Fatal("the old view's event reached the new one")
 	}
@@ -699,34 +701,46 @@ func TestSavedAppPreviewKeepsConversationUntilRestored(t *testing.T) {
 	}
 }
 
-// A rich definition makes a sandbox URL longer than any OSC 8 hyperlink or web
-// link check allows; the action must still open it whole, including below a
-// locally rendered card whose header was omitted.
+// A rich definition makes a sandbox URL longer than any OSC 8 hyperlink cap
+// allows; the action must still open it whole as a plain link, on a rendered
+// snapshot card, and from a live local chart's own Open-in-Datadog button.
 func TestLargeWidgetLinkOpens(t *testing.T) {
 	random := make([]byte, 12<<10)
 	if _, err := rand.Read(random); err != nil {
 		t.Fatal(err)
 	}
 	note := chartApp(fmt.Sprintf(`{"type":"note","content":%q}`, hex.EncodeToString(random)))
+	sandboxURL, err := viz.SandboxURL("https://demo.datadoghq.com", *note.Summary().Chart)
+	if err != nil || len(sandboxURL) <= 8<<10 {
+		t.Fatalf("sandbox URL = len %d, err %v", len(sandboxURL), err)
+	}
 	for _, tc := range []struct {
 		name    string
-		local   bool
+		mode    string // "links", "snapshot", "live"
 		support graphics.Support
 	}{
-		{"links", false, graphics.Unsupported},
-		{"local card", true, graphics.Supported},
+		{"links", "links", graphics.Unsupported},
+		{"snapshot card", "snapshot", graphics.Supported},
+		{"live local card", "live", graphics.Supported},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var client *widgetTestClient
-			if tc.local {
+			if tc.mode != "links" {
 				client = &widgetTestClient{}
 			}
 			m, id, opened := widgetModel(t, client, tc.support, note)
 			defer m.Detach()
-			if tc.local {
-				deliver(m, still(t, m.widgets.entries[id].view, note.Summary()))
+			switch tc.mode {
+			case "links":
+				runWidgetTasks(m, clickWidget(t, m, chat.WidgetWeb))
+			case "snapshot":
+				deliver(m, snapshotStill(t, m.widgets.entries[id].view, note.Summary()))
+				runWidgetTasks(m, clickWidget(t, m, chat.WidgetWeb))
+			case "live":
+				view := m.widgets.entries[id].view
+				deliver(m, still(t, view, note.Summary()))
+				deliver(m, viz.Event{View: view, State: viz.State{Phase: viz.Live, Summary: note.Summary()}, Link: sandboxURL})
 			}
-			runWidgetTasks(m, clickWidget(t, m, chat.WidgetWeb))
 			if len(*opened) != 1 || !strings.HasPrefix((*opened)[0], "https://demo.datadoghq.com/dataviz/sandbox?") || len((*opened)[0]) <= 8<<10 {
 				t.Fatalf("opened %d URLs", len(*opened))
 			}
@@ -1040,6 +1054,74 @@ func TestLiveFramesDrawInPlace(t *testing.T) {
 	}
 }
 
+// When the terminal supports local file reads, stills (initial load, theme
+// redraw, and rest still) transmit via t=t just like live frames, while a
+// box-only resize keeps using a=p without rewriting pixels.
+func TestStillsUseFileTransport(t *testing.T) {
+	m, client, e, _ := liveModel(t)
+	dir := t.TempDir()
+	terminalEnv(t, map[string]string{
+		"TERM":   "xterm-kitty",
+		"TMPDIR": dir,
+		"TMP":    dir,
+		"TEMP":   dir,
+	})
+	m.terminal.graphics = graphics.Detection{}
+	m.terminal.graphics.Query()
+	if runtime.GOOS != "windows" {
+		// Simulate the terminal reading and deleting the t=t probe file.
+		entries, err := os.ReadDir(dir)
+		if err != nil || len(entries) != 1 {
+			t.Fatalf("probe files in %q = %v, %v", dir, entries, err)
+		}
+		if err := os.Remove(filepath.Join(dir, entries[0].Name())); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m.terminal.graphics.Observe(uv.KittyGraphicsEvent{Options: kitty.Options{ID: graphics.ProbeID}, Payload: []byte("OK")}, 42)
+	m.terminal.graphics.Observe(uv.KittyGraphicsEvent{Options: kitty.Options{ID: graphics.FileProbeID}, Payload: []byte("OK")}, 42)
+	m.terminal.graphics.ObserveTerminalVersion("kitty(0.46.2)")
+	m.terminal.graphics.ObserveDeviceAttributes()
+
+	wantMedium := "t=t"
+	if runtime.GOOS == "windows" {
+		wantMedium = "t=d"
+	}
+	wantHeader := fmt.Sprintf("a=T,f=100,%s,U=1,q=1,i=%d,", wantMedium, e.image.ID)
+
+	// Theme redraw still uses file transport.
+	rethemed := still(t, e.view, timeseries.Summary())
+	raw := deliver(m, rethemed)
+	if !strings.Contains(raw, wantHeader) {
+		t.Fatalf("still transmission = %.120q, want %q", raw, wantHeader)
+	}
+	if runtime.GOOS != "windows" {
+		payload := raw[strings.LastIndexByte(raw, ';')+1 : strings.Index(raw, "\x1b\\")]
+		path, err := base64.StdEncoding.DecodeString(payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := os.ReadFile(string(path))
+		if err != nil || !bytes.Equal(got, rethemed.Frame.PNG()) {
+			t.Fatalf("still temp file mismatch: err=%v len=%d want=%d", err, len(got), len(rethemed.Frame.PNG()))
+		}
+	}
+
+	// Leaving a live session transmits its rest still via file transport too.
+	goLive(t, m, client)
+	deliver(m, liveEvent(t, e.view, 820, 450))
+	step(m, tea.MouseMotionMsg{X: 0, Y: m.frame.transcript.Max.Y - 1})
+	rest := still(t, e.view, timeseries.Summary())
+	if raw := deliver(m, rest); !strings.Contains(raw, wantHeader) {
+		t.Fatalf("rest still transmission = %.120q, want %q", raw, wantHeader)
+	}
+
+	// Resizing the terminal re-places the stored still with a=p, no t=t write.
+	if raw := step(m, tea.WindowSizeMsg{Width: 70, Height: 40}); strings.Contains(raw, "a=T") || !strings.Contains(raw, fmt.Sprintf("a=p,U=1,q=1,i=%d,", e.image.ID)) {
+		t.Fatalf("resize wrote %.120q, want a=p only", raw)
+	}
+}
+
 // Every way the pointer can stop pointing at a live chart rests it once.
 func TestLeaveRestsOnce(t *testing.T) {
 	for name, leave := range map[string]func(t *testing.T, m *Model){
@@ -1049,6 +1131,7 @@ func TestLeaveRestsOnce(t *testing.T) {
 		"relayout":          func(t *testing.T, m *Model) { step(m, tea.WindowSizeMsg{Width: 60, Height: 40}) },
 		"too small":         func(t *testing.T, m *Model) { step(m, tea.WindowSizeMsg{Width: 100, Height: 4}) },
 		"cell aspect":       func(t *testing.T, m *Model) { step(m, uv.CellSizeEvent{Width: 10, Height: 22}) },
+		"cell pixel scale":  func(t *testing.T, m *Model) { step(m, uv.CellSizeEvent{Width: 16, Height: 32}) },
 		"exit card":         func(t *testing.T, m *Model) { m.openExitCard(); step(m, struct{}{}) },
 		"completion menu":   func(t *testing.T, m *Model) { m.editor.Update(tea.PasteMsg{Content: "/status"}); step(m, struct{}{}) },
 		"height shrinks": func(t *testing.T, m *Model) {
@@ -1116,27 +1199,35 @@ func TestLiveChartLinks(t *testing.T) {
 	}
 }
 
-// Once the local browser painted a view, the app's own chrome carries its
-// title, so Bits drops its header, also while it redraws, and keeps the
-// fallback link below the card. A failure, a box still waiting for pixels, and
-// a Datadog snapshot keep the header.
+// Once the local browser painted a live-capable chart, the app's own chrome
+// carries its title and Open-in-Datadog link, so Bits drops its header, also
+// while it redraws. Non-chart apps, failed or unavailable live views, degraded
+// frames, failures, loading boxes, and Datadog snapshots keep the header.
 func TestLocalFrameOmitsHeaderAcrossReload(t *testing.T) {
 	saved := timeseries
 	saved.Restorable = true
 	relayedIncident := incident
 	relayedIncident.RelayHandle, relayedIncident.Restorable = "h", true
 	for _, tc := range []struct {
-		name string
-		app  assistant.AppPayload
-		link []chat.WidgetAction // offered once painted
+		name           string
+		app            assistant.AppPayload
+		noOrigin       bool
+		wantHeaderLive bool
+		liveActions    []chat.WidgetAction
+		degraded       []chat.WidgetAction
 	}{
-		{"chart", timeseries, []chat.WidgetAction{chat.WidgetWeb}},
-		{"saved chart", saved, []chat.WidgetAction{chat.WidgetWeb}},
-		{"app", relayedIncident, []chat.WidgetAction{chat.WidgetConversation}},
+		{"chart", timeseries, false, false, nil, []chat.WidgetAction{chat.WidgetWeb}},
+		{"saved chart", saved, false, false, nil, []chat.WidgetAction{chat.WidgetWeb}},
+		{"chart without origin", timeseries, true, false, nil, nil},
+		{"app", relayedIncident, false, true, []chat.WidgetAction{chat.WidgetConversation}, []chat.WidgetAction{chat.WidgetConversation}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m, id, _ := widgetModel(t, &widgetTestClient{}, graphics.Supported, tc.app)
 			defer m.Detach()
+			if tc.noOrigin {
+				m.widgets.origin = ""
+				step(m, struct{}{})
+			}
 			e := m.widgets.entries[id]
 			title := tc.app.Summary().Title
 			if title == "" {
@@ -1149,21 +1240,31 @@ func TestLocalFrameOmitsHeaderAcrossReload(t *testing.T) {
 			summary := tc.app.Summary()
 			deliver(m, viz.Event{View: e.view, State: viz.State{Phase: viz.Still, Summary: summary}, Frame: snapshotOf(t, 820, 450)})
 			painted := m.list.Document()
-			if header() || !slices.Equal(widgetActions(m), tc.link) {
+			if header() != tc.wantHeaderLive || !slices.Equal(widgetActions(m), tc.liveActions) {
 				t.Fatalf("painted view offers %v, header %v:\n%s", widgetActions(m), header(), ansi.Strip(painted))
 			}
 			deliver(m, viz.Event{View: e.view, State: viz.State{Phase: viz.Loading, Summary: summary}})
-			if doc := m.list.Document(); lipgloss.Height(doc) != lipgloss.Height(painted) || header() {
+			if doc := m.list.Document(); lipgloss.Height(doc) != lipgloss.Height(painted) || header() != tc.wantHeaderLive {
 				t.Fatalf("the redrawing view's card changed:\n%s", ansi.Strip(doc))
 			}
-			// Degrading to Snapshots retains the local frame and its footer link.
+			// LiveFailed restores the header link while still allowing hover recovery.
+			deliver(m, viz.Event{View: e.view, State: viz.State{Phase: viz.Still, Live: viz.LiveFailed, Summary: summary}})
+			if !header() || !slices.Equal(widgetActions(m), tc.degraded) || !m.widgets.canGoLive(e) {
+				t.Fatalf("LiveFailed offers %v, header %v, canGoLive %v:\n%s", widgetActions(m), header(), m.widgets.canGoLive(e), ansi.Strip(m.list.Document()))
+			}
+			// LiveUnavailable restores the header link and blocks further live attempts.
+			deliver(m, viz.Event{View: e.view, State: viz.State{Phase: viz.Still, Live: viz.LiveUnavailable, Summary: summary}})
+			if !header() || !slices.Equal(widgetActions(m), tc.degraded) || m.widgets.canGoLive(e) {
+				t.Fatalf("LiveUnavailable offers %v, header %v, canGoLive %v:\n%s", widgetActions(m), header(), m.widgets.canGoLive(e), ansi.Strip(m.list.Document()))
+			}
+			// Degrading to Snapshots restores the header so static pixels keep a clickable link.
 			deliver(m, viz.Event{View: e.view, Mode: viz.Snapshots, State: viz.State{Phase: viz.Still, Summary: summary}})
-			if header() || !slices.Equal(widgetActions(m), tc.link) {
+			if !header() || !slices.Equal(widgetActions(m), tc.degraded) {
 				t.Fatalf("degraded mode offers %v, header %v:\n%s", widgetActions(m), header(), ansi.Strip(m.list.Document()))
 			}
-			deliver(m, viz.Event{View: e.view, Mode: viz.Browser, State: viz.State{Phase: viz.Retryable, Reason: "Visualization timed out.", Summary: summary}})
-			if !header() || !slices.Contains(widgetActions(m), chat.WidgetRetry) {
-				t.Fatalf("a failed view offers %v without its header", widgetActions(m))
+			deliver(m, viz.Event{View: e.view, Mode: viz.Browser, State: viz.State{Phase: viz.Failed, Reason: "Visualization timed out.", Summary: summary}})
+			if !header() || !slices.Equal(widgetActions(m), tc.degraded) {
+				t.Fatalf("a failed view offers %v, header %v:\n%s", widgetActions(m), header(), ansi.Strip(m.list.Document()))
 			}
 			deliver(m, viz.Event{View: e.view, State: viz.State{Phase: viz.Still, Summary: summary}, Frame: pictureOf(t, 820, 450, false)})
 			if !header() {
@@ -1217,4 +1318,67 @@ func TestWidgetSurfaceBackground(t *testing.T) {
 	if want := []viz.Theme{{Dark: false, Background: "#fdfdfe"}}; !slices.Equal(client.themes, want) {
 		t.Fatalf("themes = %+v, want %+v", client.themes, want)
 	}
+}
+
+// Going live passes the box's physical pixel bounds when cell size is known,
+// or 0x0 when unknown.
+func TestLiveSizeCap(t *testing.T) {
+	t.Run("unknown cell size defaults to 0x0", func(t *testing.T) {
+		m, client, _, _ := liveModel(t)
+		goLive(t, m, client)
+		if want := []image.Point{{0, 0}}; !slices.Equal(client.liveSizes, want) {
+			t.Fatalf("liveSizes = %+v, want %+v", client.liveSizes, want)
+		}
+	})
+	t.Run("known cell size caps to box pixels", func(t *testing.T) {
+		m, client, e, _ := liveModel(t)
+		step(m, uv.CellSizeEvent{Width: 12, Height: 24})
+		deliver(m, viz.Event{View: e.view, State: viz.State{Phase: viz.Still, Summary: timeseries.Summary()}, Frame: snapshotOf(t, 2080, 900)})
+		box := e.image
+		center := chartCell(t, m, box.Columns/2, box.Rows/2)
+		step(m, tea.MouseMotionMsg{X: center.X, Y: center.Y})
+		step(m, widgetDwellMsg{m.widgets.pointer})
+		want := []image.Point{{box.Columns * 12, box.Rows * 24}}
+		if !slices.Equal(client.liveSizes, want) {
+			t.Fatalf("liveSizes = %+v, want %+v", client.liveSizes, want)
+		}
+	})
+	t.Run("pointer uses painted png dims while layout keeps viewport dims", func(t *testing.T) {
+		m, client, e, _ := liveModel(t)
+		step(m, uv.CellSizeEvent{Width: 6, Height: 12})
+		step(m, tea.WindowSizeMsg{Width: 12, Height: 14})
+		full := snapshotOf(t, 2080, 2194)
+		deliver(m, viz.Event{View: e.view, State: viz.State{Phase: viz.Still, Summary: timeseries.Summary()}, Frame: full})
+		box := e.image
+		edge := chartCell(t, m, 0, box.Rows/2)
+		step(m, tea.MouseMotionMsg{X: edge.X, Y: edge.Y})
+		step(m, widgetDwellMsg{m.widgets.pointer})
+		client.takeInputs()
+
+		// A capped PNG whose rounded aspect differs from the viewport remaps
+		// the stationary hover and subsequent clicks to the painted PNG, while
+		// leaving live mode preserves the viewport's box dimensions.
+		capped := snapshotOf(t, 46, 48).WithLayoutSize(2080, 2194)
+		deliver(m, viz.Event{View: e.view, State: viz.State{Phase: viz.Live, Summary: timeseries.Summary()}, Frame: capped})
+		hit, ok := m.list.WidgetImageAt(edge.X-m.frame.transcript.Min.X, edge.Y-m.frame.transcript.Min.Y)
+		if !ok {
+			t.Fatal("edge cell did not hit chart")
+		}
+		wantX, wantY := imageFraction(hit, 46, 48, 2)
+		viewX, _ := imageFraction(hit, 2080, 2194, 2)
+		if near(wantX, viewX) {
+			t.Fatalf("test setup did not distinguish painted (%v) from viewport (%v)", wantX, viewX)
+		}
+		if in := client.takeInputs(); len(in) != 1 || in[0].Kind != viz.Move || !near(in[0].X, wantX) || !near(in[0].Y, wantY) {
+			t.Fatalf("remapped hover = %+v, want Move at (%v, %v)", in, wantX, wantY)
+		}
+		step(m, tea.MouseClickMsg{Button: tea.MouseLeft, X: edge.X, Y: edge.Y})
+		if in := client.takeInputs(); len(in) != 1 || in[0].Kind != viz.Press || !near(in[0].X, wantX) || !near(in[0].Y, wantY) {
+			t.Fatalf("click = %+v, want Press at (%v, %v)", in, wantX, wantY)
+		}
+		step(m, tea.MouseMotionMsg{X: 0, Y: m.frame.transcript.Max.Y - 1})
+		if e.image != box {
+			t.Fatalf("box reflowed on leave: %+v, want %+v", e.image, box)
+		}
+	})
 }

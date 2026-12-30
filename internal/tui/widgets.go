@@ -28,8 +28,8 @@ type Visualizer interface {
 	Mode() viz.Mode
 	Show(viz.ViewID, viz.Request)
 	Drop(viz.ViewID)
-	Retry(viz.ViewID)
 	SetTheme(viz.ViewID, viz.Theme)
+	SetLiveSize(viz.ViewID, int, int)
 	Pointer(viz.ViewID, viz.Input)
 	Rest(viz.ViewID)
 	Events() <-chan viz.Event
@@ -73,7 +73,8 @@ func (m *Model) syncWidgets() tea.Cmd {
 	if !m.chartsTakePointer() {
 		m.widgets.leave()
 	} else if p := m.widgets.pointer; p != nil {
-		redrawing := !p.live && p.entry.state != nil && p.entry.state.Phase == viz.Loading && m.widgets.mode == viz.Browser
+		redrawing := !p.live && p.entry.state != nil && p.entry.state.Phase == viz.Loading &&
+			m.widgets.mode == viz.Browser && p.entry.state.Live != viz.LiveUnavailable
 		if !m.widgets.canGoLive(p.entry) && !redrawing {
 			m.widgets.leave()
 		} else if over, _ := m.frame.at(m.frame.transcript.Min.Add(p.at)); over != regionTranscript {
@@ -91,7 +92,7 @@ func (m *Model) syncWidgets() tea.Cmd {
 	}
 	// Views draw on the card's surface, so a painted one needs no band around it.
 	theme := viz.Theme{Dark: m.terminal.styles.IsDark, Background: colorHex(m.terminal.styles.Chat.WidgetBox.GetBackground())}
-	cmd := m.widgets.sync(m.terminal.images, m.list, m.widgetsInline(), theme, m.conversationEpoch, m.state.ConversationID, m.terminal.graphics.CellAspect())
+	cmd := m.widgets.sync(m.terminal.images, m.list, m.widgetsInline(), theme, m.conversationEpoch, m.state.ConversationID, &m.terminal.graphics)
 	return tea.Batch(cmd, m.widgets.nextListen(m.terminal.images))
 }
 
@@ -104,11 +105,11 @@ func (m *Model) applyWidgetEvent(msg widgetEventMsg) tea.Cmd {
 	if msg.event == nil || m.widgets.closed {
 		return nil // closed, or quitting: never listen again
 	}
-	draw, link := m.widgets.event(*msg.event, m.terminal.graphics.FileTransport(), m.terminal.graphics.CellAspect())
+	draw, link := m.widgets.event(*msg.event, &m.terminal.graphics)
 	m.widgets.listening = false
 	m.widgets.pace = msg.event.Frame != nil
 	cmd := m.terminal.images.Enqueue(draw)
-	if link != "" && m.widgets.epoch == m.conversationEpoch && !m.op.loggingOut() && !m.loggedOut && datadogLink(link, m.engine.WebOrigin()) {
+	if link != "" && m.widgets.epoch == m.conversationEpoch && !m.op.loggingOut() && !m.loggedOut && datadogURL(link, m.engine.WebOrigin()) {
 		cmd = tea.Batch(cmd, m.openBrowser(link, ""))
 	}
 	return cmd
@@ -130,7 +131,7 @@ func (m *Model) chartMouse(msg tea.MouseMsg, over region, at image.Point) (tea.C
 			hit = &h
 		}
 	}
-	return m.widgets.mouse(msg, hit, at, m.terminal.graphics.CellAspect())
+	return m.widgets.mouse(msg, hit, at, &m.terminal.graphics)
 }
 
 // quitWith frees the images this session stored in the terminal and resets the
@@ -218,7 +219,7 @@ func (w *widgets) listen() tea.Cmd {
 // clicked to open, unless the view was dropped. sync draws a still; a live
 // frame under the pointer is drawn here, in the same box, so the chart does
 // not move under it. A frame of another size remaps a stationary hover.
-func (w *widgets) event(ev viz.Event, fileTransport bool, cellAspect float64) (tea.Cmd, string) {
+func (w *widgets) event(ev viz.Event, g *graphics.Detection) (tea.Cmd, string) {
 	w.mode = ev.Mode
 	for _, e := range w.entries {
 		if e.view != ev.View {
@@ -233,13 +234,18 @@ func (w *widgets) event(ev viz.Event, fileTransport bool, cellAspect float64) (t
 			return nil, ev.Link
 		}
 		draw := e.image.Transmit
-		if fileTransport {
+		if g.FileTransport() {
 			draw = e.image.TransmitFile
 		}
 		resized := e.stored == nil || e.stored.Width() != ev.Frame.Width() || e.stored.Height() != ev.Frame.Height()
+		if !resized {
+			lw1, lh1 := e.stored.LayoutSize()
+			lw2, lh2 := ev.Frame.LayoutSize()
+			resized = lw1 != lw2 || lh1 != lh2
+		}
 		e.stored = ev.Frame
 		if resized {
-			w.send(viz.Move, tea.MouseNone, cellAspect)
+			w.send(viz.Move, tea.MouseNone, g.CellAspect())
 		}
 		return draw(ev.Frame.PNG()), ev.Link
 	}
@@ -263,7 +269,7 @@ func (w *widgets) nextListen(images *graphics.Queue) tea.Cmd {
 // sync reconciles every app block with its view, so heights never change on
 // scroll and finished work stops its spinner. Only visible blocks start
 // loading and send pixels.
-func (w *widgets) sync(images *graphics.Queue, list *chat.List, inline bool, theme viz.Theme, epoch uint64, conversationID string, cellAspect float64) tea.Cmd {
+func (w *widgets) sync(images *graphics.Queue, list *chat.List, inline bool, theme viz.Theme, epoch uint64, conversationID string, g *graphics.Detection) tea.Cmd {
 	if w.closed {
 		return nil
 	}
@@ -287,7 +293,7 @@ func (w *widgets) sync(images *graphics.Queue, list *chat.List, inline bool, the
 			live[block.ID] = true
 			e, cmd := w.entry(images, block, conversationID, theme)
 			cmds = append(cmds, cmd)
-			view, cmd := w.view(images, e, inline, visible[block.ID], list.Width(), list.Height(), cellAspect)
+			view, cmd := w.view(images, e, inline, visible[block.ID], list.Width(), list.Height(), g)
 			cmds = append(cmds, cmd)
 			views[block.ID] = view
 		}
@@ -306,7 +312,7 @@ func (w *widgets) sync(images *graphics.Queue, list *chat.List, inline bool, the
 	}
 	if p := w.pointer; p != nil && p.deferred && !p.live && w.canGoLive(p.entry) {
 		p.deferred = false
-		w.goLive(cellAspect)
+		w.goLive(g)
 	}
 	return tea.Batch(cmds...)
 }
@@ -326,7 +332,7 @@ func (w *widgets) webAction(e *widgetEntry, summary assistant.ViewSummary) chat.
 	return chat.WidgetNone
 }
 
-func (w *widgets) view(images *graphics.Queue, e *widgetEntry, inline, visible bool, width, height int, cellAspect float64) (chat.WidgetView, tea.Cmd) {
+func (w *widgets) view(images *graphics.Queue, e *widgetEntry, inline, visible bool, width, height int, g *graphics.Detection) (chat.WidgetView, tea.Cmd) {
 	summary := e.summary()
 	view := chat.WidgetView{Title: summary.Title}
 	if e.request.LegacyWidget != nil {
@@ -351,8 +357,6 @@ func (w *widgets) view(images *graphics.Queue, e *widgetEntry, inline, visible b
 	// Without inline views, a failure is not the user's concern: links stand in.
 	if inline && e.state != nil {
 		switch phase {
-		case viz.Retryable:
-			view.Action, view.Link, view.Note = chat.WidgetRetry, fallback, e.state.Reason
 		case viz.Failed:
 			view.Note = e.state.Reason
 		case viz.Loading, viz.Still, viz.Live:
@@ -364,15 +368,15 @@ func (w *widgets) view(images *graphics.Queue, e *widgetEntry, inline, visible b
 			view.Loading = "Rendering"
 		}
 		reserved := 1 // the header
-		if e.frame != nil && e.frame.Local() && view.Note == "" && view.Loading == "" {
-			// The app's own chrome carries the title, also while it redraws,
-			// so the header never comes back; the fallback link stays below
-			// the card for direct browser access.
-			view.Title, view.Action, view.Link = "", chat.WidgetNone, fallback
+		if e.frame != nil && e.frame.Local() && w.mode == viz.Browser && summary.Chart != nil &&
+			phase != viz.Failed && view.Note == "" && view.Loading == "" &&
+			(e.state == nil || e.state.Live == viz.LiveReady) {
+			// A live-capable local chart's own chrome carries its title and
+			// Open-in-Datadog link, also while it redraws, so Bits omits its
+			// header. Non-chart apps, failed or unavailable live views, and
+			// degraded frames keep the header.
+			view.Title, view.Action = "", chat.WidgetNone
 			reserved = 0
-		}
-		if view.Link != chat.WidgetNone {
-			reserved++
 		}
 		if view.Note != "" {
 			reserved++
@@ -392,7 +396,7 @@ func (w *widgets) view(images *graphics.Queue, e *widgetEntry, inline, visible b
 			if w.mode == viz.Browser {
 				defaultAspect = widgetBrowserAspect
 			}
-			view.Image, draw = e.place(e.frame, width, rows, cellAspect, defaultAspect, visible)
+			view.Image, draw = e.place(width, rows, defaultAspect, visible, g)
 			cmd = images.Enqueue(draw)
 		}
 	}
@@ -400,7 +404,7 @@ func (w *widgets) view(images *graphics.Queue, e *widgetEntry, inline, visible b
 		len(e.request.App.Result) > 0 && e.request.App.RelayHandle != "" && fallback == chat.WidgetNone {
 		view.Note = "Requires a terminal with inline graphics."
 	}
-	view.Hidden = e.request.LegacyWidget == nil && view.Action == chat.WidgetNone && view.Link == chat.WidgetNone && view.Image.Rows == 0 && view.Loading == "" && view.Note == ""
+	view.Hidden = e.request.LegacyWidget == nil && view.Action == chat.WidgetNone && view.Image.Rows == 0 && view.Loading == "" && view.Note == ""
 	return view, cmd
 }
 
@@ -461,7 +465,7 @@ func (w *widgets) webURL(e *widgetEntry, action chat.WidgetAction) string {
 		target, err = viz.SandboxURL(w.origin, *chart)
 	case chat.WidgetConversation:
 		target, err = browser.ConversationURL(w.origin, e.request.ConversationID)
-	case chat.WidgetNone, chat.WidgetRetry:
+	case chat.WidgetNone:
 		return ""
 	}
 	if err != nil {
@@ -470,7 +474,7 @@ func (w *widgets) webURL(e *widgetEntry, action chat.WidgetAction) string {
 	return target
 }
 
-// click retries the view or constructs the selected web destination.
+// click constructs the selected web destination.
 func (w *widgets) click(hit chat.LinkHit) string {
 	e := w.entries[hit.BlockID]
 	if e == nil {
@@ -479,8 +483,6 @@ func (w *widgets) click(hit chat.LinkHit) string {
 	switch hit.Action {
 	case chat.WidgetWeb, chat.WidgetConversation:
 		return w.webURL(e, hit.Action)
-	case chat.WidgetRetry:
-		w.client.Retry(e.view)
 	case chat.WidgetNone:
 	}
 	return ""
@@ -540,10 +542,13 @@ func (w *widgets) drop(id agent.BlockID) (graphics.Image, bool) {
 // wide. When visible, it stores a new frame under the view's image ID, which
 // replaces the pixels in place, or only re-places a stored one whose size
 // changed. Without pixels the box is reserved at its final size.
-func (e *widgetEntry) place(frame *viz.Snapshot, width, height int, cellAspect, defaultAspect float64, visible bool) (graphics.Image, tea.Cmd) {
+func (e *widgetEntry) place(width, height int, defaultAspect float64, visible bool, g *graphics.Detection) (graphics.Image, tea.Cmd) {
+	cellAspect := g.CellAspect()
+	frame := e.frame
 	aspect := defaultAspect
 	if frame != nil {
-		aspect = float64(frame.Height()) / float64(frame.Width())
+		w, h := frame.LayoutSize()
+		aspect = float64(h) / float64(w)
 	}
 	maxColumns := width
 	if width > widgetMarginCols {
@@ -572,6 +577,9 @@ func (e *widgetEntry) place(frame *viz.Snapshot, width, height int, cellAspect, 
 	e.image, e.stored = box, frame
 	if resized {
 		return box, box.Place()
+	}
+	if g.FileTransport() {
+		return box, box.TransmitFile(frame.PNG())
 	}
 	return box, box.Transmit(frame.PNG())
 }
@@ -603,7 +611,7 @@ var liveButtons = map[tea.MouseButton]viz.MouseButton{
 // or clicking it, makes it live. The chart takes its clicks, which then never
 // start a text selection, and its pointer input once live; the wheel always
 // scrolls the transcript.
-func (w *widgets) mouse(msg tea.MouseMsg, hit *chat.WidgetImageHit, at image.Point, cellAspect float64) (tea.Cmd, bool) {
+func (w *widgets) mouse(msg tea.MouseMsg, hit *chat.WidgetImageHit, at image.Point, g *graphics.Detection) (tea.Cmd, bool) {
 	if _, wheel := msg.(tea.MouseWheelMsg); wheel {
 		return nil, false
 	}
@@ -624,13 +632,14 @@ func (w *widgets) mouse(msg tea.MouseMsg, hit *chat.WidgetImageHit, at image.Poi
 	} else {
 		p.at, p.hit = at, *hit
 	}
+	cellAspect := g.CellAspect()
 	switch msg := msg.(type) {
 	case tea.MouseMotionMsg:
 		w.send(viz.Move, tea.MouseNone, cellAspect)
 	case tea.MouseClickMsg:
 		if !w.pointer.live {
 			// The press would land on a chart the user has yet to see live.
-			w.goLive(cellAspect)
+			w.goLive(g)
 			return cmd, true
 		}
 		w.send(viz.Press, msg.Button, cellAspect)
@@ -641,22 +650,23 @@ func (w *widgets) mouse(msg tea.MouseMsg, hit *chat.WidgetImageHit, at image.Poi
 }
 
 // canGoLive reports whether the client can stream e's chart in place of the
-// still it shows: the local browser drew it, and it is not loading.
+// still it shows: the local browser drew it, it can still go live, and it is
+// not loading.
 func (w *widgets) canGoLive(e *widgetEntry) bool {
-	if w.mode != viz.Browser || e.stored == nil || e.frame == nil || !e.frame.Local() || e.state == nil {
+	if w.mode != viz.Browser || e.stored == nil || e.frame == nil || !e.frame.Local() || e.state == nil || e.state.Live == viz.LiveUnavailable {
 		return false
 	}
 	switch e.state.Phase {
 	case viz.Still, viz.Live:
 		return true
-	case viz.Loading, viz.Failed, viz.Retryable:
+	case viz.Loading, viz.Failed:
 	}
 	return false
 }
 
 // dwell makes the chart live once the pointer rested on that visit. If the
 // chart is redrawing (e.g. a theme change), defer until the new still paints.
-func (w *widgets) dwell(msg widgetDwellMsg, cellAspect float64) {
+func (w *widgets) dwell(msg widgetDwellMsg, g *graphics.Detection) {
 	p := w.pointer
 	if p == nil || p != msg.pointer || p.live {
 		return
@@ -665,13 +675,21 @@ func (w *widgets) dwell(msg widgetDwellMsg, cellAspect float64) {
 		p.deferred = true
 		return
 	}
-	w.goLive(cellAspect)
+	w.goLive(g)
 }
 
-// goLive starts the chart's session, hovering where the pointer rests.
-func (w *widgets) goLive(cellAspect float64) {
+// goLive starts the chart's session, capping screencast frames to the box's
+// physical pixels when known and hovering where the pointer rests.
+func (w *widgets) goLive(g *graphics.Detection) {
 	w.pointer.live = true
-	w.send(viz.Move, tea.MouseNone, cellAspect)
+	cellW, cellH := g.CellSize()
+	maxW, maxH := 0, 0
+	if cellW > 0 && cellH > 0 {
+		maxW = w.pointer.entry.image.Columns * cellW
+		maxH = w.pointer.entry.image.Rows * cellH
+	}
+	w.client.SetLiveSize(w.pointer.entry.view, maxW, maxH)
+	w.send(viz.Move, tea.MouseNone, g.CellAspect())
 }
 
 // send forwards the pointer to the live chart, at its place in the painted

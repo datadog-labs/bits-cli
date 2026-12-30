@@ -554,7 +554,7 @@ func (l *List) widgetAtRow(y int) (idx, line int, ok bool) {
 		return 0, 0, false
 	}
 	v, has := l.widgets[l.view[idx].id]
-	return idx, line, has && v.actionAt(line, l.itemHeight(idx)) != WidgetNone
+	return idx, line, has && v.Action != WidgetNone
 }
 
 // ClearWidgetViews drops every widget view, so blocks render as before and
@@ -623,7 +623,7 @@ func (l *List) LinkAt(x, y int) (LinkHit, bool) {
 	}
 	hit := LinkHit{BlockID: item.id, Rev: item.rev, Row: row}
 	if v, ok := l.widgets[item.id]; ok {
-		hit.Action = v.actionAt(row, l.itemHeight(idx))
+		hit.Action = v.Action
 		return hit, hit.Action != WidgetNone
 	}
 	// Only the markdown renderer emits hyperlinks: every other renderer

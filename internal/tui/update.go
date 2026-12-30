@@ -219,14 +219,14 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case widgetEventMsg:
 		cmd = m.applyWidgetEvent(msg)
 	case widgetDwellMsg:
-		m.widgets.dwell(msg, m.terminal.graphics.CellAspect())
+		m.widgets.dwell(msg, &m.terminal.graphics)
 	case uv.PrimaryDeviceAttributesEvent, tea.TerminalVersionMsg, uv.CellSizeEvent, uv.KittyGraphicsEvent, tea.ColorProfileMsg:
-		aspect := m.terminal.graphics.CellAspect()
+		cellW, cellH := m.terminal.graphics.CellSize()
 		if m.terminal.observe(msg) && !m.widgets.closed {
 			cmd = m.terminal.images.Enqueue(splash.Transmit())
 		}
-		if m.terminal.graphics.CellAspect() != aspect {
-			m.widgets.leave() // the pointer maps onto the chart with the old aspect
+		if newW, newH := m.terminal.graphics.CellSize(); newW != cellW || newH != cellH {
+			m.widgets.leave() // the pointer and live frame cap used the old cell size
 		}
 	case quitConfirmExpiredMsg:
 		m.expireQuitConfirm(msg)
@@ -619,12 +619,20 @@ func (m *Model) linkEntity(hit chat.LinkHit) (cards.Ref, bool) {
 	return cards.ParseLink(route)
 }
 
-// datadogLink accepts destinations opened by Bits on a plain click: https pages
-// on Datadog or on the backend's own web origin, such as staging. Link titles
-// hide their targets and Bits opens them without a preview, so other OSC 8
-// links remain with the terminal, whose own link click shows the target.
+// datadogLink accepts OSC 8 destinations opened by Bits on a plain click:
+// bounded https pages on Datadog or on the backend's own web origin, such as
+// staging. Link titles hide their targets and Bits opens them without a
+// preview, so other OSC 8 links remain with the terminal, whose own link click
+// shows the target.
 func datadogLink(raw, origin string) bool {
-	if len(raw) == 0 || len(raw) > 8*1024 {
+	return len(raw) <= 8*1024 && datadogURL(raw, origin)
+}
+
+// datadogURL reports whether raw is a control-free https URL on Datadog or on
+// the backend's own web origin, without OSC 8's 8 KiB length cap so rich chart
+// sandbox links from live widgets can still open.
+func datadogURL(raw, origin string) bool {
+	if len(raw) == 0 {
 		return false
 	}
 	for _, r := range raw {

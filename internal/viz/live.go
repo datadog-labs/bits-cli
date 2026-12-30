@@ -2,6 +2,7 @@ package viz
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"image/png"
 	"log/slog"
@@ -51,11 +52,18 @@ const (
 // opens: the app asks for it asynchronously.
 var liveLinkGrace = 300 * time.Millisecond
 
+// liveFrame is one screencast PNG and the 2x viewport dimensions it came from,
+// or zero when the frame carries only its encoded pixel size.
+type liveFrame struct {
+	data          []byte
+	width, height int
+}
+
 // liveFeed is what a streaming tab sends its worker.
 type liveFeed struct {
-	frames <-chan []byte   // the latest screencast PNG
-	links  <-chan string   // a trusted link the user clicked
-	done   <-chan struct{} // closed once the tab exited
+	frames <-chan liveFrame // the latest screencast frame
+	links  <-chan string    // a trusted link the user clicked
+	done   <-chan struct{}  // closed once the tab exited
 }
 
 // session is one live stream, which its worker owns.
@@ -80,36 +88,57 @@ func (w *worker) live(t task) {
 	s := &session{ctx: t.ctx, tab: w.tab, feed: feed}
 	// Before the user sees the live chart, only a move is kept.
 	if err := s.handle(t.input); err != nil {
-		w.end()
+		w.end(failed)
 		return
 	}
 	w.stream(s)
 }
 
 // startLive streams the view's parked tab, or presents its app in a new one,
-// which settles first.
+// which settles first. An expired saved relay restores once immediately before
+// reporting failure.
 func (w *worker) startLive(t task) (liveFeed, report) {
 	ctx, cancel := context.WithTimeout(t.ctx, liveStartTimeout)
 	defer cancel()
-	app, restored := t.request.App, (*assistant.AppPayload)(nil)
-	var settle time.Duration
-	var err error
-	if w.tab == nil {
-		app, restored, err = w.present(ctx, t)
-		settle = liveSettle
+	var (
+		restored *assistant.AppPayload
+		expired  string
+	)
+	for {
+		app := t.request.App
+		var settle time.Duration
+		var err error
+		if w.tab == nil {
+			var r *assistant.AppPayload
+			app, r, err = w.present(ctx, t)
+			if r != nil {
+				restored = r
+			}
+			settle = liveSettle
+		}
+		var feed liveFeed
+		if err == nil && !w.gone.Load() {
+			feed, err = w.tab.stream(ctx, settle, t.maxWidth, t.maxHeight)
+		}
+		if w.gone.Load() {
+			if restored == nil && !t.expired && t.request.CanRestore() && ctx.Err() == nil {
+				expired = w.relay
+				w.closeTab()
+				t.expired = true
+				continue
+			}
+			rep := w.expired(t.request, app, restored)
+			rep.gone = cmp.Or(rep.gone, expired)
+			return liveFeed{}, rep
+		}
+		if err != nil {
+			w.closeTab()
+			rep := reportError(err, restored)
+			rep.gone = expired
+			return liveFeed{}, rep
+		}
+		return feed, report{outcome: shown, app: restored, gone: expired}
 	}
-	var feed liveFeed
-	if err == nil {
-		feed, err = w.tab.stream(ctx, settle)
-	}
-	if w.gone.Load() {
-		return liveFeed{}, w.expired(t.request, app, restored)
-	}
-	if err != nil {
-		w.closeTab()
-		return liveFeed{}, reportError(err, restored)
-	}
-	return feed, report{outcome: shown, app: restored}
 }
 
 // stream forwards the actor's tasks to the tab and the tab's frames and links
@@ -124,22 +153,22 @@ func (w *worker) stream(s *session) {
 		default:
 			select {
 			case t, ok = <-w.in:
-			case data := <-s.feed.frames:
+			case lf := <-s.feed.frames:
 				if w.gone.Load() {
-					w.end()
+					w.end(failed)
 					return
 				}
-				w.frame(s, data)
+				w.frame(s, lf)
 				continue
 			case link := <-s.feed.links:
 				w.link(s, link)
 				continue
 			case <-s.feed.done:
 				slog.Debug("live view tab exited")
-				w.end()
+				w.end(failed)
 				return
 			case <-s.ctx.Done():
-				w.end()
+				w.end(canceled)
 				return
 			}
 		}
@@ -154,7 +183,7 @@ func (w *worker) stream(s *session) {
 		w.reports <- report{from: w, kind: reportDone, task: t.kind}
 		if err != nil {
 			slog.Debug("live view input failed", "error", err)
-			w.end()
+			w.end(failed)
 			return
 		}
 	}
@@ -167,25 +196,28 @@ func (w *worker) link(s *session, link string) {
 }
 
 // end closes the tab of a session that cannot go on, and tells the actor.
-func (w *worker) end() {
+func (w *worker) end(o outcome) {
 	var gone string
 	if w.gone.Load() {
 		gone = w.relay
 	}
 	w.closeTab()
-	w.reports <- report{from: w, kind: reportEnded, gone: gone}
+	w.reports <- report{from: w, kind: reportEnded, outcome: o, gone: gone}
 }
 
 // frame forwards a screencast PNG. A new tab paints nothing until its chart
 // mounts: until the user sees a frame, blank ones keep the still.
-func (w *worker) frame(s *session, data []byte) {
-	f, err := sizedPNG(data, true)
+func (w *worker) frame(s *session, lf liveFrame) {
+	f, err := sizedPNG(lf.data, true)
 	if err != nil {
 		slog.Debug("live view frame", "error", err)
 		return
 	}
+	if lf.width > 0 && lf.height > 0 {
+		f = f.WithLayoutSize(lf.width, lf.height)
+	}
 	if !s.shown {
-		blank, err := transparentPNG(data)
+		blank, err := transparentPNG(lf.data)
 		if err != nil {
 			slog.Debug("live view frame", "error", err)
 			return
@@ -201,6 +233,11 @@ func (w *worker) frame(s *session, data []byte) {
 // still held would drag in the next session, and releasing it here would
 // click where the user dragged away to cancel. Its report's frame, if any,
 // is the chart at rest.
+//
+// NOTE: when a live session ends without a replacement still (held button,
+// unseen rest race, or capture failure), the last live frame remains on screen
+// until the next hover or redraw rather than reverting to a stale pre-session
+// still.
 func (w *worker) rest(s *session) {
 	r := report{from: w, kind: reportDone, task: taskRest, outcome: shown}
 	if s.held == ButtonNone {
@@ -208,9 +245,12 @@ func (w *worker) rest(s *session) {
 		if r.frame != nil {
 			r.theme = s.theme
 		}
+		if !r.parked {
+			r.outcome = failed
+		}
 	}
 	if w.gone.Load() {
-		r.gone, r.frame, r.theme, r.parked = w.relay, nil, nil, false
+		r.outcome, r.gone, r.frame, r.theme, r.parked = failed, w.relay, nil, nil, false
 	}
 	if !r.parked {
 		w.closeTab()

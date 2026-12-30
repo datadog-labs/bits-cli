@@ -85,17 +85,26 @@ func (r Request) Summary() assistant.ViewSummary {
 type Phase uint8
 
 const (
-	Loading   Phase = iota // a still is on its way; the last Frame, if any, stays until replaced
-	Still                  // the last Frame is current
-	Live                   // the view streams under the pointer; Frames follow
-	Failed                 // Reason says why; Retry would not help
-	Retryable              // Reason says why; Retry may succeed
+	Loading Phase = iota // a still is on its way; the last Frame, if any, stays until replaced
+	Still                // the last Frame is current
+	Live                 // the view streams under the pointer; Frames follow
+	Failed               // Reason says why
+)
+
+// LiveState reports whether a local browser frame can enter live mode on hover.
+type LiveState uint8
+
+const (
+	LiveReady       LiveState = iota // local browser frame can go live
+	LiveFailed                       // last live attempt or rest failed; hover may still recover
+	LiveUnavailable                  // view can no longer go live (e.g. unsaved relay expired)
 )
 
 // State is one view as the client last left it.
 type State struct {
 	Phase   Phase
-	Reason  string                // for Failed and Retryable only
+	Live    LiveState
+	Reason  string                // for Failed only
 	Summary assistant.ViewSummary // of the payload the view shows now, restored or not
 }
 
@@ -111,9 +120,10 @@ type Event struct {
 
 // Snapshot is an immutable PNG. Consumers must not modify PNG().
 type Snapshot struct {
-	png           []byte
-	width, height int
-	local         bool
+	png                       []byte
+	width, height             int
+	layoutWidth, layoutHeight int
+	local                     bool
 }
 
 // NewSnapshot validates and copies a PNG of at most 8192 px a side and
@@ -143,10 +153,32 @@ func sizedPNG(data []byte, local bool) (*Snapshot, error) {
 	return &Snapshot{png: data, width: config.Width, height: config.Height, local: local}, nil
 }
 
+// WithLayoutSize returns a copy of s whose layout dimensions are width by
+// height, while keeping the encoded PNG dimensions in Width and Height.
+// Non-positive dimensions reset the layout size to the encoded size.
+func (s *Snapshot) WithLayoutSize(width, height int) *Snapshot {
+	cp := *s
+	if width > 0 && height > 0 {
+		cp.layoutWidth, cp.layoutHeight = width, height
+	} else {
+		cp.layoutWidth, cp.layoutHeight = 0, 0
+	}
+	return &cp
+}
+
 // PNG returns the encoded image without copying.
 func (s *Snapshot) PNG() []byte { return s.png }
 func (s *Snapshot) Width() int  { return s.width }
 func (s *Snapshot) Height() int { return s.height }
+
+// LayoutSize returns the dimensions to size the image box to: the 2x viewport
+// dimensions for a capped screencast frame, or Width and Height otherwise.
+func (s *Snapshot) LayoutSize() (width, height int) {
+	if s.layoutWidth > 0 && s.layoutHeight > 0 {
+		return s.layoutWidth, s.layoutHeight
+	}
+	return s.width, s.height
+}
 
 // Local reports whether the local browser drew the pixels, so the view can
 // go live.
@@ -174,8 +206,7 @@ type Backend struct {
 type Config struct {
 	Mode Mode
 	// Connect runs once off the caller's goroutine before the first load,
-	// and again after a failure on Retry. It is never called after Close
-	// returns.
+	// retrying once on failure. It is never called after Close returns.
 	Connect     func(context.Context) (Backend, error)
 	BrowserPath string // an executable path or command name; "" discovers
 	Version     string

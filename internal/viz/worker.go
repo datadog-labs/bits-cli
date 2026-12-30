@@ -18,7 +18,14 @@ const (
 	// snapshotTimeout bounds a Datadog snapshot. It counts from the load's
 	// slot, so a queued snapshot does not time out.
 	snapshotTimeout = 2 * time.Minute
+	// browserRetryMaxElapsed caps when a transient loadBrowser error is still
+	// fresh enough for one inline retry inside browserLoadTimeout.
+	browserRetryMaxElapsed = 15 * time.Second
 )
+
+// browserRetryDelay is the pause before a single inline loadBrowser retry;
+// tests zero it.
+var browserRetryDelay = time.Second
 
 // Reasons a view shows when it fails.
 const (
@@ -32,8 +39,8 @@ type tab interface {
 	syncTheme(ctx context.Context, theme Theme) error
 	snapshot(ctx context.Context, settle time.Duration) ([]byte, error)
 	// stream screencasts the tab, once its frame was quiet for settle, until
-	// endStream.
-	stream(ctx context.Context, settle time.Duration) (liveFeed, error)
+	// endStream, capping frames to maxWidth x maxHeight pixels (0 = full 2x).
+	stream(ctx context.Context, settle time.Duration, maxWidth, maxHeight int) (liveFeed, error)
 	dispatch(ctx context.Context, in Input) error
 	endStream(ctx context.Context) error
 	close()
@@ -111,14 +118,16 @@ const (
 
 // task is one job for a view's worker.
 type task struct {
-	kind    taskKind
-	ctx     context.Context // Drop and Close cancel it; Rest too while taskLive starts
-	route   route
-	request Request // the payload to show, and the theme to draw it in
-	expired bool    // the app's relay answered gone
-	backend Backend
-	tabs    browserTabs // routeBrowser and taskLive
-	input   Input       // taskInput, and the pointer that started taskLive
+	kind      taskKind
+	ctx       context.Context // Drop and Close cancel it; Rest too while taskLive starts
+	route     route
+	request   Request // the payload to show, and the theme to draw it in
+	expired   bool    // the app's relay answered gone
+	backend   Backend
+	tabs      browserTabs // routeBrowser and taskLive
+	input     Input       // taskInput, and the pointer that started taskLive
+	maxWidth  int         // taskLive: screencast pixel cap, 0 = full 2x
+	maxHeight int
 }
 
 type reportKind uint8
@@ -222,7 +231,7 @@ func (w *worker) theme(t task) report {
 	}
 	var frame *Snapshot
 	if err == nil {
-		frame, err = NewSnapshot(data, true)
+		frame, err = sizedPNG(data, true)
 	}
 	if err != nil {
 		w.closeTab()
@@ -240,29 +249,89 @@ func (w *worker) closeTab() {
 	w.gone.Store(false)
 }
 
-// loadBrowser shows the app in a new tab and captures it. A tab that showed
-// nothing is closed.
+// loadBrowser shows the app in a new tab and captures it. An expired saved
+// relay restores once immediately; a fast transient failure retries once
+// inline within browserLoadTimeout. A tab that showed nothing is closed.
 func (w *worker) loadBrowser(t task) report {
 	ctx, cancel := context.WithTimeout(t.ctx, browserLoadTimeout)
 	defer cancel()
-	app, restored, err := w.present(ctx, t)
-	var data []byte
-	if err == nil {
-		data, err = w.tab.snapshot(ctx, snapshotSettleDelay)
-	}
-	if w.gone.Load() {
-		// A frame can draw its own error once the relay expired.
-		return w.expired(t.request, app, restored)
-	}
-	var frame *Snapshot
-	if err == nil {
-		frame, err = NewSnapshot(data, true)
-	}
-	if err != nil {
+	started := time.Now()
+	var (
+		restored *assistant.AppPayload
+		expired  string
+		retried  bool
+	)
+	for {
+		app, r, err := w.present(ctx, t)
+		if r != nil {
+			restored = r
+			t.request.App = *r
+			t.expired = false
+		}
+		var data []byte
+		if err == nil && !w.gone.Load() {
+			data, err = w.tab.snapshot(ctx, snapshotSettleDelay)
+		}
+		if w.gone.Load() {
+			// A frame can draw its own error once the relay expired.
+			if restored == nil && !t.expired && t.request.CanRestore() && ctx.Err() == nil {
+				expired = w.relay
+				w.closeTab()
+				t.expired = true
+				continue
+			}
+			rep := w.expired(t.request, app, restored)
+			rep.gone = cmp.Or(rep.gone, expired)
+			return rep
+		}
+		var frame *Snapshot
+		if err == nil {
+			frame, err = sizedPNG(data, true)
+		}
+		if err == nil {
+			return report{outcome: shown, frame: frame, app: restored, gone: expired}
+		}
 		w.closeTab()
-		return reportError(err, restored)
+		if !retried && canRetryBrowser(err, started) && sleepContext(ctx, browserRetryDelay) {
+			retried = true
+			continue
+		}
+		rep := reportError(err, restored)
+		rep.gone = expired
+		return rep
 	}
-	return report{outcome: shown, frame: frame, app: restored}
+}
+
+func canRetryBrowser(err error, started time.Time) bool {
+	if o, _ := classify(err); o != retryable {
+		return false
+	}
+	if errors.Is(err, context.DeadlineExceeded) || time.Since(started) >= browserRetryMaxElapsed {
+		return false
+	}
+	var api *assistant.APIError
+	if errors.As(err, &api) && api.RetryAfter > browserRetryDelay {
+		return false
+	}
+	return true
+}
+
+// sleepContext waits d unless ctx ends first, reporting whether it completed.
+func sleepContext(ctx context.Context, d time.Duration) bool {
+	if ctx.Err() != nil {
+		return false
+	}
+	if d <= 0 {
+		return true
+	}
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+		return true
+	case <-ctx.Done():
+		return false
+	}
 }
 
 // present shows t's app in a new tab: the app it presents, and the payload a
@@ -346,6 +415,11 @@ func (w *worker) expired(r Request, app assistant.AppPayload, restored *assistan
 
 // loadSnapshot renders the view's chart as a Datadog snapshot, restoring a
 // saved app first to find it.
+//
+// NOTE: snapshot creation (POST /api/v2/snapshot) is not auto-retried here
+// because it has no idempotency key and creates 30-day resources;
+// assistant.Client.do already retries idempotent GET polling on the view URL
+// with Retry-After.
 func (w *worker) loadSnapshot(t task) report {
 	ctx, cancel := context.WithTimeout(t.ctx, snapshotTimeout)
 	defer cancel()

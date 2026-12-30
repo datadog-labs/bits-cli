@@ -3,6 +3,7 @@ package viz
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"image"
 	"image/png"
@@ -77,7 +78,7 @@ func barrier(t *testing.T, c *Client) []Event {
 // show streams frame on view 1's tab and waits until the reader took it.
 func show(t *testing.T, c *Client, tab *fakeTab, frame []byte) {
 	t.Helper()
-	tab.frames <- frame
+	tab.frames <- liveFrame{data: frame}
 	for {
 		ev := receive(t, c.Events())
 		if ev.View == 1 && ev.State.Phase == Live && ev.Frame != nil {
@@ -202,19 +203,20 @@ func TestLiveCoalescesMoves(t *testing.T) {
 func TestLiveParksOnlyACleanTab(t *testing.T) {
 	press := Input{Kind: Press, X: 0.5, Y: 0.5, Button: ButtonLeft}
 	for name, tc := range map[string]struct {
-		unseen  bool
-		input   []Input
-		endErr  error
-		restErr error
-		parked  bool
-		rested  bool
+		unseen   bool
+		input    []Input
+		endErr   error
+		restErr  error
+		parked   bool
+		rested   bool
+		wantLive LiveState
 	}{
-		"untouched":    {parked: true, rested: true},
-		"unseen":       {unseen: true, parked: true},
-		"clicked":      {input: []Input{press, {Kind: Release, X: 0.5, Y: 0.5, Button: ButtonLeft}}, parked: true, rested: true},
-		"held":         {input: []Input{press}},
-		"stop failure": {endErr: context.DeadlineExceeded},
-		"rest failure": {restErr: context.DeadlineExceeded, parked: true},
+		"untouched":    {parked: true, rested: true, wantLive: LiveReady},
+		"unseen":       {unseen: true, parked: true, wantLive: LiveReady},
+		"clicked":      {input: []Input{press, {Kind: Release, X: 0.5, Y: 0.5, Button: ButtonLeft}}, parked: true, rested: true, wantLive: LiveReady},
+		"held":         {input: []Input{press}, wantLive: LiveReady},
+		"stop failure": {endErr: context.DeadlineExceeded, wantLive: LiveFailed},
+		"rest failure": {restErr: context.DeadlineExceeded, parked: true, wantLive: LiveReady},
 	} {
 		t.Run(name, func(t *testing.T) {
 			prev := liveLinkGrace
@@ -259,6 +261,9 @@ func TestLiveParksOnlyACleanTab(t *testing.T) {
 			c.Rest(1)
 			events := untilStill(t, c)
 			still := events[len(events)-1]
+			if still.State.Live != tc.wantLive {
+				t.Fatalf("still.State.Live = %v, want %v", still.State.Live, tc.wantLive)
+			}
 			if rested := still.Frame != nil && still.Frame.Width() == restWidth; rested != tc.rested {
 				t.Fatalf("still = %+v, want the chart at rest %v", still, tc.rested)
 			}
@@ -443,7 +448,7 @@ func TestTransparentFramesBeforeShown(t *testing.T) {
 	hover := Input{Kind: Move, X: 0.5, Y: 0.5}
 	c.Pointer(1, hover)
 	tab := receive(t, tabs.streams)
-	tab.frames <- imageBytes()
+	tab.frames <- liveFrame{data: imageBytes()}
 	const link = "https://app.datadoghq.com/dash/1"
 	tab.links <- link
 	for {
@@ -457,7 +462,7 @@ func TestTransparentFramesBeforeShown(t *testing.T) {
 	}
 	show(t, c, tab, opaque(4))
 	receive(t, tabs.inputs) // shown
-	tab.frames <- imageBytes()
+	tab.frames <- liveFrame{data: imageBytes()}
 	for {
 		ev := receive(t, c.Events())
 		if ev.View == 1 && ev.Frame != nil {
@@ -609,4 +614,339 @@ func TestPointerWhileRestingResumesLive(t *testing.T) {
 			}
 		})
 	}
+}
+
+// SetLiveSize caps the screencast frame bounds passed to tab.stream, including
+// across rest and re-hover.
+func TestLiveSizeForwardedToStream(t *testing.T) {
+	prev := liveLinkGrace
+	liveLinkGrace = 0
+	t.Cleanup(func() { liveLinkGrace = prev })
+	tabs := liveTabs()
+	c := liveClient(t, tabs)
+
+	// Default (unset): 0x0 falls back to full 2x.
+	tab := goLive(t, c, tabs, Input{Kind: Move, X: 0.2, Y: 0.2})
+	if tab.maxWidth != 0 || tab.maxHeight != 0 {
+		t.Fatalf("default stream bounds = %dx%d, want 0x0", tab.maxWidth, tab.maxHeight)
+	}
+	c.Rest(1)
+	receive(t, tabs.inputs)
+	untilStill(t, c)
+
+	// Explicit bounds reach the next live session; viewport metadata sets
+	// LayoutSize while Width and Height keep the encoded PNG dimensions.
+	c.SetLiveSize(1, 1200, 540)
+	tab = goLive(t, c, tabs, Input{Kind: Move, X: 0.4, Y: 0.5})
+	if tab.maxWidth != 1200 || tab.maxHeight != 540 {
+		t.Fatalf("capped stream bounds = %dx%d, want 1200x540", tab.maxWidth, tab.maxHeight)
+	}
+	tab.frames <- liveFrame{data: opaque(4), width: 2080, height: 646}
+	for {
+		ev := receive(t, c.Events())
+		if ev.View == 1 && ev.Frame != nil {
+			lw, lh := ev.Frame.LayoutSize()
+			if ev.Frame.Width() != 4 || ev.Frame.Height() != 2 || lw != 2080 || lh != 646 {
+				t.Fatalf("capped frame encoded=%dx%d layout=%dx%d, want 4x2 / 2080x646", ev.Frame.Width(), ev.Frame.Height(), lw, lh)
+			}
+			break
+		}
+	}
+}
+
+// Relay expiry during live, rest, or while parked preserves the displayed
+// frame (no snapshot overwrite), sets LiveUnavailable for unsaved charts and
+// LiveFailed for saved charts, and lets saved charts recover on hover.
+func TestExpiredRelayLiveLifecycle(t *testing.T) {
+	prev := liveLinkGrace
+	liveLinkGrace = 0
+	t.Cleanup(func() { liveLinkGrace = prev })
+	hover := Input{Kind: Move, X: 0.5, Y: 0.5}
+
+	t.Run("unsaved during live preserves frame and reloads snapshot on theme", func(t *testing.T) {
+		var snapshots atomic.Int32
+		api := &fakeAssistant{
+			call: func(_, _ string) (json.RawMessage, error) { return nil, assistant.ErrGone },
+			snapshot: func(assistant.SnapshotOptions) ([]byte, error) {
+				snapshots.Add(1)
+				return opaque(6), nil
+			},
+		}
+		tabs := liveTabs()
+		var connects atomic.Int32
+		c := newTestClient(t, Browser, connectTo(Backend{API: api, FrameURL: testFrameURL}, &connects), tabs)
+		c.Show(1, Request{App: chartApp(`{"type":"timeseries","title":"CPU"}`, 1, 2)})
+		await(t, c, 1, Still)
+
+		tab := goLive(t, c, tabs, hover)
+		if _, err := tab.tools(t.Context(), "_dd_wfd", nil); !errors.Is(err, assistant.ErrGone) {
+			t.Fatalf("tool call = %v, want ErrGone", err)
+		}
+		tab.frames <- liveFrame{data: opaque(4)}
+		events := untilStill(t, c)
+		still := events[len(events)-1]
+		if still.State.Live != LiveUnavailable || still.Frame != nil || snapshots.Load() != 0 {
+			t.Fatalf("after expiry = %+v, snapshots = %d; want LiveUnavailable with preserved frame", still, snapshots.Load())
+		}
+
+		// Re-hover is rejected once LiveUnavailable.
+		c.Rest(1)
+		c.Pointer(1, hover)
+		for _, ev := range barrier(t, c) {
+			if ev.View == 1 && ev.State.Phase == Live {
+				t.Fatalf("re-hover went live on expired unsaved view: %+v", ev)
+			}
+		}
+
+		// Theme change reloads as a Datadog snapshot.
+		c.SetTheme(1, Theme{Dark: true})
+		ev := await(t, c, 1, Still)
+		if ev.Frame == nil || ev.Frame.Local() || ev.Frame.Width() != 6 || ev.State.Live != LiveUnavailable || snapshots.Load() != 1 {
+			t.Fatalf("theme reload = %+v, snapshots = %d; want non-local 6px snapshot", ev, snapshots.Load())
+		}
+	})
+
+	t.Run("saved during live reports LiveFailed and recovers on hover", func(t *testing.T) {
+		var restores, snapshots atomic.Int32
+		api := &fakeAssistant{
+			restore: func(string, string) (assistant.AppPayload, error) {
+				restores.Add(1)
+				fresh := chartApp(`{"type":"timeseries","title":"CPU"}`, 1, 2)
+				fresh.RelayHandle, fresh.Restorable = "fresh", true
+				return fresh, nil
+			},
+			call: func(handle, _ string) (json.RawMessage, error) {
+				if handle == "h" {
+					return nil, assistant.ErrGone
+				}
+				return json.RawMessage(`{}`), nil
+			},
+			snapshot: func(assistant.SnapshotOptions) ([]byte, error) {
+				snapshots.Add(1)
+				return opaque(6), nil
+			},
+		}
+		tabs := liveTabs()
+		var connects atomic.Int32
+		c := newTestClient(t, Browser, connectTo(Backend{API: api, FrameURL: testFrameURL}, &connects), tabs)
+		app := chartApp(`{"type":"timeseries","title":"CPU"}`, 1, 2)
+		app.Restorable = true
+		c.Show(1, Request{App: app, ConversationID: "conv", MessageID: "msg"})
+		await(t, c, 1, Still)
+
+		tab := goLive(t, c, tabs, hover)
+		if _, err := tab.tools(t.Context(), "_dd_wfd", nil); !errors.Is(err, assistant.ErrGone) {
+			t.Fatalf("tool call = %v, want ErrGone", err)
+		}
+		tab.frames <- liveFrame{data: opaque(4)}
+		events := untilStill(t, c)
+		still := events[len(events)-1]
+		if still.State.Live != LiveFailed || still.Frame != nil || snapshots.Load() != 0 {
+			t.Fatalf("after expiry = %+v, snapshots = %d; want LiveFailed preserving frame", still, snapshots.Load())
+		}
+
+		// Leaving clears refusal; re-hovering restores and stays LiveFailed
+		// until a clean rest parks the recovered tab as LiveReady.
+		c.Rest(1)
+		c.Pointer(1, hover)
+		recovered := receive(t, tabs.streams)
+		recovered.frames <- liveFrame{data: opaque(5)}
+		for {
+			ev := receive(t, c.Events())
+			if ev.View == 1 && ev.State.Phase == Live && ev.Frame != nil {
+				if ev.State.Live != LiveFailed {
+					t.Fatalf("live frame during recovery had Live = %v, want LiveFailed", ev.State.Live)
+				}
+				break
+			}
+		}
+		if got := receive(t, tabs.inputs); got != hover {
+			t.Fatalf("recovered input = %+v, want %+v", got, hover)
+		}
+		c.Rest(1)
+		receive(t, tabs.inputs)
+		events = untilStill(t, c)
+		if rest := events[len(events)-1]; rest.State.Live != LiveReady || restores.Load() != 1 || snapshots.Load() != 0 {
+			t.Fatalf("after clean rest = %+v, restores = %d, snapshots = %d", rest, restores.Load(), snapshots.Load())
+		}
+	})
+
+	t.Run("saved during rest reports LiveFailed and recovers on hover", func(t *testing.T) {
+		var restores atomic.Int32
+		api := &fakeAssistant{
+			restore: func(string, string) (assistant.AppPayload, error) {
+				restores.Add(1)
+				fresh := chartApp(`{"type":"timeseries","title":"CPU"}`, 1, 2)
+				fresh.RelayHandle, fresh.Restorable = "fresh", true
+				return fresh, nil
+			},
+			call: func(handle, _ string) (json.RawMessage, error) {
+				if handle == "h" {
+					return nil, assistant.ErrGone
+				}
+				return json.RawMessage(`{}`), nil
+			},
+		}
+		tabs := liveTabs()
+		tabs.capture = func(ctx context.Context, f *fakeTab) ([]byte, error) {
+			if f.ends.Load() != 0 {
+				_, _ = f.tools(ctx, "_dd_wfd", nil)
+			}
+			return restingCapture(ctx, f)
+		}
+		var connects atomic.Int32
+		c := newTestClient(t, Browser, connectTo(Backend{API: api, FrameURL: testFrameURL}, &connects), tabs)
+		app := chartApp(`{"type":"timeseries","title":"CPU"}`, 1, 2)
+		app.Restorable = true
+		c.Show(1, Request{App: app, ConversationID: "conv", MessageID: "msg"})
+		await(t, c, 1, Still)
+
+		first := goLive(t, c, tabs, hover)
+		c.Rest(1)
+		receive(t, tabs.inputs)
+		events := untilStill(t, c)
+		still := events[len(events)-1]
+		if still.State.Live != LiveFailed || still.Frame != nil || first.closes.Load() != 1 {
+			t.Fatalf("after rest expiry = %+v, closes = %d; want LiveFailed preserving frame", still, first.closes.Load())
+		}
+
+		second := goLive(t, c, tabs, hover)
+		if second == first || restores.Load() != 1 {
+			t.Fatalf("reused = %v, restores = %d; want fresh restored tab", second == first, restores.Load())
+		}
+		c.Rest(1)
+		receive(t, tabs.inputs)
+		events = untilStill(t, c)
+		if rest := events[len(events)-1]; rest.State.Live != LiveReady {
+			t.Fatalf("recovered rest = %+v, want LiveReady", rest)
+		}
+	})
+
+	t.Run("saved expired while parked restores on first hover", func(t *testing.T) {
+		var restores atomic.Int32
+		api := &fakeAssistant{
+			restore: func(string, string) (assistant.AppPayload, error) {
+				restores.Add(1)
+				fresh := chartApp(`{"type":"timeseries","title":"CPU"}`, 1, 2)
+				fresh.RelayHandle, fresh.Restorable = "fresh", true
+				return fresh, nil
+			},
+			call: func(handle, _ string) (json.RawMessage, error) {
+				if handle == "h" {
+					return nil, assistant.ErrGone
+				}
+				return json.RawMessage(`{}`), nil
+			},
+		}
+		tabs := liveTabs()
+		var connects atomic.Int32
+		c := newTestClient(t, Browser, connectTo(Backend{API: api, FrameURL: testFrameURL}, &connects), tabs)
+		app := chartApp(`{"type":"timeseries","title":"CPU"}`, 1, 2)
+		app.Restorable = true
+		c.Show(1, Request{App: app, ConversationID: "conv", MessageID: "msg"})
+		await(t, c, 1, Still)
+
+		parked := tabs.tabs()[0]
+		if _, err := parked.tools(t.Context(), "_dd_wfd", nil); !errors.Is(err, assistant.ErrGone) {
+			t.Fatalf("tool call = %v, want ErrGone", err)
+		}
+		restored := goLive(t, c, tabs, hover)
+		if restored == parked || parked.closes.Load() != 1 || restores.Load() != 1 {
+			t.Fatalf("parked closes = %d, restores = %d; want immediate restore on first hover", parked.closes.Load(), restores.Load())
+		}
+		c.Rest(1)
+		receive(t, tabs.inputs)
+		events := untilStill(t, c)
+		if rest := events[len(events)-1]; rest.State.Live != LiveReady || restored.closes.Load() != 0 {
+			t.Fatalf("after clean rest = %+v, closes = %d", rest, restored.closes.Load())
+		}
+	})
+
+	t.Run("shared relay expiry notifies evicted and parked Still siblings", func(t *testing.T) {
+		api := &fakeAssistant{
+			call: func(_, _ string) (json.RawMessage, error) { return nil, assistant.ErrGone },
+		}
+		tabs := liveTabs()
+		var connects atomic.Int32
+		c := newTestClient(t, Browser, connectTo(Backend{API: api, FrameURL: testFrameURL}, &connects), tabs)
+		shared := chartApp(`{"type":"timeseries","title":"CPU"}`, 1, 2)
+		c.Show(1, Request{App: shared})
+		await(t, c, 1, Still)
+		// Open maxTabs more views so view 1's parked tab is evicted while
+		// view maxTabs keeps a parked tab sharing the same relay handle.
+		for id := ViewID(2); id <= maxTabs+1; id++ {
+			app := chartApp(`{"type":"timeseries","title":"Other"}`, 1, 2)
+			if id == maxTabs || id == maxTabs+1 {
+				app = shared
+			} else {
+				app.RelayHandle = "other"
+			}
+			c.Show(id, Request{App: app})
+			await(t, c, id, Still)
+		}
+		opened := tabs.tabs()
+		opened[0].waitClosed(t)
+		parkedSibling := opened[maxTabs-1]
+
+		// Expire the shared relay on view maxTabs+1 while live.
+		c.Pointer(maxTabs+1, hover)
+		tab := receive(t, tabs.streams)
+		tab.frames <- liveFrame{data: opaque(4)}
+		for {
+			ev := receive(t, c.Events())
+			if ev.View == maxTabs+1 && ev.State.Phase == Live && ev.Frame != nil {
+				break
+			}
+		}
+		receive(t, tabs.inputs)
+		if _, err := tab.tools(t.Context(), "_dd_wfd", nil); !errors.Is(err, assistant.ErrGone) {
+			t.Fatalf("tool call = %v, want ErrGone", err)
+		}
+		tab.frames <- liveFrame{data: opaque(4)}
+
+		var sawEvicted, sawParked, sawLast bool
+		for !sawEvicted || !sawParked || !sawLast {
+			ev := receive(t, c.Events())
+			switch ev.View {
+			case 1:
+				if ev.State.Phase == Still && ev.State.Live == LiveUnavailable {
+					sawEvicted = true
+				}
+			case maxTabs:
+				if ev.State.Phase == Still && ev.State.Live == LiveUnavailable {
+					sawParked = true
+				}
+			case maxTabs + 1:
+				if ev.State.Phase == Still && ev.State.Live == LiveUnavailable {
+					sawLast = true
+				}
+			}
+		}
+		parkedSibling.waitClosed(t)
+	})
+
+	t.Run("input failure while Rest is queued reports LiveFailed", func(t *testing.T) {
+		inFlight := make(chan struct{})
+		failDispatch := make(chan struct{})
+		tabs := liveTabs()
+		tabs.dispatch = func(in Input) error {
+			if in.Kind == Press {
+				close(inFlight)
+				<-failDispatch
+				return errors.New("cdp input failed")
+			}
+			return nil
+		}
+		c := liveClient(t, tabs)
+		goLive(t, c, tabs, hover)
+		c.Pointer(1, Input{Kind: Press, X: 0.5, Y: 0.5, Button: ButtonLeft})
+		receive(t, inFlight)
+		c.Rest(1)
+		barrier(t, c)
+		close(failDispatch)
+		events := untilStill(t, c)
+		if still := events[len(events)-1]; still.State.Live != LiveFailed {
+			t.Fatalf("after input error during Rest = %+v, want LiveFailed", still)
+		}
+	})
 }
