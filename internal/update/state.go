@@ -4,9 +4,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"path/filepath"
 	"time"
 
+	"github.com/datadog-labs/bits-cli/internal/config"
 	"github.com/datadog-labs/bits-cli/internal/version"
 )
 
@@ -70,30 +70,13 @@ func (c *Checker) postpone() error {
 	return c.save(s)
 }
 
-// Replace state atomically so readers never see a partial file. Callers that
-// modify loaded state hold c.mu across the read and write. Separate Bits
-// processes have separate checkers, so concurrent writes across processes
-// remain last write wins.
+// save replaces the state atomically. Callers that modify loaded state hold
+// c.mu across the read and write. Separate Bits processes have separate
+// checkers, so concurrent writes across processes remain last write wins.
 func (c *Checker) save(s state) error {
-	dir := filepath.Dir(c.path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
-	}
 	raw, err := json.Marshal(s)
 	if err != nil {
 		return err
 	}
-	f, err := os.CreateTemp(dir, ".update-*.tmp")
-	if err != nil {
-		return err
-	}
-	defer func() { _ = os.Remove(f.Name()) }()
-	if _, err := f.Write(raw); err != nil {
-		_ = f.Close()
-		return err
-	}
-	if err := f.Close(); err != nil {
-		return err
-	}
-	return os.Rename(f.Name(), c.path)
+	return config.WriteFile(c.path, raw)
 }
