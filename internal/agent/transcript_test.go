@@ -453,6 +453,11 @@ func TestContentWithoutAViewIsDropped(t *testing.T) {
 		{Type: assistant.ContentProviderCompaction, Compaction: &assistant.CompactionPayload{Summary: "private"}},
 		// A memory message without memories has nothing to show.
 		{Type: assistant.ContentMemoryContext, Memory: &assistant.MemoryContextPayload{}},
+		// execute_code MCP Apps (live or saved) are suppressed in favor of the
+		// native code-execution tool block.
+		{Type: assistant.ContentApp, App: &assistant.AppPayload{ToolName: "execute_code", ResourceURI: "ui://apps/dataviz"}},
+		{Type: assistant.ContentAppSaved, App: &assistant.AppPayload{ToolName: "execute_code", ResourceURI: "ui://apps/dataviz", Restorable: true}},
+		{Type: assistant.ContentApp},
 		{Type: "future_content"},
 		{},
 	}

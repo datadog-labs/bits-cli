@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/datadog-labs/bits-cli/internal/assistant"
+	"github.com/datadog-labs/bits-cli/internal/tools/spec"
 )
 
 // maxToolInputPreviewBytes bounds the raw streamed argument retained in a
@@ -169,6 +170,12 @@ func (t *Transcript) fold(msg assistant.Message) (Block, bool) {
 	case assistant.KindWidget:
 		return t.appendPassthrough(msg, kind, func(b *Block) { b.Widget = msg.Content.Widget })
 	case assistant.KindApp:
+		// execute_code already renders natively as a tool block; its dataviz
+		// MCP App wraps execution details in a web accordion that does not fit
+		// the terminal.
+		if msg.Content.App == nil || msg.Content.App.ToolName == spec.ServerExecuteCode.Name {
+			return Block{}, false
+		}
 		return t.appendPassthrough(msg, kind, func(b *Block) { b.App = msg.Content.App })
 	case assistant.KindProgress:
 		return t.appendPassthrough(msg, kind, func(b *Block) { b.Progress = msg.Content.Progress })
